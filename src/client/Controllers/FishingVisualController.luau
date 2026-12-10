@@ -791,6 +791,16 @@ function FishingVisualController.GetRecentCastPoint(player: Player, maxAge: numb
 	return nil
 end
 
+-- World position of this player's rod tip while the rod is drawn (for the
+-- line-snap effect on a lost fish), else nil.
+function FishingVisualController.GetRodTip(player: Player): Vector3?
+	local visual = visuals[player]
+	if not visual or visual.rod.Parent == nil then
+		return nil
+	end
+	return visual.tip.WorldPosition
+end
+
 function FishingVisualController.Init()
 	container = Instance.new("Folder")
 	container.Name = "FishingVisuals"

@@ -25,6 +25,14 @@ local WATER_DEEP = Color3.fromRGB(86, 190, 236)
 local DEFAULT_SKYBEAM_DURATION = 4.0
 local DEFAULT_TRAIL_LIFETIME = 0.32
 
+-- Line snap (lost fish)
+local SNAP_LINE_COLOR = Color3.fromRGB(240, 244, 250)
+local SNAP_HOT = Color3.fromRGB(255, 176, 92)
+local SNAP_LINE_WIDTH = 0.08
+local SNAP_BREAK_AT = 0.62 -- fraction of the way from rod tip to bobber where the line parts
+local SNAP_SHARDS = 6
+
+local snapRng = Random.new()
 local cachedAnchor: Part? = nil
 
 local function getFolder(): Folder
@@ -429,6 +437,98 @@ function Effects.Skybeam(position: Vector3, color: Color3, duration: number?, sc
 			container:Destroy()
 		end
 	end)
+end
+
+local function linePiece(a: Vector3, b: Vector3, color: Color3, parent: Instance): Part
+	local piece = Instance.new("Part")
+	piece.Name = "SnappedLine"
+	piece.Size = Vector3.new(SNAP_LINE_WIDTH, SNAP_LINE_WIDTH, math.max((b - a).Magnitude, 0.05))
+	piece.CFrame = CFrame.lookAt((a + b) / 2, b)
+	piece.Color = color
+	piece.Material = Enum.Material.Neon
+	piece.Anchored = true
+	piece.CanCollide = false
+	piece.CanQuery = false
+	piece.CanTouch = false
+	piece.CastShadow = false
+	piece.Parent = parent
+	return piece
+end
+
+-- A fishing line snapping on a lost fish: a hot flash where it broke, the two
+-- loose ends whipping apart (one recoils up to the rod, one sinks to the water)
+-- and a handful of blocky shards. `from` is the rod tip, `to` the bobber.
+-- Budget: 2 line parts + SNAP_SHARDS cubes + one 8-particle burst, all gone in < 0.6 s.
+function Effects.LineSnap(from: Vector3, to: Vector3)
+	local folder = getFolder()
+	local breakPoint = from:Lerp(to, SNAP_BREAK_AT)
+
+	-- Flash at the break.
+	local attachment = createWorldAttachment(breakPoint, 0.6)
+	local sparks = Instance.new("ParticleEmitter")
+	sparks.Name = "SnapSparks"
+	sparks.Texture = SPARKLE_TEXTURE
+	sparks.Color = ColorSequence.new(Color3.new(1, 1, 1), SNAP_HOT)
+	sparks.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.55),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	sparks.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	sparks.Speed = NumberRange.new(6, 12)
+	sparks.SpreadAngle = Vector2.new(180, 180)
+	sparks.Drag = 5
+	sparks.Lifetime = NumberRange.new(0.2, 0.38)
+	sparks.LightEmission = 1
+	sparks.LightInfluence = 0
+	sparks.Rate = 0
+	sparks.Parent = attachment
+	sparks:Emit(8)
+
+	-- Loose ends: the rod half curls back up toward the tip, the water half drops.
+	local rodEnd = linePiece(from, breakPoint, SNAP_LINE_COLOR, folder)
+	local recoilTo = from:Lerp(breakPoint, 0.2) + Vector3.new(0, 1.4, 0)
+	fling(rodEnd, TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Size = Vector3.new(SNAP_LINE_WIDTH, SNAP_LINE_WIDTH, math.max((recoilTo - from).Magnitude, 0.05)),
+		CFrame = CFrame.lookAt((from + recoilTo) / 2, recoilTo),
+		Transparency = 1,
+	})
+	local waterEnd = linePiece(breakPoint, to, SNAP_LINE_COLOR, folder)
+	local sinkTop = to:Lerp(breakPoint, 0.15) - Vector3.new(0, 0.3, 0)
+	local sinkBottom = to - Vector3.new(0, 0.6, 0)
+	fling(waterEnd, TweenInfo.new(0.42, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+		Size = Vector3.new(SNAP_LINE_WIDTH, SNAP_LINE_WIDTH, math.max((sinkTop - sinkBottom).Magnitude, 0.05)),
+		CFrame = CFrame.lookAt((sinkTop + sinkBottom) / 2, sinkBottom),
+		Transparency = 1,
+	})
+
+	-- Blocky shards spraying out of the break.
+	for i = 1, SNAP_SHARDS do
+		local shard = Instance.new("Part")
+		shard.Name = "SnapShard"
+		shard.Size = Vector3.one * snapRng:NextNumber(0.18, 0.3)
+		shard.CFrame = CFrame.new(breakPoint)
+			* CFrame.Angles(snapRng:NextNumber(0, math.pi), snapRng:NextNumber(0, math.pi), 0)
+		shard.Color = if i % 2 == 0 then SNAP_HOT else SNAP_LINE_COLOR
+		shard.Material = Enum.Material.Neon
+		shard.Anchored = true
+		shard.CanCollide = false
+		shard.CanQuery = false
+		shard.CanTouch = false
+		shard.CastShadow = false
+		shard.Parent = folder
+		local angle = (i / SNAP_SHARDS) * math.pi * 2 + snapRng:NextNumber(-0.4, 0.4)
+		local outward = Vector3.new(math.cos(angle), 0, math.sin(angle)) * snapRng:NextNumber(1.6, 2.8)
+		local drop = Vector3.new(0, snapRng:NextNumber(-2.2, 0.6), 0)
+		fling(shard, TweenInfo.new(snapRng:NextNumber(0.4, 0.55), Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			CFrame = CFrame.new(breakPoint + outward + drop)
+				* CFrame.Angles(snapRng:NextNumber(0, math.pi * 2), snapRng:NextNumber(0, math.pi * 2), 0),
+			Size = Vector3.one * 0.05,
+			Transparency = 1,
+		})
+	end
 end
 
 -- Attaches a crisp glowing Trail + Attachment pair to any BasePart (rod tips,

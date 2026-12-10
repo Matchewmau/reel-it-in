@@ -131,7 +131,7 @@ function ShowcaseService.Init()
 			ShowcaseService.Hold(player, context.uid, true)
 		elseif name == "Cast" then
 			ShowcaseService.Clear(player)
-		elseif name == "Sell" or name == "PondSlotted" then
+		elseif name == "Sell" or name == "AutoSell" or name == "PondSlotted" then
 			validate(player)
 		end
 	end)

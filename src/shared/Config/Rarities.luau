@@ -33,7 +33,34 @@ export type RarityInfo = {
 
 local Rarities = {}
 
-Rarities.MaxZoneSize = 0.72 -- cap after rod barSizeBonus (was 0.6)
+Rarities.MaxZoneSize = 0.72 -- cap after rod barSizeBonus and the beginner assist (was 0.6)
+
+-- Forgiving first reels (improvement plan 1.2). Stardew Valley's designer has said
+-- its fishing minigame "starts out too hard", and on Roblox the players who leave
+-- in their first 60-180 s are the costliest bounce. A new player's first catches
+-- get a wider catch zone while they learn hold / release; the bonus tapers to 0
+-- so tier difficulty and rod barSizeBonus still carry the long game. Only landed
+-- catches use it up: a player who keeps losing fish keeps the full help.
+-- The bonus adds to the rod's barSizeBonus (not multiplied), and the result is
+-- still capped by MaxZoneSize. Starter rod: Common 0.38 -> 0.57 on catch 1,
+-- Mythic 0.20 -> 0.30. MinReelTime (the anti-cheat floor) does not depend on the
+-- zone, so the assist does not loosen validation.
+Rarities.BeginnerAssist = {
+	Catches = 10, -- lifetime catches the assist covers
+	ZoneBonus = 0.5, -- +50% zone width on the first reel, falling linearly to 0 at `Catches`
+}
+
+-- Keep the bait on a lost fish (improvement plan 1.2): a Failed / Expired /
+-- TimedOut reel refunds the bait unit spent on the cast, so only the fish is lost.
+-- Capped by bait rarity because the Bite event reveals the hooked species: if
+-- every bait came back, a player could deliberately lose every bite that is not
+-- a Mythic and re-use one Starlight Roe (4x Mythic) or Glowing Firefly forever.
+-- Common baits (Earthworm, Krill Paste: 5 Gold each) carry no such value, and they
+-- are what new players fish with. Set to "Mythic" to refund every bait. A cast
+-- cancelled before the bite always refunds (nothing has been revealed yet).
+-- (A typed local: a union-typed table field would widen to string. Read it
+-- through Rarities.RefundsLostFishBait.)
+local LOST_FISH_REFUND_MAX_BAIT: Rarity = "Common"
 
 local ORDER: { Rarity } = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic" }
 Rarities.Order = ORDER
@@ -182,6 +209,21 @@ end
 
 function Rarities.IsAtLeast(rarity: Rarity, minimum: Rarity): boolean
 	return Rarities.Info[rarity].order >= Rarities.Info[minimum].order
+end
+
+-- Extra catch-zone width (fraction, added to the rod's barSizeBonus) for a player
+-- with `catches` lifetime catches. See BeginnerAssist.
+function Rarities.BeginnerZoneBonus(catches: number): number
+	local cfg = Rarities.BeginnerAssist
+	if catches >= cfg.Catches then
+		return 0
+	end
+	return cfg.ZoneBonus * (1 - math.max(catches, 0) / cfg.Catches)
+end
+
+-- True when a bait of this rarity is given back after a lost fish.
+function Rarities.RefundsLostFishBait(baitRarity: Rarity): boolean
+	return Rarities.IsAtLeast(LOST_FISH_REFUND_MAX_BAIT, baitRarity)
 end
 
 -- Shortest time a perfect player could land a fish of this difficulty.

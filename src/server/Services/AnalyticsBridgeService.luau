@@ -7,7 +7,8 @@
 --     Pull, First Slot Expansion. "Joined" is logged as the profile loads, so
 --     players who leave before their first cast show up as drop-off.
 --   * Economy events for every Gold source and sink, including batched passive
---     pond income (see PondConfig.IncomeReportSeconds).
+--     pond income (see PondConfig.IncomeReportSeconds) and backpack-full auto-sales
+--     (SKU "AutoSell", separate from player sales).
 --   * Custom events: ReelResult (outcome / rarity / rod), CastBlocked (reason),
 --     Mythic and Colossal catches, neighbour blessings.
 --
@@ -141,6 +142,9 @@ end
 local function sourceFor(name: string, amount: number, context: { [string]: any }): (string?, string)
 	if name == "Sell" then
 		return TX_GAMEPLAY, "CreatureSale"
+	elseif name == "AutoSell" then
+		-- Its own SKU so backpack-full sales can be told apart from player sales.
+		return TX_GAMEPLAY, "AutoSell"
 	elseif name == "PondIncome" then
 		return TX_GAMEPLAY, "PondIncome"
 	elseif name == "DailyClaim" then
