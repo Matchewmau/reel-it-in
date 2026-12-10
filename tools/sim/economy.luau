@@ -854,7 +854,7 @@ end
 
 print("\n== Fish Index rewards config ==")
 do
-	check("IndexRewards has 6 milestones", #IndexRewards.Milestones == 6)
+	check("IndexRewards has 7 milestones", #IndexRewards.Milestones == 7)
 	local milestonesOk = true
 	local totalLuck = 0
 	local seenIds: { [string]: boolean } = {}
@@ -871,8 +871,8 @@ do
 		end
 		totalLuck += def.reward.luckBonus
 	end
-	check("all 6 index milestones have valid ids, goals, gold, and baits", milestonesOk)
-	check("total permanent index luck bonus is +20%", near(totalLuck, 0.20, 1e-6), tostring(totalLuck))
+	check("all 7 index milestones have valid ids, goals, gold, and baits", milestonesOk)
+	check("total permanent index luck bonus is +25%", near(totalLuck, 0.25, 1e-6), tostring(totalLuck))
 	local completeReward = (IndexRewards.Get("CompleteAll12") :: any).reward
 	check(
 		"Index Gold pays max(flat gold, pond income x incomeSeconds)",
@@ -880,10 +880,27 @@ do
 			and IndexRewards.ComputeGold(completeReward, 1e6) == math.floor(1e6 * completeReward.incomeSeconds)
 	)
 
+	-- The Basin Bestiary counts the two starting waters, so a run-1 player can finish it
+	-- (the Hot Springs open after a Tide Reset and have their own milestone).
 	local all12 = IndexRewards.Get("CompleteAll12")
+	local startingSpecies = 0
+	for _, species in Creatures.List do
+		if species.biome ~= "Thermal" then
+			startingSpecies += 1
+		end
+	end
 	check(
-		"CompleteAll12 requires all species and grants Free Rod Pull",
-		all12 ~= nil and all12.goal == #Creatures.List and all12.reward.freeRodPull == true
+		"CompleteAll12 requires every Freshwater and Saltwater species and grants Free Rod Pull",
+		all12 ~= nil
+			and all12.goal == startingSpecies
+			and IndexRewards.CountSpecies(all12) == startingSpecies
+			and all12.reward.freeRodPull == true
+	)
+	local thermal = IndexRewards.Get("ThermalMaster")
+	local thermalSpecies = #Creatures.List - startingSpecies
+	check(
+		"ThermalMaster requires every Thermal species",
+		thermal ~= nil and thermalSpecies == 6 and thermal.goal == thermalSpecies
 	)
 
 	local freshOnly: { [string]: boolean } = {}
@@ -904,7 +921,7 @@ print("\n== Mutation Index: tiers, luck cap and Mythic odds ==")
 do
 	local speciesCount = #Creatures.List
 	check(
-		"the grid has a cell for every mutation (12 x 6 = 72)",
+		`the grid has a cell for every mutation ({speciesCount} x 6 = {speciesCount * 6})`,
 		MutationIndex.CellCount == 6 and MutationIndex.TotalCells == speciesCount * 6
 	)
 
@@ -923,7 +940,11 @@ do
 			cap * 100
 		)
 	)
-	check("the full grid pays +24% permanent Luck (+2% per species)", near(gridLuck, 0.24, 1e-9), tostring(gridLuck))
+	check(
+		`the full grid pays +24% permanent Luck ({string.format("%.2f", 24 / speciesCount)}% per species)`,
+		near(gridLuck, 0.24, 1e-9),
+		tostring(gridLuck)
+	)
 	check("max total Index Luck stays within the cap", milestoneLuck + gridLuck <= cap + 1e-9)
 	check(
 		"the cap clamps Index Luck",
@@ -947,7 +968,7 @@ do
 	check("an empty grid has no cells, Luck or title", empty.cells == 0 and empty.luck == 0 and firstTitle == nil)
 	check("an empty grid points at the first title", nextTitle == MutationIndex.Titles[1])
 	check(
-		"a full grid fills 72 cells, 12 Golds and 12 Colossal marks",
+		`a full grid fills {speciesCount * 6} cells, {speciesCount} Golds and {speciesCount} Colossal marks`,
 		full.cells == MutationIndex.TotalCells and full.atLeast[3] == speciesCount and full.colossal == speciesCount
 	)
 	check("a full grid earns the top title", topTitle == lastTitle)
@@ -963,7 +984,12 @@ do
 		"tiers: 2 cells = Bronze, 4 = Silver; unknown mutation keys are ignored",
 		partial.atLeast[1] == 2 and partial.atLeast[2] == 1 and partial.atLeast[3] == 0 and partial.cells == 6
 	)
-	check("Bronze + Silver Luck adds up per species", near(partial.luck, 0.005 + 0.01, 1e-9), tostring(partial.luck))
+	local bronze, silver = MutationIndex.LuckForRank(1), MutationIndex.LuckForRank(2)
+	check(
+		"Bronze + Silver Luck adds up per species",
+		near(partial.luck, bronze + silver, 1e-9) and near(silver, 2 * bronze, 1e-9),
+		tostring(partial.luck)
+	)
 
 	local conditionsOk, hintsOk = true, true
 	for _, species in Creatures.List do
@@ -1263,6 +1289,7 @@ do
 			if time >= nextCatch then
 				nextCatch += CAST_CYCLE
 				gold = math.max(0, gold - 5) -- one unit of basic bait
+				-- Run 1: the Hot Springs (Thermal) open after a Tide Reset, so never here.
 				local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
 				local rarity = Creatures.RollRarity(rng, { luck = 1 })
 				local species = Creatures.RollSpecies(rng, biome, rarity)

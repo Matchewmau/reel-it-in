@@ -137,6 +137,7 @@ local function run(): number
 				if time >= nextCatch then
 					nextCatch += CAST_CYCLE
 					gold = math.max(0, gold - 5)
+					-- Run 1 waters only (Thermal opens after a Tide Reset).
 					local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
 					local rarity = Creatures.RollRarity(rng, { luck = goldMultiplier })
 					local species = Creatures.RollSpecies(rng, biome, rarity)

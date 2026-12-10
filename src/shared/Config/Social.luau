@@ -150,12 +150,14 @@ Social.Notifications = {
 	} :: { [string]: MessageDef },
 }
 
--- launchData routes: "<prefix>:pond", "<prefix>:zone:Freshwater", "<prefix>:zone:Saltwater".
--- Returns the Travel destination the client should request ("MyPond", "Freshwater",
--- "Saltwater"), or nil for anything that is not ours (invite prompts also carry launchData).
+-- launchData routes: "<prefix>:pond", "<prefix>:zone:<Biome>" (Freshwater, Saltwater, Thermal).
+-- Returns the Travel destination the client should request ("MyPond" or the biome's
+-- Travel id), or nil for anything that is not ours (invite prompts also carry launchData).
+-- A zone the player has not unlocked yet is refused by TravelService like any other trip.
 local ZONE_ROUTES: { [string]: string } = {
 	Freshwater = "Freshwater",
 	Saltwater = "Saltwater",
+	Thermal = "Thermal",
 }
 
 function Social.BuildLaunchData(route: string): string

@@ -150,6 +150,16 @@ ReelProfiles.Defs = {
 		thrashAdd = 0.01,
 		speedScale = 0.95,
 	}),
+	-- Builds pressure, then erupts to an edge: hold still, then chase a long dash.
+	-- A Lurker's patience with a Diver's destination, for the Hot Springs (plan 3.2).
+	Geyser = with("Geyser", "GEYSER", "Simmers... then erupts to the edge.", {
+		speedScale = 1.05,
+		pauseChance = 0.4,
+		pauseMin = 0.5,
+		pauseMax = 1.0,
+		dashBonus = 0.15,
+		edgeBias = 0.45,
+	}),
 } :: { [string]: ReelProfile }
 
 -- Species id -> profile id. A species missing here reels as Default (Steady).
@@ -167,6 +177,12 @@ ReelProfiles.BySpecies = {
 	AbyssalAngler = "Diver", -- deep-sea dweller
 	PhantomMantaRay = "Drifter", -- wide wing glides
 	CelestialLeviathan = "Diver", -- sounds into the deep
+	SulfurSprat = "Darter", -- tiny and skittish, like the minnow
+	SteamshellTerrapin = "Lurker", -- pulls into its shell, then kicks off
+	GeyserEel = "Geyser", -- rides vent eruptions
+	OpalPupfish = "Zigzag", -- territorial pupfish dart side to side
+	CinderSturgeon = "Thrasher", -- armoured bulk shaking on the line
+	SunforgeCoelacanth = "Geyser", -- molten core, slow build then a surge
 } :: { [string]: string }
 
 function ReelProfiles.Get(profileId: string): ReelProfile

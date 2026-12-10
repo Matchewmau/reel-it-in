@@ -29,6 +29,7 @@ local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
 local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
+local Biomes = require(Shared.Config.Biomes)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -120,11 +121,9 @@ local function getBiomeAt(position: Vector3): (Biome?, boolean)
 				and math.abs(localPos.Y) <= half.Y
 				and math.abs(localPos.Z) <= half.Z
 			if inside then
-				local biome = zone:GetAttribute("Biome")
-				if biome == "Freshwater" then
-					return "Freshwater", true
-				elseif biome == "Saltwater" then
-					return "Saltwater", true
+				local biome: Biome? = Biomes.FromValue(zone:GetAttribute("Biome"))
+				if biome then
+					return biome, true
 				end
 			end
 		end
@@ -292,7 +291,11 @@ local function handleCast(player: Player): { [string]: any }
 		-- Suggest the water the equipped bait works in (Travel ids match biome names).
 		local equipped = if (profile.baits[profile.equippedBait] or 0) > 0 then Baits.Get(profile.equippedBait) else nil
 		local travelTo: Biome = if equipped and equipped.biome then equipped.biome else "Freshwater"
-		return castFail("NoZone", "Head to the river or the Abyss to cast.", { suggestedTravel = travelTo })
+		return castFail(
+			"NoZone",
+			`No fishing water here. Your bait works in {Biomes.Get(travelTo).place}.`,
+			{ suggestedTravel = travelTo }
+		)
 	else
 		-- No map built yet: let the equipped bait pick the pool so the loop is testable.
 		local equipped = Baits.Get(profile.equippedBait)

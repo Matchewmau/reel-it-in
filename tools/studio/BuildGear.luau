@@ -566,7 +566,15 @@ end
 -- Each design is a list of voxels { name, sizeX, sizeY, sizeZ, cframe, color, opts } in any
 -- convenient local space; the builder recentres them on the middle of their bounds.
 
-local BAIT_ORDER = { "Earthworm", "KrillPaste", "GlowingFirefly", "SquidInkCapsule", "StarlightRoe" }
+local BAIT_ORDER = {
+	"Earthworm",
+	"KrillPaste",
+	"VentShrimp",
+	"GlowingFirefly",
+	"SquidInkCapsule",
+	"MineralGeode",
+	"StarlightRoe",
+}
 local BAIT_DESIGNS = {}
 
 -- A segmented pink-brown worm in an S-curve on a few crumbs of dirt.
@@ -666,6 +674,52 @@ function BAIT_DESIGNS.SquidInkCapsule()
 		{ "TentacleTip", 0.1, 0.1, 0.1, at(0.37, 0.39, -0.22), tentacle },
 		{ "Sucker", 0.05, 0.07, 0.07, at(0.455, 0.22, -0.05), sucker },
 		{ "Sucker", 0.05, 0.07, 0.07, at(0.455, 0.38, -0.05), sucker },
+	}
+end
+
+-- A pale coral shrimp curled on a crust of yellow sulfur (Thermal Common bait).
+function BAIT_DESIGNS.VentShrimp()
+	local shell, shellDark, fan = rgb(255, 170, 150), rgb(236, 128, 112), rgb(255, 206, 188)
+	local sulfur, sulfurDark, eye = rgb(232, 206, 84), rgb(186, 156, 52), rgb(30, 24, 30)
+	local list = {
+		{ "Crust", 1.0, 0.16, 0.8, at(0, 0.08, 0, 0, 12, 0), sulfur },
+		{ "CrustBump", 0.36, 0.14, 0.3, at(-0.3, 0.2, 0.22, 0, 30, 0), sulfurDark },
+		-- Body: four segments arching up and curling back down to the tail fan.
+		{ "Head", 0.3, 0.26, 0.3, at(0, 0.32, -0.36), shell },
+		{ "Segment", 0.28, 0.26, 0.26, at(0, 0.44, -0.1, -20, 0, 0), shellDark },
+		{ "Segment", 0.26, 0.24, 0.24, at(0, 0.5, 0.14, 10, 0, 0), shell },
+		{ "Segment", 0.22, 0.2, 0.22, at(0, 0.42, 0.34, 45, 0, 0), shellDark },
+		{ "TailFan", 0.34, 0.06, 0.24, at(0, 0.28, 0.44, 70, 0, 0), fan },
+	}
+	for _, side in { -1, 1 } do
+		table.insert(list, { "Eye", 0.07, 0.07, 0.07, at(side * 0.11, 0.42, -0.46), eye })
+		local from, to = V(side * 0.06, 0.36, -0.5), V(side * 0.22, 0.62, -0.72)
+		table.insert(
+			list,
+			{ "Antenna", 0.03, 0.03, (to - from).Magnitude, CFrame.lookAt((from + to) / 2, to), shellDark }
+		)
+	end
+	return list
+end
+
+-- A split geode: a rough brown shell broken open on teal and amber crystals (Thermal Rare bait).
+function BAIT_DESIGNS.MineralGeode()
+	local rock, rockDark, rind = rgb(140, 104, 76), rgb(104, 76, 58), rgb(226, 212, 186)
+	local teal, amber, glint = rgb(90, 220, 200), rgb(255, 176, 72), rgb(220, 255, 246)
+	return {
+		{ "Shell", 0.9, 0.42, 0.9, at(0, 0.21, 0), rock },
+		{ "ShellLip", 0.9, 0.12, 0.12, at(0, 0.48, -0.39), rockDark },
+		{ "ShellLip", 0.9, 0.12, 0.12, at(0, 0.48, 0.39), rockDark },
+		{ "ShellLip", 0.12, 0.12, 0.66, at(-0.39, 0.48, 0), rockDark },
+		{ "ShellLip", 0.12, 0.12, 0.66, at(0.39, 0.48, 0), rockDark },
+		{ "Rind", 0.66, 0.06, 0.66, at(0, 0.44, 0), rind },
+		{ "Crystal", 0.16, 0.36, 0.16, at(-0.14, 0.6, -0.08, 0, 0, 14), teal },
+		{ "Crystal", 0.14, 0.28, 0.14, at(0.12, 0.56, 0.1, 12, 0, -10), teal },
+		{ "Crystal", 0.14, 0.32, 0.14, at(0.16, 0.58, -0.16, -10, 0, -18), amber },
+		{ "Crystal", 0.12, 0.22, 0.12, at(-0.12, 0.53, 0.18, 16, 0, 8), amber },
+		{ "Glint", 0.08, 0.08, 0.08, at(-0.14, 0.81, -0.05), glint, NEON },
+		-- The other half, tipped against the first.
+		{ "HalfShell", 0.7, 0.3, 0.7, at(0.42, 0.3, 0.38, 0, 30, -55), rockDark },
 	}
 end
 

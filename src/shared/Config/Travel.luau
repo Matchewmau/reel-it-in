@@ -34,6 +34,13 @@ Travel.Destinations = {
 		name = "The Abyss",
 		description = "Deep-sea (saltwater) fishing over the great hole. Use Krill Paste or Squid Ink Capsules.",
 	},
+	{
+		-- Opened by a Tide Reset: the server refuses the trip (reason BiomeLocked) until
+		-- then, and every travel button shows the server's message as-is.
+		id = "Thermal",
+		name = "The Hot Springs",
+		description = "Steaming mineral pools in the north-west of the Basin. Use Vent Shrimp or Mineral Geodes.",
+	},
 } :: { Destination }
 
 function Travel.Get(id: string): Destination?

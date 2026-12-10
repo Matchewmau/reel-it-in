@@ -41,7 +41,7 @@ local PAGES: { GuidePage } = {
 	{
 		tag = "CHAPTER I  •  WATERS",
 		title = "Casting & Biomes",
-		body = "The Basin is split into two distinct fishing waters:\n• River & The Falls = Freshwater (Minnow, Koi, Axolotl, Jade River Dragon)\n• The Abyss = Saltwater (Clownfish, Goblin Shark, Angler, Leviathan)\n\nWalk up to the shoreline and press [E] CAST (or tap CAST on mobile) to drop your line.",
+		body = "The Basin has two fishing waters to start:\n• River & The Falls = Freshwater (Minnow, Koi, Axolotl, Jade River Dragon)\n• The Abyss = Saltwater (Clownfish, Goblin Shark, Angler, Leviathan)\nA third, the steaming Hot Springs (Thermal), opens later.\n\nWalk up to the shoreline and press [E] CAST (or tap CAST on mobile) to drop your line.",
 		tip = "PRO TIP: Use the right-side Teleport bar anytime to zip straight between waters.",
 		accent = Color3.fromRGB(68, 192, 248),
 		preview = { kind = "Creature", id = "SpottedKoi", mutation = "Normal" },
@@ -51,7 +51,7 @@ local PAGES: { GuidePage } = {
 	{
 		tag = "CHAPTER II  •  TACKLE",
 		title = "Bait Biome Rules",
-		body = "Every bait is tuned to a water type:\n• Freshwater Baits: Earthworm & Glowing Firefly only work in Freshwater.\n• Saltwater Baits: Krill Paste & Squid Ink Capsule only work in The Abyss.\n• Starlight Roe works in ANY water with 4x Mythic odds!\n\nYour equipped bait even dangles right on your rod tip as you fish.",
+		body = "Every bait is tuned to a water type:\n• Freshwater Baits: Earthworm & Glowing Firefly only work in Freshwater.\n• Saltwater Baits: Krill Paste & Squid Ink Capsule only work in The Abyss.\n• Thermal Baits: Vent Shrimp & Mineral Geode only work in the Hot Springs.\n• Starlight Roe works in ANY water with 4x Mythic odds!\n\nYour equipped bait even dangles right on your rod tip as you fish.",
 		tip = "PRO TIP: Check the Baits tab for the rotating 20% OFF Merchant Special!",
 		accent = Color3.fromRGB(246, 174, 72),
 		preview = { kind = "Bait", id = "GlowingFirefly" },

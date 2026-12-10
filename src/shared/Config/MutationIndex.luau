@@ -28,6 +28,7 @@ local Weather = require(script.Parent.Weather)
 local Baits = require(script.Parent.Baits)
 local Rods = require(script.Parent.Rods)
 local Rarities = require(script.Parent.Rarities)
+local Biomes = require(script.Parent.Biomes)
 
 type MutationId = Types.MutationId
 type Rarity = Types.Rarity
@@ -81,17 +82,43 @@ MutationIndex.Cells = {
 
 MutationIndex.ColossalColor = Color3.fromRGB(255, 150, 64)
 
--- Per-species tiers. Luck per species: +0.5% Bronze, +0.5% Silver, +1% Gold = +2%, so the
--- full grid is +24% on top of the milestones' +20% (+44% in all). That sits beside the other
--- additive Luck sources (Dragon's Hoard +25%, friends up to +25%) and stays well under a
--- rod tier step (x1.2 to x1.67), so the Index rewards completion without replacing rods.
+-- Per-species tiers. The full grid pays GridLuck (+24%) however big the roster is: each
+-- species' share is split 1/4 Bronze, 1/4 Silver, 1/2 Gold. With the first 12 species that
+-- was +0.5% / +0.5% / +1% (+2% a species); the Hot Springs (plan 3.2) made it 18 species,
+-- so a share is now +0.33% / +0.33% / +0.67%. Held constant so the Index keeps rewarding
+-- completion without outgrowing a rod tier step (x1.2 to x1.67): +24% beside the
+-- milestones' +25% is +49% in all, under the cap below. It sits beside the other additive
+-- Luck sources (Dragon's Hoard +25%, friends up to +25%).
+MutationIndex.GridLuck = 0.24 -- first pass: +2% x 12 species
+local speciesShare = MutationIndex.GridLuck / #Creatures.List
 MutationIndex.Tiers = {
-	{ id = "Bronze", name = "Bronze", rank = 1, cells = 2, luck = 0.005, color = Color3.fromRGB(205, 127, 50) },
-	{ id = "Silver", name = "Silver", rank = 2, cells = 4, luck = 0.005, color = Color3.fromRGB(200, 214, 230) },
-	{ id = "Gold", name = "Gold", rank = 3, cells = 6, luck = 0.01, color = Color3.fromRGB(255, 208, 68) },
+	{
+		id = "Bronze",
+		name = "Bronze",
+		rank = 1,
+		cells = 2,
+		luck = speciesShare * 0.25, -- first pass 0.005
+		color = Color3.fromRGB(205, 127, 50),
+	},
+	{
+		id = "Silver",
+		name = "Silver",
+		rank = 2,
+		cells = 4,
+		luck = speciesShare * 0.25, -- first pass 0.005
+		color = Color3.fromRGB(200, 214, 230),
+	},
+	{
+		id = "Gold",
+		name = "Gold",
+		rank = 3,
+		cells = 6,
+		luck = speciesShare * 0.5, -- first pass 0.01
+		color = Color3.fromRGB(255, 208, 68),
+	},
 } :: { TierDef }
 
--- Ceiling on all permanent Index Luck (milestones + grid). The configured total is +44%;
+-- Ceiling on all permanent Index Luck (milestones + grid). The configured total is +49%;
 -- the cap keeps a later tuning pass from letting the Index outgrow a rod tier.
 MutationIndex.PermanentLuckCap = 0.5
 
@@ -129,7 +156,7 @@ MutationIndex.Titles = {
 	{
 		id = "BasinNaturalist",
 		name = "Basin Naturalist",
-		description = "Silver on all 12 species",
+		description = "Silver on 12 species",
 		tierRank = 2,
 		goal = 12,
 	},
@@ -143,7 +170,7 @@ MutationIndex.Titles = {
 	{
 		id = "LivingLegend",
 		name = "Living Legend",
-		description = "Gold on all 12 species",
+		description = "Gold on 12 species",
 		tierRank = 3,
 		goal = 12,
 	},
@@ -387,11 +414,10 @@ function MutationIndex.GetConditions(speciesId: string): { ConditionLine }
 	end
 	local lines: { ConditionLine } = {}
 
+	local water = Biomes.Get(species.biome)
 	table.insert(lines, {
 		label = "Water",
-		text = if species.biome == "Freshwater"
-			then "The River, Falls and Lagoon (Freshwater)"
-			else "The Abyss (Saltwater)",
+		text = `{string.upper(string.sub(water.place, 1, 1))}{string.sub(water.place, 2)} ({water.name})`,
 	})
 
 	local works: { string } = {}

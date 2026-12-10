@@ -3,8 +3,12 @@
 --
 -- Rewards are one-time claims tracked on `profile.claimedIndexRewards`.
 -- Permanent luck bonuses stack across claimed milestones (+5% Freshwater Master,
--- +5% Saltwater Master, +10% Complete Basin Bestiary = +20% total) and are
--- applied during FishingService casts.
+-- +5% Saltwater Master, +10% Complete Basin Bestiary, +5% Hot Springs Keeper = +25%
+-- total) and are applied during FishingService casts.
+--
+-- The Hot Springs (Thermal, plan 3.2) open only after a Tide Reset, so the Basin
+-- Bestiary counts the two starting waters (`biomes`) and Thermal has its own milestone:
+-- run-1 completion and its Free Rod Pull stay reachable without a reset.
 --
 -- Gold pays max(gold, pond income x incomeSeconds) at claim time (Phase 1.4). The flat
 -- amounts alone (the first pass, kept as the floor) were worth under a second of
@@ -34,10 +38,14 @@ export type MilestoneDef = {
 	description: string,
 	goal: number,
 	biome: Biome?, -- nil = counts unique species across any biome
+	biomes: { Biome }?, -- several waters (used instead of `biome`)
 	reward: IndexReward,
 }
 
 local IndexRewards = {}
+
+-- The waters a first-run player can fish (the Hot Springs open after a Tide Reset).
+local STARTING_WATERS: { Biome } = { "Freshwater", "Saltwater" }
 
 IndexRewards.Milestones = {
 	{
@@ -110,8 +118,9 @@ IndexRewards.Milestones = {
 	{
 		id = "CompleteAll12",
 		title = "Complete Basin Bestiary",
-		description = "Discover all 12 species in the Basin.",
+		description = "Discover all 12 Freshwater and Saltwater species.",
 		goal = 12,
+		biomes = STARTING_WATERS, -- Thermal has its own milestone
 		reward = {
 			gold = 500_000,
 			incomeSeconds = 600,
@@ -121,17 +130,39 @@ IndexRewards.Milestones = {
 			freeRodPull = true,
 		},
 	},
+	{
+		-- Reached after a Tide Reset. Same shape as the other biome masters; a little more
+		-- Gold time because it comes later, when a minute of income is worth more.
+		id = "ThermalMaster",
+		title = "Hot Springs Keeper",
+		description = "Discover all 6 Thermal species.",
+		goal = 6,
+		biome = "Thermal",
+		reward = {
+			gold = 200_000,
+			incomeSeconds = 240,
+			baitId = "MineralGeode",
+			baitCount = 10,
+			luckBonus = 0.05,
+		},
+	},
 } :: { MilestoneDef }
 
 local byId: { [string]: MilestoneDef } = {}
 
-local function countSpeciesInBiome(biome: Biome?): number
-	if biome == nil then
-		return #Creatures.List
+-- Does a species count toward this milestone?
+local function counts(def: MilestoneDef, speciesBiome: Biome): boolean
+	local biomes = def.biomes
+	if biomes then
+		return table.find(biomes, speciesBiome) ~= nil
 	end
+	return def.biome == nil or def.biome == speciesBiome
+end
+
+local function countSpeciesFor(def: MilestoneDef): number
 	local count = 0
 	for _, species in Creatures.List do
-		if species.biome == biome then
+		if counts(def, species.biome) then
 			count += 1
 		end
 	end
@@ -140,7 +171,8 @@ end
 
 for _, def in IndexRewards.Milestones do
 	assert(byId[def.id] == nil, `Duplicate IndexRewards milestone id "{def.id}"`)
-	local maxPossible = countSpeciesInBiome(def.biome)
+	assert(def.biome == nil or def.biomes == nil, `Milestone "{def.id}" sets both biome and biomes`)
+	local maxPossible = countSpeciesFor(def)
 	assert(def.goal >= 1 and def.goal <= maxPossible, `Invalid goal on milestone "{def.id}"`)
 	assert(def.reward.gold > 0, `Invalid gold reward on milestone "{def.id}"`)
 	assert(def.reward.incomeSeconds >= 0, `Invalid incomeSeconds on milestone "{def.id}"`)
@@ -163,11 +195,16 @@ function IndexRewards.ComputeGold(reward: IndexReward, pondIncome: number): numb
 	return math.max(reward.gold, scaled)
 end
 
+-- Species a milestone counts (its biome, its biomes, or the whole roster).
+function IndexRewards.CountSpecies(def: MilestoneDef): number
+	return countSpeciesFor(def)
+end
+
 -- Returns (progress, goal, completed) for one milestone given a player's discovered map.
 function IndexRewards.GetProgress(def: MilestoneDef, discovered: { [string]: boolean }): (number, number, boolean)
 	local count = 0
 	for _, species in Creatures.List do
-		if (def.biome == nil or species.biome == def.biome) and discovered[species.id] == true then
+		if counts(def, species.biome) and discovered[species.id] == true then
 			count += 1
 		end
 	end

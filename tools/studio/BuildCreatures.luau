@@ -613,6 +613,219 @@ local SPECIES = {
 			Tail3 = { { 0.25, 0.3, 0.3, 1.25, 0.4, 0, "W", "mn" } },
 		},
 	}),
+
+	-- THERMAL (the Hot Springs, plan 3.2) -------------------------------------------------------
+	fish({
+		-- Slim sulfur-yellow sprat: ochre back stripe and pale mineral speckles.
+		id = "SulfurSprat",
+		biome = "Thermal",
+		length = 1.7,
+		colors = { P = rgb(232, 206, 84), S = rgb(252, 244, 206), A = rgb(150, 112, 40) },
+		body = { 2, 2.6, 6 },
+		head = { 1.8, 2.2, 2 },
+		tail = { 1.2, 1.6, 2 },
+		tailFin = { 3.4, 2 },
+		dorsal = { 1.2, 1.6, -0.2 },
+		pectoral = { 1.1, 1, -1.6, -0.6 },
+		eye = { 0.7, 0.3, -0.2 },
+		extras = {
+			Body = {
+				{ 1.6, 0.3, 5.4, 0, 1.3, 0, "A" },
+				{ 0.15, 0.4, 0.4, 1.02, 0.6, -1.6, "S", "m" },
+				{ 0.15, 0.3, 0.3, 1.02, 0.2, 0.6, "S", "m" },
+				{ 0.15, 0.4, 0.4, 1.02, 0.7, 1.8, "S", "m" },
+			},
+			Head = { { 1.2, 0.8, 0.5, 0, -0.4, -1.2, "S" } },
+		},
+	}),
+	fish({
+		-- Domed terracotta shell with mineral-teal scute seams and white steam vents on top;
+		-- the "fins" are paddle flippers (a hind pair rides on each front flipper).
+		id = "SteamshellTerrapin",
+		biome = "Thermal",
+		length = 2.4,
+		colors = { P = rgb(186, 104, 64), S = rgb(238, 222, 190), A = rgb(64, 190, 176), D = rgb(116, 128, 88) },
+		body = { 4.4, 1.8, 4.6 },
+		head = { 1.4, 1.2, 1.4 },
+		headColor = "D",
+		headY = -0.2,
+		tail = { 0.7, 0.6, 0.9 },
+		tailColor = "D",
+		tailFin = { 0.8, 0.6 },
+		tailStyle = "round",
+		tailFinColor = "D",
+		dorsal = { 0.7, 3.4, 0 },
+		dorsalColor = "P",
+		finColor = "D",
+		finThick = 0.5,
+		pectoral = { 2.0, 1.2, -1.2, -0.7 },
+		finExtras = { { 1.4, 0.5, 1.0, -0.3, 0, 2.6, "D" } },
+		eye = { 0.35, 0.15, -0.2, color = "K" },
+		extras = {
+			Body = {
+				{ 3.6, 0.8, 3.8, 0, 1.2, 0, "P" },
+				{ 2.2, 0.5, 2.4, 0, 1.8, 0, "P" },
+				{ 3.62, 0.12, 0.2, 0, 1.25, -0.8, "A" },
+				{ 3.62, 0.12, 0.2, 0, 1.25, 0.8, "A" },
+				{ 0.2, 0.12, 3.82, 0.9, 1.25, 0, "A", "m" },
+				{ 0.3, 0.4, 0.3, 0.7, 2.2, -0.5, "W", "m" },
+				{ 0.3, 0.4, 0.3, 0, 2.2, 0.6, "W" },
+			},
+			Head = { { 1.0, 0.4, 0.4, 0, -0.35, -0.8, "S" } },
+		},
+	}),
+	fish({
+		-- Basalt-grey eel with a steam-white belly and magma-orange vent spots down its flanks.
+		id = "GeyserEel",
+		biome = "Thermal",
+		length = 5.6,
+		colors = { P = rgb(72, 84, 102), S = rgb(222, 232, 238), A = rgb(255, 128, 48) },
+		body = { 1.8, 2, 5 },
+		head = { 1.8, 1.8, 2.2 },
+		jaw = { 0.5, 2.0 },
+		jawWidth = 1.4,
+		tail = { 1.6, 1.8, 3.2 },
+		tailSegments = 3,
+		taper = 0.8,
+		tailFin = { 1.6, 1.4 },
+		tailStyle = "round",
+		dorsal = { 0.6, 4.4, 0.4 },
+		pectoral = { 0.9, 0.8, -1.8, -0.3 },
+		eye = { 0.45, 0.4, -0.4, color = "A", neon = true },
+		extras = {
+			Body = {
+				{ 0.15, 0.4, 0.4, 0.92, 0.3, -1.6, "A", "mn" },
+				{ 0.15, 0.4, 0.4, 0.92, 0.3, 0, "A", "mn" },
+				{ 0.15, 0.4, 0.4, 0.92, 0.3, 1.6, "A", "mn" },
+			},
+			Head = { { 1.2, 0.6, 1.0, 0, 0.3, -1.4, "P" } },
+			Tail = {
+				{ 0.4, 0.5, 2.8, 0, 1.05, 0, "P" },
+				{ 0.15, 0.35, 0.35, 0.82, 0.3, 0, "A", "mn" },
+			},
+			Tail2 = {
+				{ 0.35, 0.45, 2.8, 0, 0.9, 0, "P" },
+				{ 0.15, 0.3, 0.3, 0.66, 0.2, 0, "A", "mn" },
+			},
+			Tail3 = { { 0.3, 0.4, 2.6, 0, 0.75, 0, "P" } },
+		},
+	}),
+	fish({
+		-- Deep-bodied opal pupfish: pink and lilac flecks with glints, a sail dorsal and a fan tail.
+		id = "OpalPupfish",
+		biome = "Thermal",
+		length = 2.2,
+		colors = { P = rgb(150, 228, 220), S = rgb(246, 236, 255), A = rgb(255, 150, 200), L = rgb(176, 150, 255) },
+		body = { 2.6, 3.4, 4.6 },
+		head = { 2.4, 2.8, 1.8 },
+		tail = { 1.6, 2.2, 1.4 },
+		tailFin = { 3.6, 2.2 },
+		tailStyle = "round",
+		tailFinColor = "L",
+		dorsal = { 1.8, 3.2, 0.2 },
+		dorsalColor = "L",
+		finColor = "A",
+		pectoral = { 1.3, 1.1, -1.2, -0.6 },
+		eye = { 0.8, 0.4, -0.2 },
+		extras = {
+			Body = {
+				{ 0.2, 0.8, 0.8, 1.32, 0.8, -1.2, "A", "m" },
+				{ 0.2, 0.6, 0.6, 1.32, -0.2, 0.4, "L", "m" },
+				{ 0.2, 0.7, 0.7, 1.32, 0.9, 1.5, "A", "m" },
+				{ 0.2, 0.3, 0.3, 1.36, 0.2, -0.4, "W", "mn" },
+				{ 0.2, 0.3, 0.3, 1.36, 1.3, 0.6, "W", "mn" },
+			},
+			Head = { { 2.0, 0.8, 0.5, 0, -0.6, -1.0, "S" } },
+			DorsalFin = { { 0.3, 0.4, 0.4, 0, 1.0, 0.6, "S", "n" } },
+		},
+	}),
+	fish({
+		-- Armoured charcoal sturgeon: shovel snout, barbels, rows of scutes over glowing ember seams.
+		id = "CinderSturgeon",
+		biome = "Thermal",
+		length = 7.0,
+		colors = { P = rgb(52, 48, 54), S = rgb(120, 110, 112), A = rgb(255, 112, 36), D = rgb(34, 30, 36) },
+		body = { 3.2, 3, 9 },
+		head = { 2.8, 2.4, 2.6 },
+		headY = -0.2,
+		tail = { 2.2, 2.2, 3.2 },
+		tailSegments = 2,
+		taper = 0.72,
+		tailFin = { 4.4, 2.8 },
+		dorsal = { 1.4, 1.8, 3.2 },
+		finColor = "D",
+		pectoral = { 2.2, 1.6, -3.2, -1.2 },
+		eye = { 0.45, 0.4, 0.2, color = "A", neon = true },
+		extras = {
+			Head = {
+				{ 2.0, 0.8, 3.2, 0, -0.5, -2.6, "P" },
+				{ 1.2, 0.5, 1.0, 0, -0.4, -4.4, "S" },
+				{ 0.2, 0.9, 0.2, 0.4, -1.3, -2.6, "S", "m" },
+				{ 0.2, 0.9, 0.2, 0.8, -1.3, -2.2, "S", "m" },
+				{ 2.4, 0.3, 1.8, 0, 1.25, 0.2, "D" },
+			},
+			Body = {
+				{ 0.18, 0.3, 8.2, 1.62, 0.1, 0, "A", "mn" },
+				{ 0.2, 0.2, 7.6, 0.55, 1.52, 0, "A", "mn" },
+				{ 1.0, 0.6, 1.2, 0, 1.7, -3.4, "D" },
+				{ 1.0, 0.6, 1.2, 0, 1.7, -1.2, "D" },
+				{ 1.0, 0.6, 1.2, 0, 1.7, 1.0, "D" },
+				{ 0.6, 0.8, 1.0, 1.7, 0.6, -3, "D", "m" },
+				{ 0.6, 0.8, 1.0, 1.7, 0.6, -1, "D", "m" },
+				{ 0.6, 0.8, 1.0, 1.7, 0.6, 1, "D", "m" },
+				{ 0.6, 0.8, 1.0, 1.7, 0.6, 3, "D", "m" },
+			},
+			Tail = { { 0.6, 0.6, 1.0, 0, 1.3, 0, "D" } },
+			TailFin = { { 0.3, 1.2, 1.6, 0, 1.4, 1.4, "D" } },
+		},
+	}),
+	fish({
+		-- Ancient lobe-finned titan: rust scales with amber flecks, molten cracks glowing from
+		-- its core, fleshy lobed fins, a second dorsal and a three-lobed tail.
+		id = "SunforgeCoelacanth",
+		biome = "Thermal",
+		length = 8.5,
+		colors = { P = rgb(120, 54, 36), S = rgb(236, 168, 92), A = rgb(255, 226, 120), D = rgb(78, 34, 26) },
+		body = { 4.4, 4.6, 9 },
+		head = { 4, 4, 3.6 },
+		jaw = { 1.0, 3.4 },
+		jawWidth = 3.4,
+		tail = { 3.2, 3.6, 3.4 },
+		tailSegments = 2,
+		taper = 0.78,
+		tailFin = { 6, 3.2 },
+		dorsal = { 2.8, 2.8, -1.6 },
+		finColor = "D",
+		finThick = 0.8,
+		pectoral = { 3.2, 2.0, -2.6, -1.4 },
+		finExtras = { { 1.2, 1.2, 1.4, 1.0, 0, 0, "P" } },
+		eye = { 0.9, 0.7, -0.4, color = "A", neon = true },
+		extras = {
+			Head = {
+				{ 4.2, 0.6, 2.6, 0, 2.1, 0.2, "D" },
+				{ 0.25, 0.5, 0.5, 2.02, 0.9, 0.6, "S", "m" },
+				{ 0.3, 0.7, 0.3, 1.2, -2.3, -1.4, "T", "m" },
+			},
+			Jaw = {
+				{ 0.3, 0.7, 0.3, 1.2, 0.7, -1.2, "T", "m" },
+				{ 0.3, 0.6, 0.3, 1.5, 0.65, -0.2, "T", "m" },
+			},
+			Body = {
+				{ 0.6, 1.6, 1.4, 0, -3.0, 1.6, "D" },
+				{ 0.6, 1.6, 1.4, 0, 3.0, 2.4, "D" },
+				{ 0.25, 0.5, 0.5, 2.22, 1.2, -2.6, "S", "m" },
+				{ 0.25, 0.4, 0.4, 2.22, -0.4, -0.6, "S", "m" },
+				{ 0.25, 0.6, 0.6, 2.22, 0.8, 1.6, "S", "m" },
+				{ 0.25, 0.4, 0.4, 2.22, -1.2, 3.2, "S", "m" },
+				{ 0.2, 2.4, 0.25, 2.24, 0, -1.6, "A", "mn" },
+				{ 0.2, 0.25, 2.2, 2.24, 1.1, -0.4, "A", "mn" },
+				{ 0.2, 2.0, 0.25, 2.24, -0.2, 2.4, "A", "mn" },
+				{ 1.6, 0.2, 1.6, 0, 2.32, 0.4, "A", "n" },
+			},
+			Tail = { { 0.25, 0.5, 0.5, 1.62, 0.6, 0, "S", "m" } },
+			TailFin = { { 0.5, 1.0, 1.6, 0, 0, 1.6, "A", "n" } },
+		},
+	}),
 }
 
 -- Instantiation ------------------------------------------------------------------------------
@@ -729,6 +942,7 @@ local assets = ensureFolder(ReplicatedStorage, "Assets")
 local creatures = ensureFolder(assets, "Creatures")
 ensureFolder(creatures, "Freshwater")
 ensureFolder(creatures, "Saltwater")
+ensureFolder(creatures, "Thermal")
 
 local recording = ChangeHistoryService:TryBeginRecording("Build VoxelMorph creatures")
 local summary = {}

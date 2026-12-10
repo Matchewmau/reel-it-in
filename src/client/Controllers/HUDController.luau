@@ -24,6 +24,7 @@ local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
+local Biomes = require(Shared.Config.Biomes)
 local PondConfig = require(Shared.Config.PondConfig)
 local IndexRewards = require(Shared.Config.IndexRewards)
 local Travel = require(Shared.Config.Travel)
@@ -139,8 +140,6 @@ local stackGap = 10
 local rightStackTopY = 124
 local ZONE_PADDING = 6 -- Mirrors FishingService.ZONE_PADDING
 
-local FRESHWATER_COLOR = Color3.fromRGB(56, 186, 248)
-local SALTWATER_COLOR = Color3.fromRGB(122, 108, 255)
 local MUTATION_BADGE_COLORS: { [MutationId]: Color3 } = {
 	Normal = Color3.fromRGB(168, 180, 198),
 	Albino = Color3.fromRGB(238, 232, 255),
@@ -183,6 +182,7 @@ local TRAVEL_COLORS: { [string]: Color3 } = {
 	Hub = Color3.fromRGB(196, 144, 72),
 	Freshwater = Color3.fromRGB(56, 170, 244),
 	Saltwater = Color3.fromRGB(88, 114, 242),
+	Thermal = Biomes.Get("Thermal").color,
 }
 
 -- Toasts ------------------------------------------------------------------------------
@@ -383,10 +383,9 @@ local function matchesBackpackFilter(creature: CreatureInstance, filterMode: Fil
 	if not species then
 		return false
 	end
-	if filterMode == "Freshwater" then
-		return species.biome == "Freshwater"
-	elseif filterMode == "Saltwater" then
-		return species.biome == "Saltwater"
+	local filterBiome: Types.Biome? = Biomes.FromValue(filterMode)
+	if filterBiome then
+		return species.biome == filterBiome
 	elseif filterMode == "EpicPlus" then
 		return Rarities.IsAtLeast(species.rarity, "Epic")
 	end
@@ -736,10 +735,9 @@ local function rodRows(snapshot: Snapshot): ({ Row }, string)
 end
 
 local function biomePillFor(biome: Types.Biome?): RowPill
-	if biome == "Freshwater" then
-		return { text = "[Freshwater]", color = FRESHWATER_COLOR }
-	elseif biome == "Saltwater" then
-		return { text = "[Saltwater]", color = SALTWATER_COLOR }
+	if biome then
+		local def = Biomes.Get(biome)
+		return { text = `[{def.name}]`, color = def.color }
 	end
 	return { text = "[All Waters]", color = Theme.Gold }
 end
@@ -863,7 +861,7 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 		})
 	end
 	return rows,
-		"Freshwater baits only work in Freshwater; Saltwater baits only work in The Abyss. Starlight Roe works in any water."
+		"Freshwater baits only work in Freshwater, Saltwater baits only in The Abyss and Thermal baits only in the Hot Springs. Starlight Roe works in any water."
 end
 
 -- Asks the server to move us; closes the panel on arrival.
@@ -1304,7 +1302,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 				color = if discoveredCount >= totalSpecies then Theme.Gold else Theme.Good,
 			},
 			color = Theme.Brass,
-			subtitle = "Discover all 12 Freshwater & Saltwater species to claim Gold milestones and permanent Luck bonuses!",
+			subtitle = "Discover every species in the Basin's waters to claim Gold milestones and permanent Luck bonuses!",
 		},
 	}
 
@@ -1429,9 +1427,8 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 				subtitle = `{table.concat(statsParts, " · ")}\n{species.description}`,
 			})
 		else
-			local biomeHint = if species.biome == "Freshwater"
-				then "Found in the River & Falls (Freshwater)."
-				else "Found in The Abyss (Saltwater)."
+			local water = Biomes.Get(species.biome)
+			local biomeHint = `Found in {water.place} ({water.name}).`
 			table.insert(rows, {
 				title = "???",
 				quality = `[{species.rarity}]`,
@@ -1606,7 +1603,7 @@ function HUDController.RunAction(action: GoalTracker.Action)
 		request("Teleport", function(response: { [string]: any })
 			HUDController.ClosePanel()
 			HUDController.Toast(`Arrived at {tostring(response.name)}.`, "good")
-			if target == "Freshwater" or target == "Saltwater" then
+			if Biomes.FromValue(target) ~= nil then
 				HUDController.Toast(castHint(), "info")
 			end
 		end, target)
@@ -2019,11 +2016,9 @@ local function getCurrentWaterBiome(): Types.Biome?
 			local localPos = zone.CFrame:PointToObjectSpace(pos)
 			local half = zone.Size / 2 + pad
 			if math.abs(localPos.X) <= half.X and math.abs(localPos.Y) <= half.Y and math.abs(localPos.Z) <= half.Z then
-				local biome = zone:GetAttribute("Biome")
-				if biome == "Freshwater" then
-					return "Freshwater"
-				elseif biome == "Saltwater" then
-					return "Saltwater"
+				local biome: Types.Biome? = Biomes.FromValue(zone:GetAttribute("Biome"))
+				if biome then
+					return biome
 				end
 			end
 		end
@@ -2045,7 +2040,8 @@ local function refreshCastSubLabel()
 	local zoneBiome: Types.Biome? = getCurrentWaterBiome()
 
 	if zoneBiome ~= nil and bait ~= nil and baitCount > 0 and not Baits.IsCompatible(bait.id, zoneBiome) then
-		local allowedBiome = if bait.biome == "Freshwater" then "Freshwater" else "Saltwater"
+		local baitBiome: Types.Biome? = bait.biome
+		local allowedBiome = if baitBiome then Biomes.Get(baitBiome).name else "matching water"
 		castSubLabel.Text = `! {bait.name} is {allowedBiome}-only`
 		castSubLabel.TextColor3 = Color3.fromRGB(255, 206, 78)
 		if castSubStroke then
@@ -2468,6 +2464,9 @@ local function build()
 		{ name = "Hub", label = "Player Hub", kind = "Hub", color = Color3.fromRGB(184, 120, 58) },
 		{ name = "Freshwater", label = "Freshwater", kind = "Freshwater", color = Color3.fromRGB(46, 150, 230) },
 		{ name = "Saltwater", label = "The Abyss", kind = "Saltwater", color = Color3.fromRGB(90, 70, 200) },
+		-- Opened by a Tide Reset; until then the server refuses the trip and travelTo
+		-- toasts its message (nothing about the gate is decided here).
+		{ name = "Thermal", label = "Hot Springs", kind = "Thermal", color = Biomes.Get("Thermal").color },
 	}
 	local teleportBtnHeight = if compact then 42 else 32
 	for index, dest in quickDestinations do
