@@ -6,6 +6,7 @@
 --   options: --runs N (60)  --hours H (10)  --reel P (0.85 reel success)  --cycle S (22)  --seed N (1)
 --            --cheapest   buy the cheaper of next slot / next pull first (default: slots first)
 --            --clear      always clear daytime weather (default: the real weather chain + day/night)
+--            --noindex    leave out permanent Index Luck (the pre-Phase 2.1 model)
 --
 -- economy.luau checks the first hour (slot pacing). This one follows a player past
 -- slot 8 into rods and fusion, and checks the targets below. The model is greedy
@@ -22,7 +23,10 @@
 --     server, and the clock runs the day/night cycle, so Storm-Charged, the weather
 --     mutation multiplier, the Rare+ bonus and night-only Bioluminescent all apply
 --   * always fishes with the luckiest owned rod, no bait
---   * no quests, dailies, Index rewards, blessings, friend bonus or offline pay
+--   * permanent Index Luck applies (Phase 2.1): discovery milestones are claimed the
+--     moment they complete, and Mutation Index tiers count from the catches, as
+--     IndexService.GetPermanentLuckBonus does (--noindex turns this off)
+--   * no quests, dailies, Index Gold or bait, blessings, friend bonus or offline pay
 --     (all of them add Gold, so real players reach each milestone sooner)
 --
 -- This file is tooling only: it is not under src/, so Rojo never syncs it.
@@ -38,6 +42,8 @@ local Mutations = requireNode(shared.Config.Mutations)
 local Rods = requireNode(shared.Config.Rods)
 local PondConfig = requireNode(shared.Config.PondConfig)
 local Weather = requireNode(shared.Config.Weather)
+local IndexRewards = requireNode(shared.Config.IndexRewards)
+local MutationIndex = requireNode(shared.Config.MutationIndex)
 
 -- Pacing targets ---------------------------------------------------------------------
 -- From Phase 1.4 of reports/Reel It In improvement plan.md (a judgement call, to be
@@ -56,7 +62,7 @@ local TARGETS = {
 -- Arguments ------------------------------------------------------------------------
 
 local options = { runs = 60, hours = 10, reel = 0.85, cycle = 22, seed = 1 }
-local flags = { strict = false, cheapest = false, clear = false }
+local flags = { strict = false, cheapest = false, clear = false, noindex = false }
 do
 	local args = process.args
 	local index = 1
@@ -102,6 +108,8 @@ type RunResult = {
 	allSpecies: number?,
 	ladderDone: number?, -- every slot bought, every rod owned and at max stars
 	income: { [number]: number }, -- checkpoint -> gold/s
+	indexLuck: { [number]: number }, -- checkpoint -> permanent Index Luck
+	cells: { [number]: number }, -- checkpoint -> Mutation Index cells filled
 	cheapestItem: { [number]: number? }, -- checkpoint -> seconds of income (nil = nothing left)
 	pulls: number,
 	casts: number,
@@ -114,6 +122,8 @@ local function runOnce(): RunResult
 		slots = {},
 		rods = { [Rods.Starter] = 0 },
 		income = {},
+		indexLuck = {},
+		cells = {},
 		cheapestItem = {},
 		pulls = 0,
 		casts = 0,
@@ -124,6 +134,8 @@ local function runOnce(): RunResult
 	local pond: { any } = {}
 	local income = 0
 	local discovered, discoveredCount = {}, 0
+	local indexStats: { [string]: any } = {}
+	local indexLuck = 0
 	local owned: { [string]: { stars: number, shards: number } } = { [Rods.Starter] = { stars = 1, shards = 0 } }
 	local pity = 0
 	local pullsBought = 0
@@ -221,8 +233,10 @@ local function runOnce(): RunResult
 				local rodDef = Rods.Defs[bestRod]
 				local weatherDef = Weather.Get(weather)
 				local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
-				local rarity =
-					Creatures.RollRarity(rng, { luck = stats.luck, rarePlusBonus = weatherDef.rarePlusBonus })
+				local rarity = Creatures.RollRarity(
+					rng,
+					{ luck = stats.luck * (1 + indexLuck), rarePlusBonus = weatherDef.rarePlusBonus }
+				)
 				local species = Creatures.RollSpecies(rng, biome, rarity)
 				local ratio, colossal = Creatures.RollWeightRatio(rng, stats.weight)
 				local caught = {
@@ -245,6 +259,25 @@ local function runOnce(): RunResult
 					if discoveredCount == speciesCount then
 						result.allSpecies = time
 					end
+				end
+				local stat = indexStats[species.id]
+				if not stat then
+					stat = { count = 0, bestWeight = 0, mutations = {} }
+					indexStats[species.id] = stat
+				end
+				stat.mutations[caught.mutation] = true
+				if colossal then
+					stat.colossal = true
+				end
+				if not flags.noindex then
+					local fromMilestones = 0
+					for _, def in IndexRewards.Milestones do
+						local _, _, done = IndexRewards.GetProgress(def, discovered)
+						if done then
+							fromMilestones += def.reward.luckBonus
+						end
+					end
+					indexLuck = MutationIndex.TotalLuck(fromMilestones, MutationIndex.Summarize(indexStats).luck)
 				end
 				table.insert(pond, caught)
 				table.sort(pond, function(a, b)
@@ -291,6 +324,8 @@ local function runOnce(): RunResult
 		local mark = CHECKPOINTS[checkpoint]
 		if mark and time == mark then
 			result.income[mark] = income
+			result.indexLuck[mark] = indexLuck
+			result.cells[mark] = MutationIndex.Summarize(indexStats).cells
 			local kind, cost = nextPurchase()
 			result.cheapestItem[mark] = if kind and income > 0 then cost / income else nil
 			checkpoint += 1
@@ -369,14 +404,15 @@ end
 
 print(
 	string.format(
-		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success, a cast every %ds, seed %d, %s, %s ==",
+		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success, a cast every %ds, seed %d, %s, %s, %s ==",
 		options.runs,
 		options.hours,
 		options.reel * 100,
 		options.cycle,
 		options.seed,
 		if flags.cheapest then "cheapest-first buying" else "slots-first buying",
-		if flags.clear then "always clear daytime" else "real weather + day/night"
+		if flags.clear then "always clear daytime" else "real weather + day/night",
+		if flags.noindex then "no Index Luck" else "Index Luck on"
 	)
 )
 
@@ -431,8 +467,11 @@ local itemFailures: { string } = {}
 for _, mark in CHECKPOINTS do
 	if mark <= HORIZON then
 		local incomes, items, finished = {}, {}, 0
+		local lucks, cellCounts = {}, {}
 		for _, run in results do
 			table.insert(incomes, run.income[mark] or 0)
+			table.insert(lucks, run.indexLuck[mark] or 0)
+			table.insert(cellCounts, run.cells[mark] or 0)
 			local item = run.cheapestItem[mark]
 			if item then
 				table.insert(items, item)
@@ -444,12 +483,15 @@ for _, mark in CHECKPOINTS do
 		local itemText = if medianItem then string.format("%.1f s of income", medianItem) else "nothing left"
 		print(
 			string.format(
-				"    %8s   %12s Gold/s   next item %s   (%d/%d runs had nothing left to buy)",
+				"    %8s   %12s Gold/s   next item %s   (%d/%d runs had nothing left to buy)   Index +%.1f%% Luck, %d/%d cells",
 				formatTime(mark),
 				formatNumber(median(incomes) or 0),
 				itemText,
 				finished,
-				options.runs
+				options.runs,
+				(median(lucks) or 0) * 100,
+				median(cellCounts) or 0,
+				MutationIndex.TotalCells
 			)
 		)
 		if mark < TARGETS.ItemCheckUntilHours * 3600 then

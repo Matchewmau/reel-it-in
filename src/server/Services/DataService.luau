@@ -224,6 +224,21 @@ local function reconcile(profile: Profile)
 		end
 	end
 
+	-- Phase 2.1: Mutation Index Colossal marks. Saves from before it have no
+	-- `indexStats[*].colossal`; seed it from the Colossals the player still owns (sold
+	-- ones were never recorded, so they come back on the next Colossal catch).
+	for _, rawStat: any in profile.indexStats do
+		if type(rawStat) == "table" and rawStat.colossal ~= true then
+			rawStat.colossal = nil
+		end
+	end
+	for _, creature in profile.creatures do
+		local stat = profile.indexStats[creature.speciesId]
+		if creature.colossal == true and stat then
+			stat.colossal = true
+		end
+	end
+
 	-- Repair anything that would break gameplay.
 	if not profile.rods[Rods.Starter] then
 		profile.rods[Rods.Starter] = { stars = 1, shards = 0 }

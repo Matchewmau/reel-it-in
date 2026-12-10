@@ -4,6 +4,12 @@
 -- Subscribes to server GameEvents ("Catch") to record per-species catch count,
 -- personal best weight, and discovered mutations. Exposes `ClaimIndexReward`
 -- and appends `snapshot.index` to every player's StateSync snapshot.
+--
+-- Phase 2.1 Mutation Index (Config/MutationIndex.luau): the discovered mutations form a
+-- species x mutation grid with a Colossal mark per species. Tiers add permanent Luck
+-- (folded into GetPermanentLuckBonus, which FishingService reads per cast), titles are
+-- published as the Player attribute "IndexTitle", and catches that beat a species' best
+-- weight or fill a new cell get a short callout.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -14,6 +20,8 @@ local Format = require(Shared.Util.Format)
 local Creatures = require(Shared.Config.Creatures)
 local Baits = require(Shared.Config.Baits)
 local IndexRewards = require(Shared.Config.IndexRewards)
+local MutationIndex = require(Shared.Config.MutationIndex)
+local Mutations = require(Shared.Config.Mutations)
 
 local DataService = require(script.Parent.DataService)
 local GachaService = require(script.Parent.GachaService)
@@ -31,12 +39,10 @@ local function fail(message: string): { [string]: any }
 	return { ok = false, error = message }
 end
 
--- Sum of permanent luck bonuses from all claimed Fish Index milestones (up to +0.20).
-function IndexService.GetPermanentLuckBonus(player: Player): number
-	local profile = DataService.Get(player)
-	if not profile then
-		return 0
-	end
+local TITLE_ATTRIBUTE = "IndexTitle"
+
+-- Permanent luck from claimed Fish Index milestones (up to +0.20).
+local function milestoneLuck(profile: Profile): number
 	local bonus = 0
 	for _, def in IndexRewards.Milestones do
 		if profile.claimedIndexRewards[def.id] == true then
@@ -44,6 +50,20 @@ function IndexService.GetPermanentLuckBonus(player: Player): number
 		end
 	end
 	return bonus
+end
+
+-- Milestone Luck plus Mutation Index tier Luck, capped at MutationIndex.PermanentLuckCap.
+function IndexService.GetPermanentLuckBonus(player: Player): number
+	local profile = DataService.Get(player)
+	if not profile then
+		return 0
+	end
+	return MutationIndex.TotalLuck(milestoneLuck(profile), MutationIndex.Summarize(profile.indexStats).luck)
+end
+
+local function syncTitle(player: Player, summary: MutationIndex.GridSummary)
+	local title = MutationIndex.GetTitles(summary)
+	player:SetAttribute(TITLE_ATTRIBUTE, if title then title.name else nil)
 end
 
 local function buildIndexView(player: Player, profile: Profile): Types.IndexView
@@ -63,13 +83,37 @@ local function buildIndexView(player: Player, profile: Profile): Types.IndexView
 				end
 			end
 		end
+		local cells = MutationIndex.CountCells(mutations)
 		speciesViews[species.id] = {
 			discovered = isDiscovered,
 			count = if stat then stat.count elseif isDiscovered then 1 else 0,
 			bestWeight = if stat then stat.bestWeight else 0,
 			mutations = mutations,
+			colossal = stat ~= nil and stat.colossal == true,
+			cells = cells,
+			tier = MutationIndex.GetTierRank(cells),
 		}
 	end
+
+	local summary = MutationIndex.Summarize(profile.indexStats)
+	local title, nextTitle = MutationIndex.GetTitles(summary)
+	local fromMilestones = milestoneLuck(profile)
+	local grid: Types.MutationIndexView = {
+		cells = summary.cells,
+		totalCells = summary.totalCells,
+		colossal = summary.colossal,
+		bronze = summary.atLeast[1] or 0,
+		silver = summary.atLeast[2] or 0,
+		gold = summary.atLeast[3] or 0,
+		gridLuck = summary.luck,
+		milestoneLuck = fromMilestones,
+		luckCap = MutationIndex.PermanentLuckCap,
+		title = if title then title.name else nil,
+		nextTitle = if nextTitle then nextTitle.name else nil,
+		nextTitleDescription = if nextTitle then nextTitle.description else nil,
+		nextTitleProgress = if nextTitle then MutationIndex.TitleProgress(nextTitle, summary) else 0,
+		nextTitleGoal = if nextTitle then nextTitle.goal else 0,
+	}
 
 	local milestones: { Types.IndexMilestoneView } = {}
 	for _, def in IndexRewards.Milestones do
@@ -95,9 +139,10 @@ local function buildIndexView(player: Player, profile: Profile): Types.IndexView
 	return {
 		discoveredCount = discoveredCount,
 		totalSpecies = #Creatures.List,
-		permanentLuck = IndexService.GetPermanentLuckBonus(player),
+		permanentLuck = MutationIndex.TotalLuck(fromMilestones, summary.luck),
 		species = speciesViews,
 		milestones = milestones,
+		grid = grid,
 	}
 end
 
@@ -194,7 +239,9 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 	end
 	local weight = if type(context.weight) == "number" then context.weight else 0
 	local mutation = if type(context.mutation) == "string" then context.mutation else "Normal"
+	local colossal = context.colossal == true
 
+	local before = MutationIndex.Summarize(profile.indexStats)
 	local stat = profile.indexStats[speciesId]
 	if not stat then
 		stat = {
@@ -204,12 +251,68 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 		}
 		profile.indexStats[speciesId] = stat
 	end
+	local priorCount = stat.count
+	local priorBest = stat.bestWeight
+	local cellWasEmpty = stat.mutations[mutation] ~= true
+	local markWasEmpty = stat.colossal ~= true
+	local priorRank = MutationIndex.GetTierRank(MutationIndex.CountCells(stat.mutations))
+
 	stat.count += 1
 	if weight > stat.bestWeight then
 		stat.bestWeight = weight
 	end
 	stat.mutations[mutation] = true
+	if colossal then
+		stat.colossal = true
+	end
 	DataService.MarkDirty(player)
+
+	local species = Creatures.Get(speciesId)
+	if not species then
+		return
+	end
+	local notify = Net.Event("Notify")
+
+	-- "New personal best!" only on a repeat catch that beats a recorded weight.
+	if priorCount > 0 and priorBest > 0 and weight > priorBest then
+		notify:FireClient(
+			player,
+			`New personal best! {species.name} {Format.Weight(weight)} (was {Format.Weight(priorBest)})`,
+			"good"
+		)
+	end
+
+	-- One short Index callout per catch. A species' very first catch already gets the
+	-- "new species" celebration, so its Normal cell is not announced again.
+	local cell = MutationIndex.GetCell(mutation)
+	local cells = MutationIndex.CountCells(stat.mutations)
+	local rank = MutationIndex.GetTierRank(cells)
+	local parts: { string } = {}
+	if cell and cellWasEmpty and (priorCount > 0 or mutation ~= "Normal") then
+		local variant = if mutation == "Normal" then "" else Mutations.Get(cell.id).name .. " "
+		table.insert(parts, `Index: {variant}{species.name} logged ({cells}/{MutationIndex.CellCount})`)
+	end
+	if colossal and markWasEmpty then
+		table.insert(parts, `Colossal mark for {species.name}`)
+	end
+	if rank > priorRank then
+		local tier = MutationIndex.GetTier(rank)
+		if tier then
+			local gained = MutationIndex.LuckForRank(rank) - MutationIndex.LuckForRank(priorRank)
+			table.insert(parts, `{tier.name} tier! +{Format.Percent(gained)} permanent Luck`)
+		end
+	end
+	if #parts > 0 then
+		notify:FireClient(player, table.concat(parts, " · "), "good")
+	end
+
+	local after = MutationIndex.Summarize(profile.indexStats)
+	local oldTitle = MutationIndex.GetTitles(before)
+	local newTitle = MutationIndex.GetTitles(after)
+	if newTitle and newTitle ~= oldTitle then
+		notify:FireClient(player, `New title: {newTitle.name}!`, "good")
+		syncTitle(player, after)
+	end
 end
 
 function IndexService.Init()
@@ -222,6 +325,10 @@ function IndexService.Init()
 			return
 		end
 		snapshot.index = buildIndexView(player, profile)
+	end)
+
+	DataService.OnProfileLoaded(function(player: Player, profile: Profile)
+		syncTitle(player, MutationIndex.Summarize(profile.indexStats))
 	end)
 end
 
