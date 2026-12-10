@@ -88,6 +88,49 @@ for _, descendant in map.Vendors:GetDescendants() do
 end
 check("3 vendors open the Shop / Baits / Backpack panels", panels.Shop and panels.Baits and panels.Backpack)
 
+-- Instance streaming (plan 3.5): what every client must always have, and what must
+-- arrive whole.
+local Persistent = roblox.Enum.ModelStreamingMode.Persistent
+local Atomic = roblox.Enum.ModelStreamingMode.Atomic
+local persistentPonds = true
+for _, pond in ponds do
+	persistentPonds = persistentPonds and pond.ClassName == "Model" and pond.ModelStreamingMode == Persistent
+end
+check("streaming: Pond1..6 are Persistent Models", persistentPonds)
+check(
+	"streaming: FishingZones and TravelPoints are Persistent Models",
+	map.FishingZones.ClassName == "Model"
+		and map.FishingZones.ModelStreamingMode == Persistent
+		and map.TravelPoints.ClassName == "Model"
+		and map.TravelPoints.ModelStreamingMode == Persistent
+)
+local atomicVendors = #map.Vendors:GetChildren() > 0
+for _, vendor in map.Vendors:GetChildren() do
+	atomicVendors = atomicVendors and vendor.ClassName == "Model" and vendor.ModelStreamingMode == Atomic
+end
+check("streaming: every Vendors.* model is Atomic", atomicVendors)
+local persistentParts = 0
+for _, container in { map.FishingZones, map.TravelPoints, table.unpack(ponds) } do
+	for _, descendant in container:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			persistentParts += 1
+		end
+	end
+end
+check("streaming: Persistent set stays small (<= 120 parts)", persistentParts <= 120, tostring(persistentParts))
+print(`  info  Persistent parts: {persistentParts}`)
+
+-- ApplyStreaming (the Edit-mode switch for an existing place) must run cleanly on a fresh
+-- map and leave the authored modes alone.
+run("tools/studio/ApplyStreaming.luau")
+check(
+	"ApplyStreaming: streaming on, target radius 512, modes intact",
+	services.Workspace.StreamingEnabled == true
+		and services.Workspace.StreamingTargetRadius == 512
+		and map.FishingZones.ModelStreamingMode == Persistent
+		and map.Vendors:GetChildren()[1].ModelStreamingMode == Atomic
+)
+
 local points = map.TravelPoints
 check(
 	"travel points Hub / Freshwater / Saltwater exist",

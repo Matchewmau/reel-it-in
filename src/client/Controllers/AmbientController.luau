@@ -15,6 +15,12 @@
 -- Bob and Sway combine; Orbit is exclusive and wins if it is set alongside them.
 -- On a Light under the same folder:
 --   NightLight    boolean = true   Enabled only while Weather.IsNight(Lighting.ClockTime)
+--
+-- Streaming (plan 3.5): decor streams in and out. Animated models are Atomic
+-- (BuildEnvironment), so each arrives whole and DescendantAdded registers it with its
+-- authored pivot; on stream-out DescendantRemoving forgets it. Budgets come from
+-- Config/Performance.Ambient (shorter range, fewer movers and a 20 Hz update on
+-- low-end devices). Tagged RII.AmbientDecor in the MicroProfiler.
 
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -23,6 +29,9 @@ local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Weather = require(Shared.Config.Weather)
+local Performance = require(Shared.Config.Performance)
+
+local Lod = require(script.Parent.Parent.Visual.Lod)
 
 type Motion = {
 	bob: number, -- studs, 0 = none
@@ -54,8 +63,7 @@ local DEFAULT_BOB_PERIOD = 3 -- seconds per bob cycle when AmbientPeriod is abse
 local DEFAULT_SWAY_PERIOD = 4 -- seconds per roll cycle when AmbientPeriod is absent
 local DEFAULT_ORBIT_PERIOD = 14 -- seconds per lap when AmbientPeriod is absent
 local MIN_PERIOD = 0.25 -- seconds; a shorter (or non-positive) AmbientPeriod falls back to the default
-local ANIMATE_DISTANCE = 450 -- studs from the camera to the original position; farther instances are frozen
-local MAX_ANIMATED = 30 -- instances moved per frame (budget: 30 models x 20 anchored parts)
+local AmbientBudget = Performance.Ambient -- animate distance, per-frame budget, update rate
 local RESCAN_DELAY = 0.5 -- seconds after the last descendant arrives before re-reading attributes
 local SWAY_PITCH_RATIO = 0.35 -- pitch amplitude as a fraction of the roll amplitude
 local SWAY_PITCH_PERIOD_SCALE = 1.6 -- pitch cycle length relative to roll, so the rocking never loops exactly
@@ -80,6 +88,7 @@ local decorConnections: { RBXScriptConnection } = {}
 
 local rescanDue = 0
 local rescanWaiting = false
+local updateAccum = 0
 
 -- Attribute parsing ---------------------------------------------------------------------
 
@@ -229,10 +238,10 @@ local function considerMover(instance: Instance, model: Model?, part: BasePart?)
 		motion = motion,
 	}
 	entryCount += 1
-	if entryCount > MAX_ANIMATED and not warnedBudget then
+	if entryCount > AmbientBudget.MaxAnimated and not warnedBudget then
 		warnedBudget = true
 		warn(
-			`[AmbientController] {entryCount} animated decor instances exceed the budget of {MAX_ANIMATED}; the rest stay still.`
+			`[AmbientController] {entryCount} animated decor instances exceed the budget of {AmbientBudget.MaxAnimated}; the rest stay still.`
 		)
 	end
 end
@@ -370,19 +379,32 @@ local function updateNightLights()
 	end
 end
 
-local function updateMovers()
+local function updateMovers(dt: number)
 	local camera = Workspace.CurrentCamera
 	if not camera or entryCount == 0 then
 		return
 	end
+	local lowEnd = Lod.IsLowEnd()
+	local rate = if lowEnd then AmbientBudget.LowEndUpdateRate else AmbientBudget.UpdateRate
+	if rate > 0 then
+		updateAccum += dt
+		local interval = 1 / rate
+		if updateAccum < interval then
+			return
+		end
+		updateAccum %= interval
+	end
+	local animateDistance = if lowEnd then AmbientBudget.LowEndAnimateDistance else AmbientBudget.AnimateDistance
+	local maxAnimated = if lowEnd then AmbientBudget.LowEndMaxAnimated else AmbientBudget.MaxAnimated
+
 	local cameraPosition = camera.CFrame.Position
 	local now = os.clock()
 	local animated = 0
 	for _, entry in entries do
-		if entry.instance.Parent ~= nil and (entry.origin.Position - cameraPosition).Magnitude <= ANIMATE_DISTANCE then
+		if entry.instance.Parent ~= nil and (entry.origin.Position - cameraPosition).Magnitude <= animateDistance then
 			place(entry, poseOf(entry, now))
 			animated += 1
-			if animated >= MAX_ANIMATED then
+			if animated >= maxAnimated then
 				break
 			end
 		end
@@ -400,9 +422,11 @@ function AmbientController.Start()
 	Workspace.ChildRemoved:Connect(refreshBinding)
 	refreshBinding()
 
-	RunService.PreRender:Connect(function()
+	RunService.PreRender:Connect(function(dt: number)
+		debug.profilebegin(Performance.ProfilerTags.AmbientDecor)
 		updateNightLights()
-		updateMovers()
+		updateMovers(dt)
+		debug.profileend()
 	end)
 end
 

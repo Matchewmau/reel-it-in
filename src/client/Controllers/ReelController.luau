@@ -32,6 +32,7 @@ local PondConfig = require(Shared.Config.PondConfig)
 local Baits = require(Shared.Config.Baits)
 local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
+local Performance = require(Shared.Config.Performance)
 
 local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local AudioController = require(script.Parent.AudioController)
@@ -41,6 +42,7 @@ local HUDController = require(script.Parent.HUDController)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
 local Effects = require(script.Parent.Parent.Visual.Effects)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 
 type ReelDifficulty = Rarities.ReelDifficulty
 type BitePayload = {
@@ -502,7 +504,7 @@ local function showCatch(response: { [string]: any })
 		if beat.sting then
 			AudioController.Play(beat.sting, beat.stingPitch, beat.stingVolume)
 		end
-		playRevealBursts(accent, beat, settings.lowVfx)
+		playRevealBursts(accent, beat, settings.lowVfx or Lod.LowVfx())
 
 		local compact = Kit.IsCompact()
 		local targetY = if compact then 0.48 else 0.50
@@ -526,7 +528,7 @@ local function showCatch(response: { [string]: any })
 		scaleTween:Play()
 
 		local confetti = math.max(beat.confetti, if response.isNew or perfect then 14 else 0)
-		if settings.lowVfx then
+		if settings.lowVfx or Lod.LowVfx() then
 			confetti = math.ceil(confetti / 2)
 		end
 		if confetti > 0 then
@@ -743,6 +745,7 @@ local function startReel(payload: BitePayload)
 	end
 
 	reelConnection = RunService.RenderStepped:Connect(function(dt: number)
+		debug.profilebegin(Performance.ProfilerTags.ReelMinigame)
 		local now = os.clock()
 		local elapsed = now - startedAt
 		-- Progress integrates wall-clock time, not dt, so a reel can never finish
@@ -842,6 +845,7 @@ local function startReel(payload: BitePayload)
 		elseif progress <= 0 or elapsed > CLIENT_REEL_TIMEOUT then
 			task.spawn(finishReel, false, false)
 		end
+		debug.profileend()
 	end)
 end
 

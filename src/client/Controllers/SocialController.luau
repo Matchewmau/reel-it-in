@@ -33,6 +33,7 @@ local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local SpectacleBanner = require(script.Parent.Parent.UI.SpectacleBanner)
 local Effects = require(script.Parent.Parent.Visual.Effects)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 local HUDController = require(script.Parent.HUDController)
 
 local Theme = Kit.Theme
@@ -111,10 +112,10 @@ local function getFxFolder(): Folder
 	return created
 end
 
+-- Streaming: a far catcher's character may be streamed out; Lod.CharacterRoot returns nil
+-- then, so no ring is drawn at a stale position.
 local function rootOf(target: Player?): BasePart?
-	local character = target and target.Character
-	local root = character and character:FindFirstChild("HumanoidRootPart")
-	return if root and root:IsA("BasePart") then root else nil
+	return if target then Lod.CharacterRoot(target) else nil
 end
 
 -- Status pills ----------------------------------------------------------------------------
@@ -202,7 +203,7 @@ local function onSpectacle(data: { [string]: any })
 	local root = rootOf(catcher)
 	local color = if data.colossal == true and data.rarity ~= "Mythic" then Theme.Gold else rarityColor(data.rarity)
 	local radius = if type(data.radius) == "number" then data.radius else Social.RideAlong.Radius
-	if root and not ClientSettings.Get().lowVfx then
+	if root and not Lod.LowVfx() then
 		drawRideAlongRing(root.Position, radius, color)
 		Effects.Burst(root.Position + Vector3.new(0, 2, 0), color, 2.5)
 	end

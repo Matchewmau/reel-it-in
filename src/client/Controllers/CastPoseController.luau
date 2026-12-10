@@ -24,9 +24,10 @@
 -- attributes), so posing stops for that player as soon as they hold one.
 --
 -- Performance: the local character is always posed; other players only within
--- `CastPose.RemoteRadius` studs of the camera (halved with the low-VFX setting) and at
--- most `CastPose.MaxRemotePosed` of them, nearest first; characters whose Animator is
--- throttled by the engine are skipped that frame.
+-- `CastPose.RemoteRadius` studs of the camera (halved with the low-VFX setting or on a
+-- low-end device, Visual/Lod) and at most `CastPose.MaxRemotePosed` of them, nearest
+-- first; characters whose Animator is throttled by the engine are skipped that frame,
+-- and streamed-out characters are never posed. Tagged RII.CastPose in the MicroProfiler.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -35,8 +36,10 @@ local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local CastPose = require(Shared.Config.CastPose)
+local Performance = require(Shared.Config.Performance)
 
 local ClientSettings = require(script.Parent.Parent.ClientSettings)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 
 type JointKey = CastPose.JointKey
 type Pose = CastPose.Pose
@@ -75,7 +78,6 @@ local CastPoseController = {}
 
 local entries: { [Player]: Entry } = {}
 local reducedMotion = false
-local lowVfx = false
 
 -- Pose helpers -------------------------------------------------------------------------
 
@@ -392,7 +394,8 @@ local function poseable(player: Player): Model?
 		return nil -- HoldVisualController owns the arms
 	end
 	local character = player.Character
-	if not character or not character:FindFirstChild("HumanoidRootPart") then
+	-- A streamed-out character is parented to nil but keeps its parts: skip it.
+	if not character or not character:IsDescendantOf(Workspace) or not character:FindFirstChild("HumanoidRootPart") then
 		return nil
 	end
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
@@ -429,7 +432,8 @@ local function update()
 	local now = os.clock()
 	local camera = Workspace.CurrentCamera
 	local cameraPos = if camera then camera.CFrame.Position else Vector3.zero
-	local radius = if lowVfx then CastPose.RemoteRadiusLowVfx else CastPose.RemoteRadius
+	-- Low VFX setting or a low-end device (Visual/Lod) poses fewer remote characters.
+	local radius = if Lod.LowVfx() then CastPose.RemoteRadiusLowVfx else CastPose.RemoteRadius
 
 	-- Remote candidates, nearest first, capped.
 	local remote: { { player: Player, character: Model, distance: number } } = {}
@@ -480,7 +484,6 @@ function CastPoseController.Init()
 	-- Read-only use of the player's preferences.
 	ClientSettings.OnChanged(function(settings)
 		reducedMotion = settings.reducedMotion
-		lowVfx = settings.lowVfx
 	end)
 end
 
@@ -497,7 +500,11 @@ function CastPoseController.Start()
 	end)
 	-- PreSimulation: after the Animator wrote this frame's tracks, before the joints
 	-- are solved, which is where layered Transform offsets belong.
-	RunService.PreSimulation:Connect(update)
+	RunService.PreSimulation:Connect(function()
+		debug.profilebegin(Performance.ProfilerTags.CastPose)
+		update()
+		debug.profileend()
+	end)
 end
 
 return CastPoseController

@@ -17,8 +17,12 @@
 -- (zero per-frame allocations), distance culling, and exports SetLowVfx(low)
 -- for the Settings menu.
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
+local Performance = require(Shared.Config.Performance)
 
 local Effects = require(script.Parent.Parent.Visual.Effects)
 
@@ -728,6 +732,24 @@ local function scheduleRescan()
 	end)
 end
 
+-- Streaming: parts all over the map stream in and out as the player moves. Only the
+-- landmarks this controller dresses (TheFalls, the Abyss and their direct children)
+-- trigger a rebuild, so walking around never tears the VFX down and rebuilds it.
+local function isLandmarkChange(instance: Instance): boolean
+	local name = instance.Name
+	if name == "TheFalls" or name == "Abyss" or name == "Cliffs" then
+		return true
+	end
+	local parent = instance.Parent
+	return parent ~= nil and (parent.Name == "TheFalls" or parent.Name == "Abyss")
+end
+
+local function onMapDescendantChanged(instance: Instance)
+	if isLandmarkChange(instance) then
+		scheduleRescan()
+	end
+end
+
 local function refreshBinding()
 	local map = Workspace:FindFirstChild(MAP_NAME)
 	if map ~= boundMap then
@@ -736,8 +758,8 @@ local function refreshBinding()
 		if map then
 			table.insert(mapConnections, map.ChildAdded:Connect(scheduleRescan))
 			table.insert(mapConnections, map.ChildRemoved:Connect(scheduleRescan))
-			table.insert(mapConnections, map.DescendantAdded:Connect(scheduleRescan))
-			table.insert(mapConnections, map.DescendantRemoving:Connect(scheduleRescan))
+			table.insert(mapConnections, map.DescendantAdded:Connect(onMapDescendantChanged))
+			table.insert(mapConnections, map.DescendantRemoving:Connect(onMapDescendantChanged))
 			scanMap(map)
 		else
 			clearVFX()
@@ -881,7 +903,12 @@ function WaterfallVisualController.Start()
 	Workspace.ChildRemoved:Connect(refreshBinding)
 	refreshBinding()
 
-	RunService.PreSimulation:Connect(onPreSimulation)
+	local tag = Performance.ProfilerTags.Waterfall
+	RunService.PreSimulation:Connect(function(dt: number)
+		debug.profilebegin(tag)
+		onPreSimulation(dt)
+		debug.profileend()
+	end)
 	startRippleLoop()
 end
 

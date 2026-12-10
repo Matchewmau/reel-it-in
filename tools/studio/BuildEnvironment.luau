@@ -1174,6 +1174,15 @@ end
 local partCount, lightCount, animatedCount, propCount = 0, 0, 0, 0
 local skipped = {}
 
+-- Instance streaming (plan 3.5). Animated props (AmbientController moves them with
+-- PivotTo) and vendor NPCs (HubNpcController records each part's offset from the model)
+-- must arrive whole, so they are Atomic. Big rim silhouettes (cliffs, forest) get a SLIM
+-- distant representation (beta: needs a published place; ignored where unsupported) so
+-- they stay visible if a low-memory device streams them out. Everything else streams
+-- per part, which is fine for single static props.
+local ATOMIC_FOLDERS = { Npcs = true }
+local SLIM_FOLDERS = { CliffTops = true, CliffFaces = true, Forest = true }
+
 local function instantiate(folderName, spec, boundsList)
 	local single = #spec.parts == 1 and not spec.attrs
 	local model = nil
@@ -1222,6 +1231,13 @@ local function instantiate(folderName, spec, boundsList)
 	end
 	if model then
 		model.PrimaryPart = primary
+		if spec.attrs or ATOMIC_FOLDERS[folderName] then
+			model.ModelStreamingMode = Enum.ModelStreamingMode.Atomic
+		elseif SLIM_FOLDERS[folderName] then
+			pcall(function()
+				model.LevelOfDetail = Enum.ModelLevelOfDetail.SLIM
+			end)
+		end
 		if spec.attrs then
 			for name, value in spec.attrs do
 				model:SetAttribute(name, value)

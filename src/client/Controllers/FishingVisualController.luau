@@ -9,6 +9,13 @@
 -- Rods and the bobber use the authored models under ReplicatedStorage/Assets
 -- (Rods/<RodId>, Props/Bobber) when they exist, and plain blocky stand-ins
 -- when they do not, so the game never depends on art being present.
+--
+-- Performance / streaming (plan 3.5, Config/Performance.Fishing): another player's
+-- character may stream out (it keeps its last position while parented to nil), so
+-- nothing is drawn for a character that is not in the world. Other players farther
+-- than Fishing.RemoteDistance from the camera are not drawn either; their state is
+-- still followed so a cast that started out of range does not replay its flick when
+-- they come into range. The loop is tagged RII.FishingVisual in the MicroProfiler.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -18,10 +25,12 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Baits = require(Shared.Config.Baits)
 local CastPose = require(Shared.Config.CastPose)
+local Performance = require(Shared.Config.Performance)
 local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 
 local Effects = require(script.Parent.Parent.Visual.Effects)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 local AudioController = require(script.Parent.AudioController)
 
 type Visual = {
@@ -289,7 +298,14 @@ local function clearDanglingBait(visual: Visual)
 	visual.lastTipPos = nil
 end
 
-local function updateDanglingBait(player: Player, visual: Visual, state: string, now: number, dt: number)
+local function updateDanglingBait(
+	player: Player,
+	visual: Visual,
+	state: string,
+	now: number,
+	dt: number,
+	simulate: boolean
+)
 	local rawBait = player:GetAttribute("BaitId")
 	local baitId: string? = if type(rawBait) == "string" and rawBait ~= "" then rawBait else nil
 	if state ~= "Idle" or not baitId then
@@ -314,7 +330,8 @@ local function updateDanglingBait(player: Player, visual: Visual, state: string,
 
 	local tipPos = visual.tip.WorldPosition
 	local lastTipPos = visual.lastTipPos
-	if not lastTipPos or (tipPos - lastTipPos).Magnitude > 8 then
+	if not simulate or not lastTipPos or (tipPos - lastTipPos).Magnitude > 8 then
+		-- Far away (or the rod jumped): hang straight down, no sway simulation.
 		visual.baitOffset = Vector3.zero
 		visual.baitVel = Vector3.zero
 		visual.lastTipPos = tipPos
@@ -510,21 +527,53 @@ local function show(model: Model, parent: Instance, visible: boolean)
 	end
 end
 
+local function hideAll(visual: Visual)
+	clearDanglingBait(visual)
+	show(visual.rod, visual.folder, false)
+	show(visual.bobber, visual.folder, false)
+	visual.line.Enabled = false
+	visual.alert.Enabled = false
+	if visual.castTrail then
+		visual.castTrail.Trail.Enabled = false
+	end
+end
+
+-- Out of drawing range: follow FishingState without effects or sounds, so coming
+-- into range mid-cast places the bobber directly (the "joined mid-cast" path below).
+local function followState(player: Player, visual: Visual, now: number)
+	local rawState = player:GetAttribute("FishingState")
+	local state = if type(rawState) == "string" then rawState else "Idle"
+	if state == visual.state then
+		return
+	end
+	visual.state = state
+	visual.stateAt = now
+	if state ~= "Waiting" and state ~= "Biting" then
+		local point = visual.castPoint
+		if point then
+			recentCasts[player] = { point = point, at = now }
+		end
+	end
+	visual.castPoint = nil
+	visual.landed = true
+end
+
 local function update(player: Player, visual: Visual, now: number, dt: number)
-	local character = player.Character
+	-- Lod.CharacterRoot is nil while the character is streamed out.
+	local root = Lod.CharacterRoot(player)
+	local character = if root then player.Character else nil
 	local hand = if character then getHand(character) else nil
-	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	local isLocal = player == Players.LocalPlayer
+	local cameraDistance = if root then Lod.CameraDistance(root.Position) else math.huge
+	if root and not isLocal and cameraDistance > Performance.Fishing.RemoteDistance * Lod.DistanceScale() then
+		hideAll(visual)
+		followState(player, visual, now)
+		return
+	end
 	-- A player showing off a fish has their hands full: no rod.
 	local carrying = player:GetAttribute("HeldSpecies") ~= nil
-	if not hand or not root or not root:IsA("BasePart") or carrying then
-		clearDanglingBait(visual)
-		show(visual.rod, visual.folder, false)
-		show(visual.bobber, visual.folder, false)
-		visual.line.Enabled = false
-		visual.alert.Enabled = false
-		if visual.castTrail then
-			visual.castTrail.Trail.Enabled = false
-		end
+	if not hand or not root or carrying then
+		hideAll(visual)
 		return
 	end
 	show(visual.rod, visual.folder, true)
@@ -604,7 +653,14 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 	-- The body (arms, torso) is posed by CastPoseController from the same FishingState
 	-- timing; the rod only follows the hand's position here, so the two never fight.
 
-	updateDanglingBait(player, visual, state, now, dt)
+	updateDanglingBait(
+		player,
+		visual,
+		state,
+		now,
+		dt,
+		isLocal or cameraDistance <= Performance.Fishing.BaitSwayDistance * Lod.DistanceScale()
+	)
 
 	if not fishing or not castPoint then
 		show(visual.bobber, visual.folder, false)
@@ -694,6 +750,7 @@ function FishingVisualController.Start()
 
 	-- PreSimulation: the step where Motor6D.Transform writes (the reel) are picked up.
 	RunService.PreSimulation:Connect(function(dt: number)
+		debug.profilebegin(Performance.ProfilerTags.FishingVisual)
 		local now = os.clock()
 		for _, player in Players:GetPlayers() do
 			local rodId = player:GetAttribute("RodId")
@@ -709,6 +766,7 @@ function FishingVisualController.Start()
 				end
 			end
 		end
+		debug.profileend()
 	end)
 end
 
