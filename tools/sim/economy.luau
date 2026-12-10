@@ -6,6 +6,7 @@
 -- This file is tooling only: it is not under src/, so Rojo never syncs it.
 
 local Loader = require("./loader")
+local serde = require("@lune/serde")
 local RandomShim = Loader.Random
 local requireNode = Loader.Require
 local shared = Loader.Shared
@@ -20,6 +21,7 @@ local Quests = requireNode(shared.Config.Quests)
 local DailyRewards = requireNode(shared.Config.DailyRewards)
 local IndexRewards = requireNode(shared.Config.IndexRewards)
 local Weather = requireNode(shared.Config.Weather)
+local LiveEvents = requireNode(shared.Config.LiveEvents)
 local GameEvents = requireNode(Loader.Server.Util.GameEvents)
 
 local rng = RandomShim.new()
@@ -366,6 +368,292 @@ do
 	check("transition chances from every weather sum to 1", chancesOk)
 end
 
+-- 5a3. Weather events + live-ops calendar (Phase 2.3) --------------------------------------
+
+print("\n== Live events: config parsing ==")
+do
+	local sat = 1_797_688_800 -- 2026-12-19 14:00 UTC, a Saturday
+	check("ISO time parses (Z)", LiveEvents.ParseTime("2026-12-19T14:00:00Z") == sat)
+	check("ISO time parses (no seconds)", LiveEvents.ParseTime("2026-12-19T14:00Z") == sat)
+	check("ISO time parses (+01:00 offset)", LiveEvents.ParseTime("2026-12-19T15:00:00+01:00") == sat)
+	check("unix seconds pass through", LiveEvents.ParseTime(sat) == sat)
+	check(
+		"bad times are rejected",
+		LiveEvents.ParseTime("2026-02-30T00:00Z") == nil
+			and LiveEvents.ParseTime("next saturday") == nil
+			and LiveEvents.ParseTime("2026-12-19T25:00Z") == nil
+			and LiveEvents.ParseTime(0 / 0) == nil
+			and LiveEvents.ParseTime(1e12) == nil
+			and LiveEvents.ParseTime({}) == nil
+	)
+	check("weekday of 2026-12-19 is Saturday", LiveEvents.Weekday(sat) == 6)
+
+	local example = serde.decode("json", LiveEvents.ExampleCalendarJson)
+	local events, problems = LiveEvents.ParseCalendar(example)
+	check(
+		"example calendar parses cleanly",
+		#events == 2 and #problems == 0,
+		`({#events} events, {#problems} problems)`
+	)
+	check(
+		"example calendar fields survive",
+		events[1].weather == "Storm"
+			and events[1].featuredSpecies == "AbyssalAngler"
+			and events[1].multipliers.luck == 1.5
+			and events[2].multipliers.gold == 2
+			and events[2].featuredBait == "StarlightRoe"
+	)
+
+	local junk, junkProblems = LiveEvents.ParseCalendar({
+		"not an object",
+		{ name = "No dates" },
+		{ start = "2026-12-20T00:00Z", ["end"] = "2026-12-20T00:01Z" }, -- too short
+		{ start = "2026-12-20T00:00Z", ["end"] = "2026-12-21T00:00Z", weather = "Snow" },
+		{
+			id = "big",
+			name = string.rep("A very long event name ", 5),
+			start = "2026-12-20T00:00Z",
+			["end"] = "2027-03-01T00:00Z",
+			luck = 99,
+			gold = -4,
+			mutation = 0 / 0,
+			featuredSpecies = "NotAFish",
+		},
+	})
+	local big = junk[1]
+	check("malformed entries are skipped with a reason", #junk == 1 and #junkProblems == 4)
+	check(
+		"event values are clamped",
+		big ~= nil
+			and big.multipliers.luck == LiveEvents.EventMax
+			and big.multipliers.gold == 1
+			and big.multipliers.mutation == 1
+			and big.endsAt - big.startsAt == LiveEvents.MaxEventSeconds
+			and utf8.len(big.name) == LiveEvents.MaxNameLength
+			and big.featuredSpecies == nil
+	)
+	local notTable = LiveEvents.ParseCalendar("oops")
+	local okError = pcall(LiveEvents.ParseCalendar, { { start = {}, ["end"] = true } })
+	check("a non-table calendar or garbage entries never error", #notTable == 0 and okError)
+
+	local schedule, scheduleProblems =
+		LiveEvents.ParseSchedule({ weekday = 9, hourUtc = -3, boostWeather = "Fog", boostMinutes = 999 })
+	check(
+		"update schedule is clamped",
+		schedule.weekday == 6
+			and schedule.hourUtc == 0
+			and schedule.boostMinutes == 180
+			and schedule.boostWeather == "Storm"
+			and #scheduleProblems == 1
+	)
+	local default = LiveEvents.ParseSchedule(nil)
+	check(
+		"default update slot is Saturday 14:00 UTC with a Storm hour",
+		default.enabled and default.weekday == 6 and default.hourUtc == 14 and default.boostWeather == "Storm"
+	)
+end
+
+print("\n== Live events: resolution ==")
+do
+	local thu = LiveEvents.ParseTime("2026-12-17T09:30:00Z") :: number
+	local sat = LiveEvents.ParseTime("2026-12-19T14:00:00Z") :: number
+	local schedule = LiveEvents.DefaultSchedule
+	check("next update from Thursday is Saturday 14:00", LiveEvents.NextUpdateAt(schedule, thu) == sat)
+	check(
+		"at the update instant the next slot is a week later",
+		LiveEvents.NextUpdateAt(schedule, sat) == sat + 7 * 86_400
+	)
+	local eve = LiveEvents.Resolve({}, schedule, sat - 1800)
+	check(
+		"the hour before an update is the Update Eve boost",
+		eve.active ~= nil
+			and eve.active.source == "UpdateBoost"
+			and eve.active.endsAt == sat
+			and eve.nextUpdateAt == sat
+	)
+	local quiet = LiveEvents.Resolve({}, schedule, thu)
+	check(
+		"no event outside the window; next event is the eve",
+		quiet.active == nil and quiet.next ~= nil and quiet.next.startsAt == sat - 3600
+	)
+	local disabled = table.clone(schedule)
+	disabled.enabled = false
+	local off = LiveEvents.Resolve({}, disabled, sat - 1800)
+	check("a disabled slot shows no countdown and no boost", off.nextUpdateAt == nil and off.active == nil)
+
+	local calendar = LiveEvents.ParseCalendar({
+		{ id = "a", start = thu - 3600, ["end"] = thu + 7200, gold = 2, luck = 1.2 },
+		{ id = "b", start = thu - 60, ["end"] = thu + 600, luck = 1.5 },
+	})
+	local both = LiveEvents.Resolve(calendar, schedule, thu)
+	check(
+		"overlapping events take the best of each stat (no stacking)",
+		both.multipliers.gold == 2 and both.multipliers.luck == 1.5 and both.activeCount == 2
+	)
+	check("the HUD names the event that ends first", both.active ~= nil and both.active.id == "b")
+	local effective = LiveEvents.Effective(
+		{ luck = 10, gold = 0.1, mutation = 1 },
+		{ luck = 3, gold = 1, mutation = 2 }
+	)
+	check(
+		"effective multipliers are clamped",
+		effective.luck == LiveEvents.EffectiveMax
+			and effective.gold == LiveEvents.EffectiveMin
+			and effective.mutation == 2
+	)
+
+	local stormy = LiveEvents.ParseCalendar({
+		{ id = "s", start = sat - 7200, ["end"] = sat - 1800, weather = "Rain" },
+	})
+	local segments = LiveEvents.WeatherSegments(stormy, schedule, thu)
+	local overlap = false
+	for index = 2, #segments do
+		if segments[index].startsAt < segments[index - 1].endsAt then
+			overlap = true
+		end
+	end
+	check(
+		"weather segments never overlap; the calendar beats the update eve",
+		not overlap and #segments >= 1 and segments[1].source == "LiveEvent" and segments[1].weather == "Rain"
+	)
+	check(
+		"Describe() reads well",
+		LiveEvents.Describe({ luck = 1.5, gold = 2, mutation = 1 }) == "2x Gold · 1.5x Luck"
+	)
+end
+
+print("\n== Weather events: scheduler ==")
+do
+	local t0 = 1_000_000
+	local function segment(key: string, weather: string, startsAt: number, endsAt: number): any
+		return {
+			key = key,
+			weather = weather,
+			startsAt = startsAt,
+			endsAt = endsAt,
+			source = "LiveEvent",
+			priority = Weather.PriorityFor("LiveEvent"),
+		}
+	end
+
+	local state = Weather.NewScheduler(rng, t0, Weather.Calm, 600)
+	check("invalid weather is refused", not Weather.StartEvent(state, rng, t0, "Snow", 60, "Summon"))
+	check(
+		"invalid durations are refused",
+		not Weather.StartEvent(state, rng, t0, "Storm", 0, "Summon")
+			and not Weather.StartEvent(state, rng, t0, "Storm", 0 / 0, "Summon")
+	)
+
+	-- A live event 100 s away cuts a 180 s summon short, and the forecast says so.
+	Weather.SetSegments(state, rng, t0, { segment("live", "Rain", t0 + 100, t0 + 3700) })
+	check(
+		"a summon before a live event is accepted but ends when it starts",
+		Weather.StartEvent(state, rng, t0, "Storm", 180, "Summon")
+			and state.endsAt == t0 + 100
+			and state.upcoming == "Rain"
+	)
+	Weather.Step(state, rng, t0 + 100)
+	check("the live event starts on time", state.current == "Rain" and state.source == "LiveEvent")
+	check("a summon cannot cut a live event short", not Weather.StartEvent(state, rng, t0 + 200, "Storm", 60, "Summon"))
+	check("Dev always wins", Weather.StartEvent(state, rng, t0 + 300, "Clear", 60, "Dev"))
+	check("the live event is forecast to resume after Dev", state.upcoming == "Rain" and state.endsAt == t0 + 360)
+	Weather.Step(state, rng, t0 + 360)
+	check(
+		"...and resumes until its end",
+		state.current == "Rain" and state.endsAt == t0 + 3700 and state.source == "LiveEvent"
+	)
+	check(
+		"summons stay blocked after the Dev command",
+		not Weather.StartEvent(state, rng, t0 + 400, "Storm", 60, "Summon")
+	)
+	Weather.SetSegments(state, rng, t0 + 500, {})
+	Weather.Step(state, rng, t0 + 500)
+	check(
+		"removing the event from the calendar ends it",
+		state.source == nil and state.priority == Weather.ChainPriority
+	)
+	check("a summon on the plain chain is accepted", Weather.StartEvent(state, rng, t0 + 600, "Storm", 120, "Summon"))
+	check("a summon can replace a summon", Weather.StartEvent(state, rng, t0 + 610, "Rain", 120, "Summon"))
+
+	-- 28 days of the real default schedule + the example calendar, with a summon
+	-- attempt every 10-30 min. The forecast must always come true unless a summon
+	-- interrupts, live windows must always show their weather, and summons must never
+	-- start inside one.
+	local start = LiveEvents.ParseTime("2026-12-11T00:00:00Z") :: number
+	local calendar = LiveEvents.ParseCalendar(serde.decode("json", LiveEvents.ExampleCalendarJson))
+	local schedule = LiveEvents.DefaultSchedule
+	local walk = Weather.NewScheduler(rng, start, Weather.Calm, Weather.OpeningCalmSeconds)
+	Weather.SetSegments(walk, rng, start, LiveEvents.WeatherSegments(calendar, schedule, start))
+	local t = start
+	local stop = start + 28 * 86_400
+	local nextSummon = t + rng:NextNumber(600, 1800)
+	local seconds: { [string]: number } = {}
+	local misses, transitions, summons, summonsInLive, liveMismatch, refused = 0, 0, 0, 0, 0, 0
+	while t < stop do
+		local nextT = math.min(walk.endsAt, nextSummon, stop)
+		for _, seg in walk.segments do
+			if seg.startsAt > t then
+				nextT = math.min(nextT, seg.startsAt)
+				break
+			end
+		end
+		seconds[walk.current] = (seconds[walk.current] or 0) + (nextT - t)
+		t = nextT
+		Weather.SetSegments(walk, rng, t, LiveEvents.WeatherSegments(calendar, schedule, t))
+		local expected = walk.upcoming
+		if Weather.Step(walk, rng, t) then
+			transitions += 1
+			if walk.current ~= expected then
+				misses += 1
+			end
+		end
+		local live = nil
+		for _, seg in walk.segments do
+			if seg.startsAt <= t and t < seg.endsAt then
+				live = seg
+			end
+		end
+		if live and walk.current ~= live.weather then
+			liveMismatch += 1
+		end
+		if t >= nextSummon then
+			nextSummon = t + rng:NextNumber(600, 1800)
+			if Weather.StartEvent(walk, rng, t, "Storm", 180, "Summon") then
+				summons += 1
+				if live then
+					summonsInLive += 1
+				end
+			elseif not live then
+				refused += 1
+			end
+		end
+	end
+	local total = stop - start
+	local parts = {}
+	for _, id in Weather.Order do
+		table.insert(parts, string.format("%s %.1f%%", id, (seconds[id] or 0) / total * 100))
+	end
+	print(`  28 days, default slot + example calendar + summons: {table.concat(parts, " | ")}`)
+	print(`  {transitions} scheduled transitions, {summons} summons started`)
+	check("every forecast came true (WeatherNext is truthful)", misses == 0, `({misses} misses)`)
+	check("live windows always show their weather", liveMismatch == 0, `({liveMismatch})`)
+	check("no summon ever started inside a live window", summonsInLive == 0)
+	check("summons outside live windows are never refused", refused == 0, `({refused})`)
+
+	-- Base chain + the weekly Storm hour (no calendar, no summons): events stay a minority.
+	local base = Weather.TimeShares()
+	local boostShare = LiveEvents.DefaultSchedule.boostMinutes * 60 / (7 * 86_400)
+	local stormWithBoost = base.Storm * (1 - boostShare) + boostShare
+	print(
+		string.format(
+			"  weekly Storm hour: Storm %.1f%% -> %.1f%% of server time",
+			base.Storm * 100,
+			stormWithBoost * 100
+		)
+	)
+	check("with the weekly Storm hour, Rain + Storm stay < 40%", 1 - base[Weather.Calm] * (1 - boostShare) < 0.40)
+end
+
 -- 5b. Quests -------------------------------------------------------------------------------
 
 print("\n== Bait Merchant featured deal ==")
@@ -432,38 +720,130 @@ do
 	check("unfiltered quest matches anything", Quests.Matches(Quests.GetDaily("DailyCatch"), commonFresh))
 end
 
--- 5c. Daily rewards ------------------------------------------------------------------------
+-- 5c. Daily login ladder (Phase 2.6) ------------------------------------------------------
 
-print("\n== Daily rewards config ==")
+print("\n== Daily login ladder ==")
 do
-	check("DailyRewards has 7 days", #DailyRewards.Days == 7)
-	local daysOk = true
-	for index, def in DailyRewards.Days do
+	check("DailyRewards.Week has 7 days", #DailyRewards.Week == 7)
+	local daysOk, noPull = true, true
+	for index, def in DailyRewards.Week do
 		if def.day ~= index or def.flatGold <= 0 or def.incomeSeconds < 0 then
 			daysOk = false
 		end
-		if def.bait and (not Baits.Defs[def.bait.id] or def.bait.amount < 1) then
-			daysOk = false
+		for _, bait in def.baits or {} do
+			if not Baits.Defs[bait.id] or bait.amount < 1 then
+				daysOk = false
+			end
+		end
+		if (def :: any).freeRodPull then
+			noPull = false
 		end
 	end
-	check("all 7 daily reward days have valid gold and baits", daysOk)
-	check("Day 7 grants a Free Rod Pull", DailyRewards.Days[7].freeRodPull == true)
+	check("all 7 ladder days have valid gold and baits", daysOk)
+	check("no ladder day grants a Free Rod Pull (Day 7 is a bait chest now)", noPull)
+	local day7 = DailyRewards.GetReward(7)
+	local premium = 0
+	for _, bait in day7.baits do
+		local def = Baits.Defs[bait.id]
+		if def and def.rarity ~= "Common" then
+			premium += bait.amount
+		end
+	end
+	check("Day 7 grants premium bait", premium >= 5, `({premium} premium bait)`)
+
+	-- Within a week Gold never drops from one day to the next, and every week pays at
+	-- least the week before (then levels off at MaxWeekScale).
+	local monotonic = true
+	for day = 2, 70 do
+		local a, b = DailyRewards.GetReward(day - 1), DailyRewards.GetReward(day)
+		if b.weekDay > 1 and (b.incomeSeconds < a.incomeSeconds or b.flatGold < a.flatGold) then
+			monotonic = false
+		end
+		local lastWeek = if day > 7 then DailyRewards.GetReward(day - 7) else nil
+		if lastWeek and (b.incomeSeconds < lastWeek.incomeSeconds or b.flatGold < lastWeek.flatGold) then
+			monotonic = false
+		end
+	end
+	check("Gold rises within each week and week over week", monotonic)
 	check(
-		"ComputeGold scales as max(flatGold, pondIncome * incomeSeconds)",
-		DailyRewards.ComputeGold(DailyRewards.Days[1], 0) == DailyRewards.Days[1].flatGold
-			and DailyRewards.ComputeGold(DailyRewards.Days[1], 1000)
-				== math.floor(1000 * DailyRewards.Days[1].incomeSeconds)
+		"week scale grows gently and caps",
+		near(DailyRewards.WeekScale(2), 1 + DailyRewards.WeekGrowth, 1e-9)
+			and DailyRewards.WeekScale(100) == DailyRewards.MaxWeekScale
+			and DailyRewards.MaxWeekScale <= 1.5
+	)
+	check(
+		"ComputeGold = max(flat floor, pond income x income seconds)",
+		DailyRewards.ComputeGold(DailyRewards.GetReward(1), 0) == DailyRewards.GetReward(1).flatGold
+			and DailyRewards.ComputeGold(DailyRewards.GetReward(1), 1000)
+				== math.floor(1000 * DailyRewards.GetReward(1).incomeSeconds)
 	)
 
+	-- The streak pauses instead of resetting.
 	local daySec = DailyRewards.CooldownSeconds
-	local canFirst, streakFirst = DailyRewards.GetStatus(0, 0, daySec * 10 + 500)
-	local canSame, streakSame, nextSame = DailyRewards.GetStatus(2, daySec * 10 + 500, daySec * 10 + 3600)
-	local canNext, streakNext = DailyRewards.GetStatus(2, daySec * 10 + 500, daySec * 11 + 600)
-	local canLate, streakLate = DailyRewards.GetStatus(5, daySec * 10 + 500, daySec * 13 + 600)
-	check("first claim allowed with streak 0", canFirst and streakFirst == 0)
-	check("same-day repeat blocked until next UTC day", not canSame and streakSame == 2 and nextSame == daySec * 11)
-	check("next-day claim keeps streak", canNext and streakNext == 2)
-	check("missed >48h grace window resets streak to 0", canLate and streakLate == 0)
+	local canFirst, daysFirst = DailyRewards.GetStatus(0, 0, daySec * 10 + 500)
+	local canSame, daysSame, nextSame = DailyRewards.GetStatus(2, daySec * 10 + 500, daySec * 10 + 3600)
+	local canNext, daysNext = DailyRewards.GetStatus(2, daySec * 10 + 500, daySec * 11 + 600)
+	local canLate, daysLate = DailyRewards.GetStatus(5, daySec * 10 + 500, daySec * 13 + 600)
+	local canYear, daysYear = DailyRewards.GetStatus(19, daySec * 10 + 500, daySec * 400)
+	check("first claim allowed at ladder day 0", canFirst and daysFirst == 0)
+	check("same-day repeat blocked until the next UTC day", not canSame and daysSame == 2 and nextSame == daySec * 11)
+	check("next-day claim continues the ladder", canNext and daysNext == 2)
+	check("a missed day pauses the ladder (no reset)", canLate and daysLate == 5)
+	check("a year away still resumes where the player left off", canYear and daysYear == 19)
+	check("day 8 is week 2, day 1", DailyRewards.GetReward(8).week == 2 and DailyRewards.GetReward(8).weekDay == 1)
+	check(
+		"v1 saves keep their streak position (0-7) on migration",
+		DailyRewards.MigrateStreak(5) == 5
+			and DailyRewards.MigrateStreak(7) == 7
+			and DailyRewards.MigrateStreak(12) == 7
+			and DailyRewards.MigrateStreak(0 / 0) == 0
+			and DailyRewards.MigrateStreak(nil) == 0
+	)
+
+	-- Share of income. Target: 28 consecutive claims pay 5-12% of the pond income a
+	-- player earns in 28 daily sessions of 25 min (GameAnalytics 2025 median session
+	-- ~17-35 min). Below 5% nobody notices the ladder; above ~12% logging in starts to
+	-- rival playing, which is the "having to" pattern the plan rules out. Pond income
+	-- only, so with catches and sales on top the true share is lower still.
+	local SESSION_SECONDS = 25 * 60
+	local ladderSeconds = 0
+	for day = 1, 28 do
+		ladderSeconds += DailyRewards.GetReward(day).incomeSeconds
+	end
+	local share = ladderSeconds / (28 * SESSION_SECONDS)
+	print(
+		string.format(
+			"  28 claims = %.0f s of pond income vs %d s played: %.1f%% (weeks 1-4 scale %.2f-%.2f)",
+			ladderSeconds,
+			28 * SESSION_SECONDS,
+			share * 100,
+			DailyRewards.WeekScale(1),
+			DailyRewards.WeekScale(4)
+		)
+	)
+	check("28-day ladder Gold is 5-12% of session pond income", share >= 0.05 and share <= 0.12)
+	local weekOneFlat = 0
+	for day = 1, 7 do
+		weekOneFlat += DailyRewards.GetReward(day).flatGold
+	end
+	local firstSlot = PondConfig.SlotCosts[PondConfig.FreeSlots + 1]
+	check(
+		"a whole week of flat floors stays below the first Gold slot",
+		weekOneFlat < firstSlot,
+		`({weekOneFlat} vs {firstSlot})`
+	)
+	-- Someone who logs in every third day climbs at a third of the pace but never
+	-- falls back: after 84 days they are on ladder day 28.
+	local days, last = 0, 0
+	for t = 1, 84 do
+		local now = t * daySec + 100
+		local canClaim, claimed = DailyRewards.GetStatus(days, last, now)
+		if t % 3 == 0 and canClaim then
+			days = claimed + 1
+			last = now
+		end
+	end
+	check("an every-third-day player reaches ladder day 28 in 84 days", days == 28, `(day {days})`)
 end
 
 -- 5d. Fish Index rewards -------------------------------------------------------------------

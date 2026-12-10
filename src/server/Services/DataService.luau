@@ -23,6 +23,7 @@ local Net = require(Shared.Net)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
+local DailyRewards = require(Shared.Config.DailyRewards) -- Phase 2.6
 
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 
@@ -133,6 +134,13 @@ local function reconcile(profile: Profile)
 		target.rodPullsBought = if type(lifetime) == "number" and lifetime == lifetime then lifetime else 0
 	end
 	target.rodPullsBought = math.max(0, math.floor(target.rodPullsBought))
+	-- Phase 2.6: the login ladder no longer wraps at Day 7 or resets after a missed
+	-- day; `daily.streak` now counts ladder days claimed. Version-1 saves keep the day
+	-- they reached (0-7), even if the old 48h rule would have reset it.
+	if type(target.daily) == "table" and target.daily.ladderVersion ~= DailyRewards.LadderVersion then
+		target.daily.streak = DailyRewards.MigrateStreak(target.daily.streak)
+		target.daily.ladderVersion = DailyRewards.LadderVersion
+	end
 	for key, value in template do
 		if target[key] == nil then
 			target[key] = value

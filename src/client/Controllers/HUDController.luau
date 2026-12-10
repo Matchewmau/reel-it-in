@@ -60,6 +60,8 @@ type DailyView = {
 	streak: number?,
 	day: number?,
 	nextIn: number?,
+	nextDay: number?,
+	rewardPreview: { { day: number, label: string, title: string? } }?,
 }
 type MerchantStock = {
 	rotationId: number,
@@ -1810,39 +1812,77 @@ local function stopDailyPulse()
 	end
 end
 
+-- Seconds until the next claim opens, counted down from the snapshot (0 = open now).
+local function dailySecondsLeft(daily: DailyView?): number
+	if not daily or daily.canClaim == true then
+		return 0
+	end
+	local nextIn = daily.nextIn
+	return if type(nextIn) == "number" then ClientState.Remaining(nextIn) else 0
+end
+
+-- "5h 12m", "42m", "<1m": the daily pill only has room for minutes.
+local function shortCountdown(seconds: number): string
+	local s = math.max(0, math.ceil(seconds))
+	if s >= 3600 then
+		return `{s // 3600}h {(s % 3600) // 60}m`
+	elseif s >= 60 then
+		return `{s // 60}m`
+	end
+	return "<1m"
+end
+
+local dailyTickerStarted = false
+
 local function refreshDailyButton(snapshot: Snapshot?)
 	if not dailyButton then
 		return
 	end
+	-- Keep the countdown moving between StateSyncs (and flip to CLAIM at UTC midnight).
+	if not dailyTickerStarted then
+		dailyTickerStarted = true
+		task.spawn(function()
+			while true do
+				task.wait(20)
+				refreshDailyButton(ClientState.Snapshot)
+			end
+		end)
+	end
+
 	local daily = getDailyState(snapshot)
-	local canClaim = daily ~= nil and daily.canClaim == true
+	local secondsLeft = dailySecondsLeft(daily)
+	-- The server re-checks the UTC day on claim, so a finished countdown is claimable.
+	local canClaim = daily ~= nil and (daily.canClaim == true or secondsLeft <= 0)
 	local streak = if daily and type(daily.streak) == "number"
 		then daily.streak
 		elseif daily and type(daily.day) == "number" then daily.day
 		else 0
+	local nextDay = if daily and type(daily.nextDay) == "number" then daily.nextDay else streak + 1
 
-	stopDailyPulse()
 	if canClaim then
 		dailyGradient.Color = ColorSequence.new(Color3.fromRGB(255, 214, 86), Color3.fromRGB(194, 120, 26))
 		dailyStroke.Color = Color3.fromRGB(255, 244, 174)
-		dailyLabel.Text = if streak > 0 then `★ DAILY D{streak + 1}` else "★ DAILY!"
+		dailyLabel.Text = `★ CLAIM DAY {nextDay}`
 		dailyLabel.TextColor3 = Color3.new(1, 1, 1)
 		dailyGlow.Visible = true
-		dailyGlow.BackgroundTransparency = 0.25
-		local pulse = TweenService:Create(
-			dailyGlow,
-			TweenInfo.new(0.85, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
-			{ BackgroundTransparency = 0.78 }
-		)
-		dailyPulseTween = pulse
-		pulse:Play()
+		if not dailyPulseTween then
+			dailyGlow.BackgroundTransparency = 0.25
+			local pulse = TweenService:Create(
+				dailyGlow,
+				TweenInfo.new(0.85, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+				{ BackgroundTransparency = 0.78 }
+			)
+			dailyPulseTween = pulse
+			pulse:Play()
+		end
 	else
+		stopDailyPulse()
 		dailyGlow.Visible = false
 		dailyGradient.Color = ColorSequence.new(Color3.fromRGB(66, 82, 104), Color3.fromRGB(28, 38, 54))
 		dailyStroke.Color = Theme.Brass
 		dailyLabel.Text = if daily ~= nil and streak > 0
-			then `DAY {streak} ✓`
-			elseif daily ~= nil then "DAILY ✓"
+			then `DAY {streak} ✓ · {shortCountdown(secondsLeft)}`
+			elseif daily ~= nil then `DAILY · {shortCountdown(secondsLeft)}`
 			else "DAILY"
 		dailyLabel.TextColor3 = Color3.fromRGB(238, 232, 212)
 	end
@@ -1891,16 +1931,15 @@ local function claimDailyReward()
 	end
 	local snapshot = ClientState.Snapshot
 	local daily = getDailyState(snapshot)
-	if daily and not daily.canClaim then
-		local nextIn = daily.nextIn
-		if type(nextIn) == "number" and nextIn > 0 then
-			HUDController.Toast(
-				`Daily reward already claimed! Next in {Format.Duration(ClientState.Remaining(nextIn))}.`,
-				"info"
-			)
-		else
-			HUDController.Toast("Today's Daily Reward is already claimed! Come back tomorrow.", "info")
-		end
+	local secondsLeft = dailySecondsLeft(daily)
+	if daily and not daily.canClaim and secondsLeft > 0 then
+		-- Show exactly what the next claim pays (the server's own preview).
+		local preview = daily.rewardPreview
+		local nextReward = if type(preview) == "table" then preview[1] else nil
+		local what = if nextReward
+			then `Day {nextReward.day}{if nextReward.title then " " .. nextReward.title else ""}: {nextReward.label}`
+			else "Your next reward"
+		HUDController.Toast(`{what} in {Format.Duration(secondsLeft)}. Missed days never reset your ladder.`, "info")
 		return
 	end
 
@@ -1926,11 +1965,19 @@ local function claimDailyReward()
 			then response.message
 			else nil
 
+		local weekNote = ""
+		if type(response.week) == "number" and response.week > 1 and response.weekDay == 1 then
+			local bonus = if type(response.weekScale) == "number"
+				then ` (+{math.round((response.weekScale - 1) * 100)}% Gold)`
+				else ""
+			weekNote = ` Week {response.week} begins{bonus}!`
+		end
+
 		local toastText: string
 		if customMsg then
 			toastText = customMsg
 		elseif goldAwarded and streakNum then
-			toastText = `Day {streakNum} Daily Streak! +{Format.Number(goldAwarded)} Gold!`
+			toastText = `Day {streakNum} claimed! +{Format.Number(goldAwarded)} Gold!{weekNote}`
 		elseif goldAwarded then
 			toastText = `Daily Reward claimed! +{Format.Number(goldAwarded)} Gold!`
 		elseif streakNum then
