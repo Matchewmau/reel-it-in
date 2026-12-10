@@ -96,7 +96,8 @@ local function grantRodPulls(player: Player, profile: Profile, count: number, gu
 	return results
 end
 
--- Server-side free rod pull (used by Day 7 Daily Login Streak).
+-- Server-side free rod pull (Day 7 Daily Login Streak, Index completion). Free pulls
+-- don't advance `rodPullsBought`, so each one is worth the player's current pull price.
 function GachaService.GrantFreeRodPull(player: Player): { PullResult }?
 	local profile = DataService.Get(player)
 	if not profile then
@@ -115,18 +116,30 @@ local function handleRodPull(player: Player, count: any): { [string]: any }
 	if not profile then
 		return fail("Still loading your data...")
 	end
-	local gacha = Rods.Gacha
-	if count ~= 1 and count ~= gacha.MultiCount then
+	if type(count) ~= "number" then
 		return fail("Invalid request.")
 	end
-	local cost = if count == 1 then gacha.PullCost else gacha.MultiCost
+	-- The price depends on how many Gold pulls this player has bought (Rods.Gacha).
+	local cost = Rods.GetPullBatchCost(profile.rodPullsBought, count)
+	if not cost then
+		return fail("Invalid request.")
+	end
 	if not DataService.TrySpendGold(player, cost) then
 		return fail(`You need {Format.Number(cost)} Gold.`)
 	end
+	-- Count the pulls before granting so the next price is set even if a grant errors.
+	profile.rodPullsBought += count
 
 	local results = grantRodPulls(player, profile, count, false)
 	GameEvents.Fire(player, "RodPull", count, { cost = cost })
-	return { ok = true, results = results, pity = profile.pity.rod }
+	return {
+		ok = true,
+		results = results,
+		pity = profile.pity.rod,
+		cost = cost,
+		nextPullCost = Rods.GetPullCost(profile.rodPullsBought),
+		nextMultiCost = Rods.GetMultiCost(profile.rodPullsBought),
+	}
 end
 
 local function fuseCostFor(rodDef: Rods.RodDef, stars: number): number

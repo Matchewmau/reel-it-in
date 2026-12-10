@@ -1124,14 +1124,15 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 			subtitle = `Odds: {oddsText(gacha.RarityWeights)}\nEpic+ guaranteed within {gacha.PityThreshold} pulls (pity {snapshot.pity.rod}/{gacha.PityThreshold}).`,
 			buttons = {
 				{
-					text = `1 Pull ({Format.Number(gacha.PullCost)}g)`,
+					-- Prices grow with Gold pulls bought; same shared formula the server charges.
+					text = `1 Pull ({Format.Number(Rods.GetPullCost(snapshot.rodPullsBought or 0))}g)`,
 					color = Theme.Gold,
 					onClick = function()
 						request("RodPull", showPulls, 1)
 					end,
 				},
 				{
-					text = `{gacha.MultiCount} Pulls ({Format.Number(gacha.MultiCost)}g)`,
+					text = `{gacha.MultiCount} Pulls ({Format.Number(Rods.GetMultiCost(snapshot.rodPullsBought or 0))}g)`,
 					color = Theme.Gold,
 					onClick = function()
 						request("RodPull", showPulls, gacha.MultiCount)

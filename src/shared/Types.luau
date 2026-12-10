@@ -140,6 +140,9 @@ export type Profile = {
 	baits: { [string]: number },
 	equippedBait: string,
 	pity: { rod: number },
+	-- Rod pulls paid for with Gold; prices the next pull (Rods.GetPullCost). Free and
+	-- Robux pulls don't count.
+	rodPullsBought: number,
 	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },
 	discovered: { [string]: boolean },
 	lastBlessAt: number,
@@ -165,6 +168,7 @@ export type Snapshot = {
 	baits: { [string]: number },
 	equippedBait: string,
 	pity: { rod: number },
+	rodPullsBought: number, -- price the shop shows: Rods.GetPullCost / Rods.GetMultiCost of this
 	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },
 	discovered: { [string]: boolean },
 	settings: PlayerSettings,

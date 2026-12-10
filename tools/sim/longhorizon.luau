@@ -4,6 +4,8 @@
 --   lune run tools/sim/longhorizon.luau                 report against the pacing targets
 --   lune run tools/sim/longhorizon.luau --strict        exit 1 if any target is missed
 --   options: --runs N (60)  --hours H (10)  --reel P (0.85 reel success)  --cycle S (22)  --seed N (1)
+--            --cheapest   buy the cheaper of next slot / next pull first (default: slots first)
+--            --clear      always clear daytime weather (default: the real weather chain + day/night)
 --
 -- economy.luau checks the first hour (slot pacing). This one follows a player past
 -- slot 8 into rods and fusion, and checks the targets below. The model is greedy
@@ -11,8 +13,15 @@
 --   * one cast every --cycle seconds; each bite is landed with probability --reel
 --   * the best fish stay in the pond, the rest are sold at the Appraiser
 --   * Gold buys, in order: the next pond slot; then rod pulls until every rod is
---     owned; then the cheapest fusion shard until every rod is at max stars
---   * always fishes with the luckiest owned rod; clear weather, daytime, no bait
+--     owned (a 10-pull whenever it is affordable, else a single pull, both at the
+--     real Rods.GetPullCost price for the pulls bought so far); then the cheapest
+--     fusion shard (Rods.FuseCost) until every rod is at max stars.
+--     --cheapest interleaves slots and pulls, cheapest first, as a player who pulls
+--     early would.
+--   * weather follows the server chain (Weather.RollNext / RollDuration) from a fresh
+--     server, and the clock runs the day/night cycle, so Storm-Charged, the weather
+--     mutation multiplier, the Rare+ bonus and night-only Bioluminescent all apply
+--   * always fishes with the luckiest owned rod, no bait
 --   * no quests, dailies, Index rewards, blessings, friend bonus or offline pay
 --     (all of them add Gold, so real players reach each milestone sooner)
 --
@@ -28,6 +37,7 @@ local Creatures = requireNode(shared.Config.Creatures)
 local Mutations = requireNode(shared.Config.Mutations)
 local Rods = requireNode(shared.Config.Rods)
 local PondConfig = requireNode(shared.Config.PondConfig)
+local Weather = requireNode(shared.Config.Weather)
 
 -- Pacing targets ---------------------------------------------------------------------
 -- From Phase 1.4 of reports/Reel It In improvement plan.md (a judgement call, to be
@@ -45,21 +55,22 @@ local TARGETS = {
 
 -- Arguments ------------------------------------------------------------------------
 
-local options = { runs = 60, hours = 10, reel = 0.85, cycle = 22, seed = 1, strict = false }
+local options = { runs = 60, hours = 10, reel = 0.85, cycle = 22, seed = 1 }
+local flags = { strict = false, cheapest = false, clear = false }
 do
 	local args = process.args
 	local index = 1
 	while index <= #args do
 		local flag = args[index]
-		if flag == "--strict" then
-			options.strict = true
+		local name = string.match(flag, "^%-%-(%a+)$")
+		if name and flags[name] ~= nil then
+			flags[name] = true
 		else
-			local key = string.match(flag, "^%-%-(%a+)$")
 			local value = tonumber(args[index + 1])
-			if not key or options[key] == nil or type(options[key]) ~= "number" or not value then
+			if not name or options[name] == nil or not value then
 				error(`unknown or malformed option "{flag}"; see the header of tools/sim/longhorizon.luau`)
 			end
-			options[key] = value
+			options[name] = value
 			index += 1
 		end
 		index += 1
@@ -71,6 +82,7 @@ math.randomseed(options.seed)
 local rng = Loader.Random.new()
 local HORIZON = math.floor(options.hours * 3600)
 local CHECKPOINTS = { 600, 1800, 3600, 2 * 3600, 4 * 3600, 6 * 3600, 10 * 3600 }
+local CLOCK_HOURS_PER_SECOND = 24 / Weather.DayLengthSeconds
 
 -- Rod roster, ordered by rarity, and the Mythic rod (the end of the rod ladder).
 local rodIds: { string } = {}
@@ -94,6 +106,7 @@ type RunResult = {
 	pulls: number,
 	casts: number,
 	catches: number,
+	weatherSeconds: { [string]: number },
 }
 
 local function runOnce(): RunResult
@@ -105,6 +118,7 @@ local function runOnce(): RunResult
 		pulls = 0,
 		casts = 0,
 		catches = 0,
+		weatherSeconds = {},
 	}
 	local gold, slots = 0, PondConfig.FreeSlots
 	local pond: { any } = {}
@@ -112,8 +126,14 @@ local function runOnce(): RunResult
 	local discovered, discoveredCount = {}, 0
 	local owned: { [string]: { stars: number, shards: number } } = { [Rods.Starter] = { stars = 1, shards = 0 } }
 	local pity = 0
+	local pullsBought = 0
 	local bestRod = Rods.Starter
 	local checkpoint = 1
+
+	-- Server weather and clock, as WeatherService runs them on a fresh server.
+	local weather = Weather.Calm
+	local weatherEnds = if flags.clear then math.huge else Weather.OpeningCalmSeconds
+	local clock = Weather.StartClockTime
 
 	local function refreshBestRod()
 		local bestLuck = -1
@@ -148,14 +168,18 @@ local function runOnce(): RunResult
 		return bestId, bestCost
 	end
 
-	-- Price of the next thing this player would spend Gold on (nil = ladder done).
+	-- Next thing this player would spend Gold on (nil = ladder done) and its price.
+	-- A pull is priced as a single pull; the spend loop upgrades it to a 10-pull
+	-- whenever that is affordable too.
 	local function nextPurchase(): (string?, number)
 		local slotCost = PondConfig.SlotCosts[slots + 1]
-		if slotCost then
+		local pulling = not allRodsOwned()
+		local pullCost = if pulling then Rods.GetPullCost(pullsBought) else math.huge
+		if slotCost and (not flags.cheapest or slotCost <= pullCost) then
 			return "slot", slotCost
 		end
-		if not allRodsOwned() then
-			return "pull", Rods.Gacha.PullCost
+		if pulling then
+			return "pull", pullCost
 		end
 		local fuseId, fuseCost = cheapestFusion()
 		if fuseId then
@@ -164,9 +188,29 @@ local function runOnce(): RunResult
 		return nil, 0
 	end
 
+	local function pullOnce(time: number)
+		result.pulls += 1
+		local rodId, newPity = Rods.RollPull(rng, pity)
+		pity = newPity
+		local state = owned[rodId]
+		if state then
+			local duplicate = Rods.ApplyDuplicate(state, Rods.Defs[rodId])
+			gold += duplicate.refundGold
+		else
+			owned[rodId] = { stars = 1, shards = 0 }
+			result.rods[rodId] = time
+		end
+	end
+
 	local nextCast = options.cycle
 	for time = 1, HORIZON do
 		gold += income
+		result.weatherSeconds[weather] = (result.weatherSeconds[weather] or 0) + 1
+		if time >= weatherEnds then
+			weather = Weather.RollNext(rng, weather)
+			weatherEnds = time + Weather.RollDuration(rng, weather)
+		end
+		clock = (clock + CLOCK_HOURS_PER_SECOND) % 24
 
 		if time >= nextCast then
 			nextCast += options.cycle
@@ -175,8 +219,10 @@ local function runOnce(): RunResult
 				result.catches += 1
 				local stats = Rods.GetStats(bestRod, owned[bestRod].stars)
 				local rodDef = Rods.Defs[bestRod]
+				local weatherDef = Weather.Get(weather)
 				local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
-				local rarity = Creatures.RollRarity(rng, { luck = stats.luck })
+				local rarity =
+					Creatures.RollRarity(rng, { luck = stats.luck, rarePlusBonus = weatherDef.rarePlusBonus })
 				local species = Creatures.RollSpecies(rng, biome, rarity)
 				local ratio, colossal = Creatures.RollWeightRatio(rng, stats.weight)
 				local caught = {
@@ -185,8 +231,8 @@ local function runOnce(): RunResult
 					weight = species.baseWeight * ratio,
 					mutation = Mutations.Roll(rng, {
 						mutationBonus = stats.mutationBonus,
-						isNight = false,
-						weather = "Clear",
+						isNight = not flags.clear and Weather.IsNight(clock),
+						weather = weather,
 						affinity = rodDef.mutationAffinity,
 						unlocked = rodDef.unlocksMutations,
 					}),
@@ -217,24 +263,21 @@ local function runOnce(): RunResult
 			if not kind or gold < cost then
 				break
 			end
-			gold -= cost
 			if kind == "slot" then
+				gold -= cost
 				slots += 1
 				result.slots[slots] = time
 			elseif kind == "pull" then
-				result.pulls += 1
-				local rodId, newPity = Rods.RollPull(rng, pity)
-				pity = newPity
-				local state = owned[rodId]
-				if state then
-					local duplicate = Rods.ApplyDuplicate(state, Rods.Defs[rodId])
-					gold += duplicate.refundGold
-				else
-					owned[rodId] = { stars = 1, shards = 0 }
-					result.rods[rodId] = time
+				local multiCost = Rods.GetMultiCost(pullsBought)
+				local count = if gold >= multiCost then Rods.Gacha.MultiCount else 1
+				gold -= if count == 1 then cost else multiCost
+				pullsBought += count
+				for _ = 1, count do
+					pullOnce(time)
 				end
 				refreshBestRod()
 			else
+				gold -= cost
 				local fuseId = cheapestFusion()
 				assert(fuseId, "fusion purchase with nothing to fuse")
 				Rods.ApplyDuplicate(owned[fuseId], Rods.Defs[fuseId])
@@ -258,18 +301,25 @@ end
 
 -- Aggregate ------------------------------------------------------------------------
 
-local function median(values: { number }): number?
+local function percentile(values: { number }, p: number): number?
 	if #values == 0 then
 		return nil
 	end
 	table.sort(values)
-	local mid = (#values + 1) / 2
-	local lo, hi = values[math.floor(mid)], values[math.ceil(mid)]
-	return (lo + hi) / 2
+	local position = 1 + (#values - 1) * p
+	local lo, hi = values[math.floor(position)], values[math.ceil(position)]
+	if lo == math.huge or hi == math.huge then
+		return if position - math.floor(position) == 0 then lo else math.huge
+	end
+	return lo + (hi - lo) * (position - math.floor(position))
+end
+
+local function median(values: { number }): number?
+	return percentile(values, 0.5)
 end
 
 local function formatTime(seconds: number?): string
-	if not seconds then
+	if not seconds or seconds == math.huge then
 		return "never"
 	end
 	if seconds >= 3600 then
@@ -279,7 +329,9 @@ local function formatTime(seconds: number?): string
 end
 
 local function formatNumber(n: number): string
-	if n >= 1e9 then
+	if n >= 1e12 then
+		return string.format("%.2fT", n / 1e12)
+	elseif n >= 1e9 then
 		return string.format("%.2fB", n / 1e9)
 	elseif n >= 1e6 then
 		return string.format("%.2fM", n / 1e6)
@@ -294,8 +346,8 @@ for _ = 1, options.runs do
 	table.insert(results, runOnce())
 end
 
--- Median of a per-run time; runs that never reach it count as "after the horizon".
-local function milestone(pick: (RunResult) -> number?): (number?, number)
+-- Per-run times for a milestone; runs that never reach it count as "after the horizon".
+local function milestoneTimes(pick: (RunResult) -> number?): ({ number }, number)
 	local values, reached = {}, 0
 	for _, run in results do
 		local value = pick(run)
@@ -306,18 +358,25 @@ local function milestone(pick: (RunResult) -> number?): (number?, number)
 			table.insert(values, math.huge)
 		end
 	end
+	return values, reached
+end
+
+local function milestone(pick: (RunResult) -> number?): (number?, number)
+	local values, reached = milestoneTimes(pick)
 	local m = median(values)
 	return if m and m ~= math.huge then m else nil, reached
 end
 
 print(
 	string.format(
-		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success, a cast every %ds, seed %d ==",
+		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success, a cast every %ds, seed %d, %s, %s ==",
 		options.runs,
 		options.hours,
 		options.reel * 100,
 		options.cycle,
-		options.seed
+		options.seed,
+		if flags.cheapest then "cheapest-first buying" else "slots-first buying",
+		if flags.clear then "always clear daytime" else "real weather + day/night"
 	)
 )
 
@@ -333,6 +392,7 @@ for slot = PondConfig.FreeSlots + 1, PondConfig.MaxGoldSlots do
 	end)
 end
 local mythicRodTime: number? = nil
+local mythicRodId: string? = nil
 for _, id in rodIds do
 	local def = Rods.Defs[id]
 	if id ~= Rods.Starter then
@@ -341,6 +401,7 @@ for _, id in rodIds do
 		end)
 		if def.rarity == "Mythic" then
 			mythicRodTime = value
+			mythicRodId = id
 		end
 	end
 end
@@ -350,6 +411,20 @@ end)
 row("Gold ladder finished (all bought)", function(run)
 	return run.ladderDone
 end)
+if mythicRodId then
+	local values = milestoneTimes(function(run)
+		return run.rods[mythicRodId :: string]
+	end)
+	print(
+		string.format(
+			"    Mythic rod spread: p25 %s / p50 %s / p75 %s / p90 %s",
+			formatTime(percentile(table.clone(values), 0.25)),
+			formatTime(percentile(table.clone(values), 0.5)),
+			formatTime(percentile(table.clone(values), 0.75)),
+			formatTime(percentile(table.clone(values), 0.9))
+		)
+	)
+end
 
 print("\n  At each checkpoint (median): pond income, and the cheapest Gold item still to buy")
 local itemFailures: { string } = {}
@@ -387,10 +462,21 @@ for _, mark in CHECKPOINTS do
 end
 
 local pullsTotal = 0
+local weatherTotals: { [string]: number } = {}
 for _, run in results do
 	pullsTotal += run.pulls
+	for id, seconds in run.weatherSeconds do
+		weatherTotals[id] = (weatherTotals[id] or 0) + seconds
+	end
 end
 print(string.format("\n  Rod pulls per run: mean %s", formatNumber(pullsTotal / options.runs)))
+do
+	local parts = {}
+	for _, id in Weather.Order do
+		table.insert(parts, string.format("%s %.1f%%", id, (weatherTotals[id] or 0) / (HORIZON * options.runs) * 100))
+	end
+	print("  Weather time share (sampled): " .. table.concat(parts, " | "))
+end
 
 -- Targets --------------------------------------------------------------------------
 
@@ -423,7 +509,7 @@ target(
 
 if missed == 0 then
 	print("\nAll pacing targets met.")
-elseif options.strict then
+elseif flags.strict then
 	print(`\n{missed} pacing target(s) missed.`)
 	process.exit(1)
 else

@@ -28,7 +28,8 @@ DailyRewards.StreakGraceSeconds = 172_800 -- 48h grace window before streak rese
 
 -- Escalating 7-day ladder: flat floors sized against early-game milestones,
 -- pond-income multipliers keep endgame claims rewarding, and Day 7 grants a
--- Free Rod Gacha Pull (25k+ value + pity progress).
+-- Free Rod Gacha Pull, worth the player's current Gold pull price (Rods.GetPullCost; free
+-- pulls never raise it) plus pity progress.
 DailyRewards.Days = {
 	{
 		day = 1,

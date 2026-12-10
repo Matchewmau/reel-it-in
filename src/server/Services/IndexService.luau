@@ -17,6 +17,7 @@ local IndexRewards = require(Shared.Config.IndexRewards)
 
 local DataService = require(script.Parent.DataService)
 local GachaService = require(script.Parent.GachaService)
+local PondService = require(script.Parent.PondService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
@@ -82,7 +83,7 @@ local function buildIndexView(player: Player, profile: Profile): Types.IndexView
 			completed = completed,
 			claimed = profile.claimedIndexRewards[def.id] == true,
 			reward = {
-				gold = def.reward.gold,
+				gold = IndexRewards.ComputeGold(def.reward, PondService.GetIncome(player)),
 				baitId = def.reward.baitId,
 				baitCount = def.reward.baitCount,
 				luckBonus = def.reward.luckBonus,
@@ -129,9 +130,10 @@ local function handleClaimIndexReward(player: Player, milestoneId: any): { [stri
 	profile.claimedIndexRewards[def.id] = true
 
 	local reward = def.reward
-	DataService.AddGold(player, reward.gold)
+	local gold = IndexRewards.ComputeGold(reward, PondService.GetIncome(player))
+	DataService.AddGold(player, gold)
 
-	local summaryParts: { string } = { `{Format.Number(reward.gold)} Gold` }
+	local summaryParts: { string } = { `{Format.Number(gold)} Gold` }
 	local baitId = reward.baitId
 	local baitCount = reward.baitCount
 	if baitId and baitCount then
@@ -159,7 +161,7 @@ local function handleClaimIndexReward(player: Player, milestoneId: any): { [stri
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "IndexClaim", 1, {
 		milestoneId = def.id,
-		gold = reward.gold,
+		gold = gold,
 		baitId = reward.baitId,
 		luckBonus = reward.luckBonus,
 		freeRodPull = reward.freeRodPull == true,
@@ -169,7 +171,7 @@ local function handleClaimIndexReward(player: Player, milestoneId: any): { [stri
 	return {
 		ok = true,
 		milestoneId = def.id,
-		gold = reward.gold,
+		gold = gold,
 		baitId = reward.baitId,
 		baitCount = reward.baitCount,
 		luckBonus = reward.luckBonus,
