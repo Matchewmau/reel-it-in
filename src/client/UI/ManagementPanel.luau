@@ -2,11 +2,21 @@
 -- Shared nautical management window: riveted iron frame, brass corner brackets,
 -- carved wood sign header with ribbon tail wings & braided rope caps,
 -- glossy close button, real caught-fish Backpack grid, and bevelled item cards.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
+local Types = require(Shared.Types)
+local Format = require(Shared.Util.Format)
+local Creatures = require(Shared.Config.Creatures)
+local Rarities = require(Shared.Config.Rarities)
+local Mutations = require(Shared.Config.Mutations)
+local MutationIndex = require(Shared.Config.MutationIndex)
 
 local Kit = require(script.Parent.Kit)
 local ModelPreview = require(script.Parent.ModelPreview)
 local PlacePreview = require(script.Parent.PlacePreview)
+local ClientState = require(script.Parent.Parent.ClientState)
 
 export type Action = {
 	text: string,
@@ -120,6 +130,10 @@ export type View = {
 	count: TextLabel,
 	tab: string,
 	cards: { Card },
+	-- Phase 2.1 Mutation Index section (Index tab only)
+	indexSection: Frame?,
+	indexSignature: string,
+	indexSelected: string?,
 }
 
 local ManagementPanel = {}
@@ -967,6 +981,9 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		count = count,
 		tab = "",
 		cards = {},
+		indexSection = nil,
+		indexSignature = "",
+		indexSelected = nil,
 	}
 
 	-- Populate Quick Tab Switcher pills
@@ -2176,8 +2193,482 @@ local function renderBackpack(view: View, rows: { Row }, capacity: number?)
 	end
 end
 
+-- Mutation Index (Phase 2.1) ------------------------------------------------------------
+-- The Index tab's species rows (built by the HUD) are replaced by a species x mutation
+-- grid read from ClientState (snapshot.index, built by IndexService). Wide screens show
+-- one row per species with a chip per mutation; tapping a row opens its conditions below
+-- it. Compact screens collapse to a species picker plus one species' detail card, with
+-- every tap target at least Kit.Compact.ButtonHeight tall.
+
+type IndexEntry = {
+	id: string,
+	discovered: boolean,
+	count: number,
+	best: number,
+	mutations: { [string]: boolean },
+	colossal: boolean,
+	cells: number,
+	tier: number,
+}
+
+type IndexData = {
+	grid: Types.MutationIndexView,
+	entries: { IndexEntry },
+}
+
+local INDEX_SECTION_ORDER = 2 -- right below the HUD's Fish Index header card
+local GRID_ROW_HEIGHT = 34
+local GRID_CHIP_WIDTH = 40
+local GRID_NAME_WIDTH = 128
+local GRID_GAP = 4
+local PICKER_BUTTON_WIDTH = 108
+
+local function readIndexData(): IndexData?
+	local snapshot = ClientState.Snapshot
+	local index = if snapshot then snapshot.index else nil
+	if not snapshot or not index or not index.grid then
+		return nil
+	end
+	local entries: { IndexEntry } = {}
+	for _, species in Creatures.List do
+		local view = index.species[species.id]
+		local mutations: { [string]: boolean } = if view and type(view.mutations) == "table" then view.mutations else {}
+		local cells = if view and type(view.cells) == "number" then view.cells else MutationIndex.CountCells(mutations)
+		table.insert(entries, {
+			id = species.id,
+			discovered = (view ~= nil and view.discovered) or snapshot.discovered[species.id] == true,
+			count = if view then view.count else 0,
+			best = if view then view.bestWeight else 0,
+			mutations = mutations,
+			colossal = view ~= nil and view.colossal == true,
+			cells = cells,
+			tier = if view and type(view.tier) == "number" then view.tier else MutationIndex.GetTierRank(cells),
+		})
+	end
+	return { grid = index.grid, entries = entries }
+end
+
+local function indexSignature(data: IndexData, compact: boolean, selected: string?): string
+	local grid = data.grid
+	local parts: { string } = {
+		if compact then "c" else "w",
+		selected or "-",
+		tostring(grid.cells),
+		tostring(grid.colossal),
+		string.format("%.4f/%.4f", grid.gridLuck, grid.milestoneLuck),
+		grid.title or "-",
+		`{grid.nextTitleProgress}/{grid.nextTitleGoal}`,
+	}
+	for _, entry in data.entries do
+		local mask = ""
+		for _, cell in MutationIndex.Cells do
+			mask ..= if entry.mutations[cell.id] then "1" else "0"
+		end
+		table.insert(
+			parts,
+			`{entry.id}:{entry.discovered}:{entry.count}:{math.floor(entry.best * 100)}:{entry.colossal}:{mask}`
+		)
+	end
+	return table.concat(parts, "|")
+end
+
+local function tierColor(rank: number): Color3
+	local tier = MutationIndex.GetTier(rank)
+	return if tier then tier.color else metal
+end
+
+local function speciesLabel(entry: IndexEntry): string
+	local species = Creatures.ById[entry.id]
+	return if entry.discovered and species then species.name else "???"
+end
+
+local function indexChip(parent: Instance, text: string, color: Color3, filled: boolean, size: UDim2, order: number)
+	local chip = Kit.Frame({
+		Name = "Chip_" .. order,
+		BackgroundColor3 = if filled then color else emptyWellBg,
+		Size = size,
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	Kit.Corner(chip, 5)
+	Kit.Stroke(chip, if filled then color:Lerp(Color3.new(1, 1, 1), 0.4) else emptyWellStroke, 1.2)
+	Kit.Label({
+		Text = if filled then text else "?",
+		Font = Kit.FontHeavy,
+		TextSize = 11,
+		TextColor3 = if filled then dark else emptyWellStroke:Lerp(Color3.new(1, 1, 1), 0.35),
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
+		Size = UDim2.fromScale(1, 1),
+		Parent = chip,
+	})
+end
+
+local function medal(parent: Instance, rank: number, size: number, order: number)
+	local tier = MutationIndex.GetTier(rank)
+	local badge = Kit.Label({
+		Name = "Tier",
+		Text = if tier then string.sub(tier.name, 1, 1) else "-",
+		Font = Kit.FontHeavy,
+		TextSize = 13,
+		TextColor3 = if tier then dark else subtitleColor,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
+		BackgroundTransparency = 0,
+		BackgroundColor3 = if tier then tier.color else emptyWellBg,
+		Size = UDim2.fromOffset(size, size),
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	Kit.Corner(badge, size // 2)
+	Kit.Stroke(badge, if tier then tier.color:Lerp(Color3.new(1, 1, 1), 0.4) else emptyWellStroke, 1.2)
+end
+
+local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean, order: number)
+	local species = Creatures.ById[entry.id]
+	if not species then
+		return
+	end
+	local card = Kit.Frame({
+		Name = "Detail_" .. entry.id,
+		BackgroundColor3 = Color3.fromRGB(14, 21, 33),
+		Size = UDim2.fromScale(1, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	Kit.Corner(card, 7)
+	Kit.Stroke(card, tierColor(entry.tier), 1.6)
+	Kit.Padding(card, 10, 8)
+	Kit.List(card, Enum.FillDirection.Vertical, 5)
+
+	local tier = MutationIndex.GetTier(entry.tier)
+	local rarityColor = Rarities.Get(species.rarity).color
+	local tierText = if tier then tier.name .. " tier" else "No tier yet"
+	line(
+		card,
+		`{speciesLabel(entry)}  [{species.rarity}]  {tierText}`,
+		rarityColor:Lerp(Color3.new(1, 1, 1), 0.45),
+		15,
+		1,
+		Kit.FontHeavy,
+		1.2
+	)
+	local stats = "Not discovered yet. The conditions below show where to look."
+	if entry.discovered then
+		local best = if entry.best > 0 then Format.Weight(entry.best) else "-"
+		local colossalText = if entry.colossal then " · Colossal" else ""
+		stats = `Caught {entry.count} · Best {best} · {entry.cells}/{MutationIndex.CellCount} variants{colossalText}`
+	end
+	line(card, stats, subtitleColor, 13, 2, Kit.FontBody, nil)
+
+	local nextTier = MutationIndex.GetTier(entry.tier + 1)
+	if nextTier then
+		local gained = MutationIndex.LuckForRank(nextTier.rank) - MutationIndex.LuckForRank(entry.tier)
+		line(
+			card,
+			`Next: {nextTier.name} at {nextTier.cells} variants (+{Format.Percent(gained)} permanent Luck)`,
+			nextTier.color,
+			13,
+			3,
+			Kit.Font,
+			nil
+		)
+	else
+		line(card, "Row complete!", theme.Gold, 13, 3, Kit.Font, nil)
+	end
+
+	if compact then
+		-- Phones get the row as a 3-wide grid of tall chips instead of a wide strip.
+		local chips = Kit.Frame({
+			Name = "Chips",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = 4,
+			Parent = card,
+		})
+		local gridLayout = Instance.new("UIGridLayout")
+		gridLayout.CellSize = UDim2.new(1 / 3, -6, 0, Kit.Compact.ButtonHeight)
+		gridLayout.CellPadding = UDim2.fromOffset(6, 6)
+		gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		gridLayout.Parent = chips
+		for i, cell in MutationIndex.Cells do
+			indexChip(chips, cell.short, cell.color, entry.mutations[cell.id] == true, UDim2.new(), i)
+		end
+		indexChip(chips, "COLOSSAL", MutationIndex.ColossalColor, entry.colossal, UDim2.new(), #MutationIndex.Cells + 1)
+	end
+
+	line(card, "HOW TO CATCH", brass, 12, 5, Kit.FontHeavy, nil)
+	for i, condition in MutationIndex.GetConditions(entry.id) do
+		line(card, `{condition.label}: {condition.text}`, subtitleColor, 12, 5 + i, Kit.FontBody, nil)
+	end
+	line(card, "VARIANTS", brass, 12, 20, Kit.FontHeavy, nil)
+	for i, cell in MutationIndex.Cells do
+		local have = entry.mutations[cell.id] == true
+		local mark = if have then "✓" else "·"
+		line(
+			card,
+			`{mark} {Mutations.Get(cell.id).name}: {MutationIndex.GetCellHint(entry.id, cell.id)}`,
+			if have then cell.color else subtitleColor,
+			12,
+			20 + i,
+			Kit.FontBody,
+			nil
+		)
+	end
+	line(
+		card,
+		`{if entry.colossal then "✓" else "·"} Colossal: any catch can roll one (counts toward titles)`,
+		if entry.colossal then MutationIndex.ColossalColor else subtitleColor,
+		12,
+		40,
+		Kit.FontBody,
+		nil
+	)
+end
+
+local renderMutationIndex: (view: View, data: IndexData, force: boolean) -> ()
+
+local function selectIndexSpecies(view: View, speciesId: string?)
+	view.indexSelected = speciesId
+	local data = readIndexData()
+	if data then
+		renderMutationIndex(view, data, true)
+	end
+end
+
+local function gridRow(view: View, parent: Instance, entry: IndexEntry, order: number, selected: boolean)
+	local species = Creatures.ById[entry.id]
+	if not species then
+		return
+	end
+	local button = Kit.Button({
+		Name = "Species_" .. entry.id,
+		Text = "",
+		BackgroundColor3 = if selected then navy:Lerp(brass, 0.22) else Color3.fromRGB(18, 27, 41),
+		Size = UDim2.new(1, 0, 0, GRID_ROW_HEIGHT),
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	Kit.Stroke(button, if selected then brass else metal:Lerp(tierColor(entry.tier), 0.5), if selected then 2 else 1)
+	Kit.Padding(button, 6, 4)
+	local layout = Kit.List(button, Enum.FillDirection.Horizontal, GRID_GAP)
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+
+	medal(button, entry.tier, GRID_ROW_HEIGHT - 10, 1)
+	Kit.Label({
+		Name = "Name",
+		Text = speciesLabel(entry),
+		Font = Kit.Font,
+		TextSize = 13,
+		TextColor3 = Rarities.Get(species.rarity).color:Lerp(Color3.new(1, 1, 1), 0.4),
+		TextWrapped = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.new(0, GRID_NAME_WIDTH, 1, 0),
+		LayoutOrder = 2,
+		Parent = button,
+	})
+	local chipSize = UDim2.new(0, GRID_CHIP_WIDTH, 1, -2)
+	for i, cell in MutationIndex.Cells do
+		indexChip(button, cell.short, cell.color, entry.mutations[cell.id] == true, chipSize, 2 + i)
+	end
+	indexChip(button, "COL", MutationIndex.ColossalColor, entry.colossal, chipSize, 10)
+	local fixedWidth = (GRID_ROW_HEIGHT - 10) + GRID_NAME_WIDTH + 7 * GRID_CHIP_WIDTH + 9 * GRID_GAP + 12
+	Kit.Label({
+		Name = "Best",
+		Text = if entry.best > 0 then Format.Weight(entry.best) else "-",
+		Font = Kit.FontBody,
+		TextSize = 12,
+		TextColor3 = subtitleColor,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextWrapped = false,
+		Size = UDim2.new(1, -fixedWidth, 1, 0),
+		LayoutOrder = 11,
+		Parent = button,
+	})
+	button.Activated:Connect(function()
+		selectIndexSpecies(view, if view.indexSelected == entry.id then nil else entry.id)
+	end)
+end
+
+local function pickerButton(view: View, parent: Instance, entry: IndexEntry, order: number, selected: boolean)
+	local tier = MutationIndex.GetTier(entry.tier)
+	local progress = if tier then tier.name else `{entry.cells}/{MutationIndex.CellCount}`
+	local button = Kit.Button({
+		Name = "Pick_" .. entry.id,
+		Text = `{speciesLabel(entry)}\n{progress}`,
+		Font = Kit.Font,
+		TextSize = 12,
+		TextWrapped = true,
+		TextColor3 = if selected then cream else subtitleColor,
+		BackgroundColor3 = if selected then navy:Lerp(brass, 0.3) else Color3.fromRGB(18, 27, 41),
+		Size = UDim2.fromOffset(PICKER_BUTTON_WIDTH, Kit.Compact.ButtonHeight),
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	Kit.Stroke(button, if selected then brass else tierColor(entry.tier), if selected then 2 else 1.2)
+	button.Activated:Connect(function()
+		selectIndexSpecies(view, entry.id)
+	end)
+end
+
+renderMutationIndex = function(view: View, data: IndexData, force: boolean)
+	local compact = Kit.IsCompact()
+	if compact and view.indexSelected == nil then
+		-- The phone layout always shows one species: start on the first discovered one.
+		for _, entry in data.entries do
+			if entry.discovered then
+				view.indexSelected = entry.id
+				break
+			end
+		end
+		if view.indexSelected == nil and data.entries[1] then
+			view.indexSelected = data.entries[1].id
+		end
+	end
+	local signature = indexSignature(data, compact, view.indexSelected)
+	if not force and view.indexSection and signature == view.indexSignature then
+		return
+	end
+	view.indexSignature = signature
+
+	-- Rebuilding changes the canvas height for a frame; keep the player's scroll position.
+	local listPosition = view.list.CanvasPosition
+	local pickerPosition: Vector2? = nil
+	local oldSection = view.indexSection
+	if oldSection then
+		local oldPicker = oldSection:FindFirstChild("Picker")
+		if oldPicker and oldPicker:IsA("ScrollingFrame") then
+			pickerPosition = oldPicker.CanvasPosition
+		end
+		oldSection:Destroy()
+	end
+
+	local grid = data.grid
+	local section = Kit.Frame({
+		Name = "MutationIndex",
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Size = UDim2.new(1, -8, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = INDEX_SECTION_ORDER,
+		Parent = view.list,
+	})
+	view.indexSection = section
+	Kit.Corner(section, 8)
+	Kit.Gradient(section, navy:Lerp(brass, 0.12), Color3.fromRGB(16, 22, 34))
+	Kit.Stroke(section, brass, 2)
+	Kit.Padding(section, 12, 10)
+	Kit.List(section, Enum.FillDirection.Vertical, 6)
+
+	line(section, "MUTATION INDEX", brass:Lerp(Color3.new(1, 1, 1), 0.35), 17, 1, Kit.FontHeavy, 1.5)
+	local counts = `Gold {grid.gold} · Silver {grid.silver} · Bronze {grid.bronze}`
+	line(
+		section,
+		`{grid.cells}/{grid.totalCells} variants · {counts} · Colossal {grid.colossal}/{#data.entries}`,
+		subtitleColor,
+		13,
+		2,
+		Kit.FontBody,
+		nil
+	)
+	local total = math.min(grid.gridLuck + grid.milestoneLuck, grid.luckCap)
+	local luckParts = `tiers +{Format.Percent(grid.gridLuck)}, milestones +{Format.Percent(grid.milestoneLuck)}`
+	line(section, `Permanent Luck +{Format.Percent(total)} ({luckParts})`, theme.Good, 13, 3, Kit.Font, nil)
+	local titleText = `Title: {grid.title or "none yet"}`
+	if grid.nextTitle then
+		local goalText = `{grid.nextTitleDescription or ""}, {grid.nextTitleProgress}/{grid.nextTitleGoal}`
+		titleText ..= ` · Next: {grid.nextTitle} ({goalText})`
+	end
+	line(section, titleText, cream, 13, 4, Kit.Font, nil)
+
+	local tierParts: { string } = {}
+	for _, tier in MutationIndex.Tiers do
+		table.insert(tierParts, `{tier.name} {tier.cells} variants +{Format.Percent(tier.luck)}`)
+	end
+	local hint = if compact then "Pick a species below." else "Tap a species for its conditions."
+	line(
+		section,
+		`Per species: {table.concat(tierParts, " · ")} Luck. {hint}`,
+		subtitleColor,
+		12,
+		5,
+		Kit.FontBody,
+		nil
+	)
+
+	if compact then
+		local picker = Instance.new("ScrollingFrame")
+		picker.Name = "Picker"
+		picker.BackgroundTransparency = 1
+		picker.BorderSizePixel = 0
+		picker.Size = UDim2.new(1, 0, 0, Kit.Compact.ButtonHeight + 6)
+		picker.CanvasSize = UDim2.new()
+		picker.AutomaticCanvasSize = Enum.AutomaticSize.X
+		picker.ScrollBarThickness = 3
+		picker.ScrollBarImageColor3 = brass
+		picker.ScrollingDirection = Enum.ScrollingDirection.X
+		picker.LayoutOrder = 6
+		picker.Parent = section
+		Kit.List(picker, Enum.FillDirection.Horizontal, 6)
+		local selectedEntry: IndexEntry? = nil
+		for i, entry in data.entries do
+			local selected = entry.id == view.indexSelected
+			if selected then
+				selectedEntry = entry
+			end
+			pickerButton(view, picker, entry, i, selected)
+		end
+		if pickerPosition then
+			picker.CanvasPosition = pickerPosition
+		end
+		if selectedEntry then
+			indexDetail(section, selectedEntry, true, 7)
+		end
+	else
+		local rows = Kit.Frame({
+			Name = "Grid",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = 6,
+			Parent = section,
+		})
+		Kit.List(rows, Enum.FillDirection.Vertical, GRID_GAP)
+		for i, entry in data.entries do
+			local selected = entry.id == view.indexSelected
+			gridRow(view, rows, entry, i * 2, selected)
+			if selected then
+				indexDetail(rows, entry, false, i * 2 + 1)
+			end
+		end
+	end
+
+	task.defer(function()
+		if view.list.Parent then
+			view.list.CanvasPosition = listPosition
+		end
+	end)
+end
+
+local function clearMutationIndex(view: View)
+	local section = view.indexSection
+	if section then
+		section:Destroy()
+		view.indexSection = nil
+	end
+	view.indexSignature = ""
+end
+
+-- The HUD's per-species Index cards (3D preview or silhouette): the grid replaces them.
+local function isIndexSpeciesRow(row: Row): boolean
+	local preview = row.preview
+	return row.silhouette == true or (preview ~= nil and preview.kind == "Creature")
+end
+
 function ManagementPanel.Clear(view: View)
 	cancelBulkConfirm(view)
+	clearMutationIndex(view)
 	for _, card in view.cards do
 		card.frame:Destroy()
 	end
@@ -2208,6 +2699,18 @@ function ManagementPanel.Render(
 		styleControlPill(ref, ref.id == tab)
 	end
 
+	-- Index tab: the Mutation Index grid stands in for the HUD's per-species cards.
+	local indexData = if tab == "Index" then readIndexData() else nil
+	if indexData then
+		local kept: { Row } = {}
+		for _, row in rows do
+			if not isIndexSpeciesRow(row) then
+				table.insert(kept, row)
+			end
+		end
+		rows = kept
+	end
+
 	local isBackpack = tab == "Backpack"
 	view.backpackView.Visible = isBackpack
 	view.equipBestButton.Visible = isBackpack
@@ -2234,6 +2737,16 @@ function ManagementPanel.Render(
 			view.cards[i].frame:Destroy()
 			table.remove(view.cards, i)
 		end
+	end
+
+	if indexData then
+		-- Leave LayoutOrder INDEX_SECTION_ORDER free under the header card for the grid.
+		for i, card in view.cards do
+			card.frame.LayoutOrder = if i < INDEX_SECTION_ORDER then i else i + 1
+		end
+		renderMutationIndex(view, indexData, false)
+	elseif view.indexSection then
+		clearMutationIndex(view)
 	end
 
 	local wasVisible = view.root.Visible

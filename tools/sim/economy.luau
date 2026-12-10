@@ -19,6 +19,7 @@ local PondConfig = requireNode(shared.Config.PondConfig)
 local Quests = requireNode(shared.Config.Quests)
 local DailyRewards = requireNode(shared.Config.DailyRewards)
 local IndexRewards = requireNode(shared.Config.IndexRewards)
+local MutationIndex = requireNode(shared.Config.MutationIndex)
 local Weather = requireNode(shared.Config.Weather)
 local GameEvents = requireNode(Loader.Server.Util.GameEvents)
 
@@ -512,6 +513,173 @@ do
 	local sProg, sGoal, sDone = IndexRewards.GetProgress(IndexRewards.Get("SaltwaterMaster"), freshOnly)
 	check("FreshwaterMaster completes with all 6 Freshwater species", fProg == 6 and fGoal == 6 and fDone)
 	check("SaltwaterMaster stays 0/6 with only Freshwater species", sProg == 0 and sGoal == 6 and not sDone)
+end
+
+-- 5e. Mutation Index (Phase 2.1) ----------------------------------------------------------
+
+print("\n== Mutation Index: tiers, luck cap and Mythic odds ==")
+do
+	local speciesCount = #Creatures.List
+	check(
+		"the grid has a cell for every mutation (12 x 6 = 72)",
+		MutationIndex.CellCount == 6 and MutationIndex.TotalCells == speciesCount * 6
+	)
+
+	local milestoneLuck = 0
+	for _, def in IndexRewards.Milestones do
+		milestoneLuck += def.reward.luckBonus
+	end
+	local gridLuck = MutationIndex.MaxGridLuck()
+	local cap = MutationIndex.PermanentLuckCap
+	print(
+		string.format(
+			"  max Index Luck: milestones +%.1f%% + grid +%.1f%% = +%.1f%% (cap +%.0f%%)",
+			milestoneLuck * 100,
+			gridLuck * 100,
+			(milestoneLuck + gridLuck) * 100,
+			cap * 100
+		)
+	)
+	check("the full grid pays +24% permanent Luck (+2% per species)", near(gridLuck, 0.24, 1e-9), tostring(gridLuck))
+	check("max total Index Luck stays within the cap", milestoneLuck + gridLuck <= cap + 1e-9)
+	check(
+		"the cap clamps Index Luck",
+		MutationIndex.TotalLuck(0.4, 0.4) == cap and near(MutationIndex.TotalLuck(0.1, 0.05), 0.15, 1e-9)
+	)
+
+	-- Empty, partial and full grids.
+	local empty = MutationIndex.Summarize({})
+	local fullStats: { [string]: any } = {}
+	local allMutations: { [string]: boolean } = {}
+	for _, cell in MutationIndex.Cells do
+		allMutations[cell.id] = true
+	end
+	for _, species in Creatures.List do
+		fullStats[species.id] = { count = 1, bestWeight = 1, mutations = allMutations, colossal = true }
+	end
+	local full = MutationIndex.Summarize(fullStats)
+	local firstTitle, nextTitle = MutationIndex.GetTitles(empty)
+	local topTitle = MutationIndex.GetTitles(full)
+	local lastTitle = MutationIndex.Titles[#MutationIndex.Titles]
+	check("an empty grid has no cells, Luck or title", empty.cells == 0 and empty.luck == 0 and firstTitle == nil)
+	check("an empty grid points at the first title", nextTitle == MutationIndex.Titles[1])
+	check(
+		"a full grid fills 72 cells, 12 Golds and 12 Colossal marks",
+		full.cells == MutationIndex.TotalCells and full.atLeast[3] == speciesCount and full.colossal == speciesCount
+	)
+	check("a full grid earns the top title", topTitle == lastTitle)
+	local partial = MutationIndex.Summarize({
+		RiverMinnow = { count = 3, bestWeight = 1, mutations = { Normal = true, Albino = true } },
+		Clownfish = {
+			count = 9,
+			bestWeight = 1,
+			mutations = { Normal = true, Albino = true, Golden = true, StormCharged = true, Bogus = true },
+		},
+	})
+	check(
+		"tiers: 2 cells = Bronze, 4 = Silver; unknown mutation keys are ignored",
+		partial.atLeast[1] == 2 and partial.atLeast[2] == 1 and partial.atLeast[3] == 0 and partial.cells == 6
+	)
+	check("Bronze + Silver Luck adds up per species", near(partial.luck, 0.005 + 0.01, 1e-9), tostring(partial.luck))
+
+	local conditionsOk, hintsOk = true, true
+	for _, species in Creatures.List do
+		local lines = MutationIndex.GetConditions(species.id)
+		if #lines ~= 5 then
+			conditionsOk = false
+		end
+		for _, cell in MutationIndex.Cells do
+			if MutationIndex.GetCellHint(species.id, cell.id) == "" then
+				hintsOk = false
+			end
+		end
+	end
+	check("every species has a 5-line condition entry", conditionsOk)
+	check("every grid cell has a how-to hint", hintsOk)
+	check(
+		"Freshwater Bioluminescent hints skip the Saltwater-only Squid Ink",
+		not string.find(MutationIndex.GetCellHint("RiverMinnow", "Bioluminescent"), "Squid", 1, true)
+			and string.find(MutationIndex.GetCellHint("Clownfish", "Bioluminescent"), "Squid", 1, true) ~= nil
+	)
+
+	-- Effective odds before and after the Index, by rod.
+	local function epicPlus(odds: { [string]: number }): number
+		return odds.Epic + odds.Legendary + odds.Mythic
+	end
+	for _, rod in
+		{
+			{ name = "starter rod", luck = Rods.GetStats(Rods.Starter, 1).luck },
+			{ name = "Chronos ★5", luck = Rods.GetStats("ChronosSovereignRod", Rods.Stars.Max).luck },
+		}
+	do
+		local parts = {}
+		for _, case in
+			{
+				{ label = "no Index", bonus = 0 },
+				{ label = "milestones", bonus = milestoneLuck },
+				{ label = "full Index", bonus = MutationIndex.TotalLuck(milestoneLuck, gridLuck) },
+			}
+		do
+			local odds = Creatures.GetRarityOdds({ luck = rod.luck * (1 + case.bonus) })
+			table.insert(
+				parts,
+				string.format("%s Mythic %.3f%% / Epic+ %.2f%%", case.label, odds.Mythic * 100, epicPlus(odds) * 100)
+			)
+		end
+		print(`  {rod.name}: ` .. table.concat(parts, " | "))
+	end
+	local baseMythic = Creatures.GetRarityOdds({ luck = 1 }).Mythic
+	local fullMythic = Creatures.GetRarityOdds({ luck = 1 + MutationIndex.TotalLuck(milestoneLuck, gridLuck) }).Mythic
+	local rareRodLuck = Rods.Defs.TidebreakerRod.luck
+	check(
+		`full Index Luck lifts Mythic odds less than a Rare rod does (x{rareRodLuck})`,
+		fullMythic / baseMythic < rareRodLuck,
+		string.format("(x%.2f)", fullMythic / baseMythic)
+	)
+	print(string.format("  full Index lifts Mythic odds x%.2f on any rod", fullMythic / baseMythic))
+
+	-- Catches of one species to reach each tier (starter rod, real weather shares, night
+	-- share from the clock; Gold assumes Void-Touched is unlocked, as with Starlight Roe).
+	local shares = Weather.TimeShares()
+	local nightShare = ((24 - Weather.NightStart) + Weather.NightEnd) / 24
+	local function catchesToTier(rank: number, voidUnlocked: boolean): number
+		local samples = {}
+		for _ = 1, 400 do
+			local seen: { [string]: boolean } = {}
+			local catches = 0
+			repeat
+				catches += 1
+				local roll = rng:NextNumber()
+				local weather = "Clear"
+				local acc = 0
+				for _, id in Weather.Order do
+					acc += shares[id]
+					if roll < acc then
+						weather = id
+						break
+					end
+				end
+				local mutation = Mutations.Roll(rng, {
+					mutationBonus = 0,
+					isNight = rng:NextNumber() < nightShare,
+					weather = weather,
+					unlocked = if voidUnlocked then { VoidTouched = true } else nil,
+				})
+				seen[mutation] = true
+			until MutationIndex.GetTierRank(MutationIndex.CountCells(seen)) >= rank or catches >= 100_000
+			table.insert(samples, catches)
+		end
+		table.sort(samples)
+		return samples[#samples // 2]
+	end
+	print(
+		string.format(
+			"  median catches of one species to Bronze %d, Silver %d, Gold %d (Gold with Void-Touched unlocked)",
+			catchesToTier(1, false),
+			catchesToTier(2, false),
+			catchesToTier(3, true)
+		)
+	)
 end
 
 -- 6. Early-game pacing (starter rod, no gacha, no blessings) --------------------------------

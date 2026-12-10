@@ -77,6 +77,7 @@ export type IndexSpeciesStat = {
 	count: number,
 	bestWeight: number,
 	mutations: { [string]: boolean },
+	colossal: boolean?, -- Phase 2.1: a Colossal of this species was caught (nil = never)
 }
 
 export type IndexSpeciesView = {
@@ -84,6 +85,28 @@ export type IndexSpeciesView = {
 	count: number,
 	bestWeight: number,
 	mutations: { [string]: boolean },
+	-- Phase 2.1 Mutation Index (Config/MutationIndex.luau)
+	colossal: boolean?,
+	cells: number?, -- filled mutation cells (0..MutationIndex.CellCount)
+	tier: number?, -- 0 none, 1 Bronze, 2 Silver, 3 Gold
+}
+
+-- Phase 2.1: the species x mutation grid as a whole.
+export type MutationIndexView = {
+	cells: number,
+	totalCells: number,
+	colossal: number, -- species with a Colossal mark
+	bronze: number, -- species at Bronze or better
+	silver: number,
+	gold: number,
+	gridLuck: number, -- permanent Luck from tiers (before the cap)
+	milestoneLuck: number, -- permanent Luck from the discovery milestones
+	luckCap: number,
+	title: string?, -- highest title earned
+	nextTitle: string?,
+	nextTitleDescription: string?,
+	nextTitleProgress: number,
+	nextTitleGoal: number,
 }
 
 export type IndexMilestoneRewardView = {
@@ -111,6 +134,7 @@ export type IndexView = {
 	permanentLuck: number,
 	species: { [string]: IndexSpeciesView },
 	milestones: { IndexMilestoneView },
+	grid: MutationIndexView?, -- Phase 2.1
 }
 
 export type PlayerSettings = {
