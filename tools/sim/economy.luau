@@ -1494,7 +1494,16 @@ do
 	for _, item in Monetization.Items do
 		local reason = Monetization.AuditItem(item)
 		check(`{item.key}: grants only allowed things`, reason == nil, reason)
-		check(`{item.key}: id {item.id} is a placeholder (0) until Creator Hub setup`, item.id == 0)
+		-- 0 = not created in Creator Hub yet; otherwise a real (positive, whole) asset id.
+		check(
+			`{item.key}: id {item.id} is 0 or a Creator Hub id`,
+			item.id == 0 or (item.id > 0 and item.id == math.floor(item.id))
+		)
+		check(
+			`{item.key}: subscription id is "" or EXP-...`,
+			item.subscriptionId == ""
+				or (item.kind == "Subscription" and string.sub(item.subscriptionId, 1, 4) == "EXP-")
+		)
 		if not item.isRandom and not item.adOnly then
 			local g = item.grants
 			check(

@@ -84,6 +84,8 @@ tools/                 NOT synced by Rojo
   studio/dryrun*.luau  Run the builders headlessly and check the contracts below
                        (dryrun = map + creatures, dryrun_gear, dryrun_environment)
   studio/mcp_call.py   Fallback stdio client for the Studio MCP server (see "Studio MCP workflow")
+  studio/RenderRodIcon.luau  Temporary photo rig for rod-finish icons (run in Edit mode, then `_G.RodIconCleanup()`)
+  publish/make_icons.py      Builds the 512 px Creator Hub icons; the upload guide is `assets/publish/README.md`
 .agents/               Cloned agency-agents personas (git-ignored; not part of the game)
 ```
 

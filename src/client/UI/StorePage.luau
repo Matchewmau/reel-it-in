@@ -67,7 +67,10 @@ local fetching = false
 local paidRandomRestricted = false
 local randomOffered = false
 local clubPerks: { string } = {}
-local clientPrices: { [string]: { robux: number?, display: string?, period: string? } } = {}
+-- forSale: Roblox says the item is on sale. Only the client can read a subscription's
+-- status (GetSubscriptionProductInfoAsync is client-only), so an inactive Club is
+-- caught here; the server already hides off-sale passes and products.
+local clientPrices: { [string]: { robux: number?, display: string?, period: string?, forSale: boolean } } = {}
 local pricesFetchedAt = -math.huge
 local adAvailable = false
 local adChecking = false
@@ -111,6 +114,7 @@ local function fetchClientPrices()
 						period = if type(info.DisplaySubscriptionPeriod) == "string"
 							then info.DisplaySubscriptionPeriod
 							else nil,
+						forSale = info.IsForSale ~= false,
 					}
 					refresh()
 				end
@@ -120,7 +124,7 @@ local function fetchClientPrices()
 					return MarketplaceService:GetProductInfoAsync(item.id, infoType)
 				end)
 				if ok and type(info) == "table" and type(info.PriceInRobux) == "number" then
-					clientPrices[item.key] = { robux = info.PriceInRobux }
+					clientPrices[item.key] = { robux = info.PriceInRobux, forSale = info.IsForSale ~= false }
 					refresh()
 				end
 			end
@@ -251,6 +255,10 @@ end
 local function buyButton(item: StoreItem): Action
 	if item.comingSoon then
 		return { text = "Coming soon", color = Theme.Steel, disabled = true, onClick = function() end }
+	end
+	local client = clientPrices[item.key]
+	if client and not client.forSale then
+		return { text = "Not on sale", color = Theme.Steel, disabled = true, onClick = function() end }
 	end
 	return {
 		text = priceText(item),
