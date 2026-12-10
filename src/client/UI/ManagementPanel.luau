@@ -12,6 +12,7 @@ local Creatures = require(Shared.Config.Creatures)
 local Rarities = require(Shared.Config.Rarities)
 local Mutations = require(Shared.Config.Mutations)
 local MutationIndex = require(Shared.Config.MutationIndex)
+local Seasons = require(Shared.Config.Seasons)
 
 local Kit = require(script.Parent.Kit)
 local ModelPreview = require(script.Parent.ModelPreview)
@@ -2222,6 +2223,21 @@ local GRID_CHIP_WIDTH = 40
 local GRID_NAME_WIDTH = 128
 local GRID_GAP = 4
 local PICKER_BUTTON_WIDTH = 108
+-- The phone picker stacks species in this many rows and scrolls sideways, so a 24-30
+-- species roster stays about 12-15 buttons wide instead of 24-30.
+local PICKER_ROWS = 2
+local SEASON_COLOR = Color3.fromRGB(150, 236, 190)
+local OFF_SEASON_COLOR = Color3.fromRGB(150, 160, 178)
+
+-- Server clock (UTC epoch seconds): the same time base Creatures.RollSpecies uses.
+local function serverNow(): number
+	return workspace:GetServerTimeNow()
+end
+
+-- Season countdown for a rotating species ("" for the rest), to the minute.
+local function seasonText(speciesId: string): string
+	return Seasons.Describe(speciesId, serverNow())
+end
 
 local function readIndexData(): IndexData?
 	local snapshot = ClientState.Snapshot
@@ -2268,6 +2284,12 @@ local function indexSignature(data: IndexData, compact: boolean, selected: strin
 			parts,
 			`{entry.id}:{entry.discovered}:{entry.count}:{math.floor(entry.best * 100)}:{entry.colossal}:{mask}`
 		)
+		-- Seasonal countdowns are part of the picture: the grid rebuilds when one ticks
+		-- over (at most once a minute while the Index is open).
+		local season = seasonText(entry.id)
+		if season ~= "" then
+			table.insert(parts, season)
+		end
 	end
 	return table.concat(parts, "|")
 end
@@ -2361,6 +2383,18 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 		stats = `Caught {entry.count} · Best {best} · {entry.cells}/{MutationIndex.CellCount} variants{colossalText}`
 	end
 	line(card, stats, subtitleColor, 13, 2, Kit.FontBody, nil)
+	local season = Seasons.GetStatus(entry.id, serverNow())
+	if season then
+		line(
+			card,
+			`Seasonal · {seasonText(entry.id)}`,
+			if season.inSeason then SEASON_COLOR else OFF_SEASON_COLOR,
+			13,
+			3,
+			Kit.Font,
+			nil
+		)
+	end
 
 	local nextTier = MutationIndex.GetTier(entry.tier + 1)
 	if nextTier then
@@ -2370,12 +2404,12 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 			`Next: {nextTier.name} at {nextTier.cells} variants (+{Format.Percent(gained)} permanent Luck)`,
 			nextTier.color,
 			13,
-			3,
+			4,
 			Kit.Font,
 			nil
 		)
 	else
-		line(card, "Row complete!", theme.Gold, 13, 3, Kit.Font, nil)
+		line(card, "Row complete!", theme.Gold, 13, 4, Kit.Font, nil)
 	end
 
 	if compact then
@@ -2385,7 +2419,7 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 			BackgroundTransparency = 1,
 			Size = UDim2.fromScale(1, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
-			LayoutOrder = 4,
+			LayoutOrder = 5,
 			Parent = card,
 		})
 		local gridLayout = Instance.new("UIGridLayout")
@@ -2399,9 +2433,9 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 		indexChip(chips, "COLOSSAL", MutationIndex.ColossalColor, entry.colossal, UDim2.new(), #MutationIndex.Cells + 1)
 	end
 
-	line(card, "HOW TO CATCH", brass, 12, 5, Kit.FontHeavy, nil)
-	for i, condition in MutationIndex.GetConditions(entry.id) do
-		line(card, `{condition.label}: {condition.text}`, subtitleColor, 12, 5 + i, Kit.FontBody, nil)
+	line(card, "HOW TO CATCH", brass, 12, 6, Kit.FontHeavy, nil)
+	for i, condition in MutationIndex.GetConditions(entry.id, serverNow()) do
+		line(card, `{condition.label}: {condition.text}`, subtitleColor, 12, 6 + i, Kit.FontBody, nil)
 	end
 	line(card, "VARIANTS", brass, 12, 20, Kit.FontHeavy, nil)
 	for i, cell in MutationIndex.Cells do
@@ -2475,12 +2509,19 @@ local function gridRow(view: View, parent: Instance, entry: IndexEntry, order: n
 	end
 	indexChip(button, "COL", MutationIndex.ColossalColor, entry.colossal, chipSize, 10)
 	local fixedWidth = (GRID_ROW_HEIGHT - 10) + GRID_NAME_WIDTH + 7 * GRID_CHIP_WIDTH + 9 * GRID_GAP + 12
+	-- Seasonal species show their countdown here (the detail card has the full line).
+	local season = Seasons.GetStatus(entry.id, serverNow())
+	local bestText = if entry.best > 0 then Format.Weight(entry.best) else "-"
+	if season then
+		local left = Seasons.FormatRemaining(season.changesAt - serverNow())
+		bestText = if season.inSeason then `Leaves {left}` else `Back {left}`
+	end
 	Kit.Label({
 		Name = "Best",
-		Text = if entry.best > 0 then Format.Weight(entry.best) else "-",
+		Text = bestText,
 		Font = Kit.FontBody,
 		TextSize = 12,
-		TextColor3 = subtitleColor,
+		TextColor3 = if season then (if season.inSeason then SEASON_COLOR else OFF_SEASON_COLOR) else subtitleColor,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		TextWrapped = false,
 		Size = UDim2.new(1, -fixedWidth, 1, 0),
@@ -2495,13 +2536,19 @@ end
 local function pickerButton(view: View, parent: Instance, entry: IndexEntry, order: number, selected: boolean)
 	local tier = MutationIndex.GetTier(entry.tier)
 	local progress = if tier then tier.name else `{entry.cells}/{MutationIndex.CellCount}`
+	local season = Seasons.GetStatus(entry.id, serverNow())
+	if season then
+		-- A seasonal species' second line is its countdown.
+		local left = Seasons.FormatRemaining(season.changesAt - serverNow())
+		progress = if season.inSeason then `{left} left` else `back in {left}`
+	end
 	local button = Kit.Button({
 		Name = "Pick_" .. entry.id,
 		Text = `{speciesLabel(entry)}\n{progress}`,
 		Font = Kit.Font,
 		TextSize = 12,
 		TextWrapped = true,
-		TextColor3 = if selected then cream else subtitleColor,
+		TextColor3 = if selected then cream elseif season and season.inSeason then SEASON_COLOR else subtitleColor,
 		BackgroundColor3 = if selected then navy:Lerp(brass, 0.3) else Color3.fromRGB(18, 27, 41),
 		Size = UDim2.fromOffset(PICKER_BUTTON_WIDTH, Kit.Compact.ButtonHeight),
 		LayoutOrder = order,
@@ -2584,7 +2631,7 @@ renderMutationIndex = function(view: View, data: IndexData, force: boolean)
 
 	local tierParts: { string } = {}
 	for _, tier in MutationIndex.Tiers do
-		table.insert(tierParts, `{tier.name} {tier.cells} variants +{Format.Percent(tier.luck)}`)
+		table.insert(tierParts, `{tier.name} {tier.cells} variants +{Format.Percent(MutationIndex.TierLuck(tier))}`)
 	end
 	local hint = if compact then "Pick a species below." else "Tap a species for its conditions."
 	line(
@@ -2602,7 +2649,10 @@ renderMutationIndex = function(view: View, data: IndexData, force: boolean)
 		picker.Name = "Picker"
 		picker.BackgroundTransparency = 1
 		picker.BorderSizePixel = 0
-		picker.Size = UDim2.new(1, 0, 0, Kit.Compact.ButtonHeight + 6)
+		-- PICKER_ROWS rows filled column by column, scrolling sideways: species stay in
+		-- roster order (biome, then rarity) reading down each column.
+		local pickerGap = 6
+		picker.Size = UDim2.new(1, 0, 0, PICKER_ROWS * (Kit.Compact.ButtonHeight + pickerGap))
 		picker.CanvasSize = UDim2.new()
 		picker.AutomaticCanvasSize = Enum.AutomaticSize.X
 		picker.ScrollBarThickness = 3
@@ -2610,7 +2660,13 @@ renderMutationIndex = function(view: View, data: IndexData, force: boolean)
 		picker.ScrollingDirection = Enum.ScrollingDirection.X
 		picker.LayoutOrder = 6
 		picker.Parent = section
-		Kit.List(picker, Enum.FillDirection.Horizontal, 6)
+		local pickerLayout = Instance.new("UIGridLayout")
+		pickerLayout.CellSize = UDim2.fromOffset(PICKER_BUTTON_WIDTH, Kit.Compact.ButtonHeight)
+		pickerLayout.CellPadding = UDim2.fromOffset(pickerGap, pickerGap)
+		pickerLayout.FillDirection = Enum.FillDirection.Vertical
+		pickerLayout.FillDirectionMaxCells = PICKER_ROWS
+		pickerLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		pickerLayout.Parent = picker
 		local selectedEntry: IndexEntry? = nil
 		for i, entry in data.entries do
 			local selected = entry.id == view.indexSelected

@@ -1,8 +1,10 @@
 --!strict
 -- Mutation Index and condition bestiary (Phase 2.1, reports/Reel It In improvement plan.md).
 --
--- The Fish Index grows a second axis: every species x every mutation (12 x 6 = 72 cells,
--- Normal included) plus one Colossal mark per species. Each species earns a tier from
+-- The Fish Index grows a second axis: every species x every mutation (24 x 6 = 144 cells
+-- with the plan 3.2 roster, Normal included) plus one Colossal mark per species. Nothing
+-- here names a roster size: cells, per-species Luck and the "all species" titles are
+-- derived from Creatures.List. Each species earns a tier from
 -- the cells it has filled:
 --   Bronze = 2 cells   Normal + one variant. Albino hooks 8% of the time at any hour,
 --                      so this comes within ~12 catches of a species: an early "1 of 3".
@@ -28,6 +30,7 @@ local Weather = require(script.Parent.Weather)
 local Baits = require(script.Parent.Baits)
 local Rods = require(script.Parent.Rods)
 local Rarities = require(script.Parent.Rarities)
+local Seasons = require(script.Parent.Seasons)
 
 type MutationId = Types.MutationId
 type Rarity = Types.Rarity
@@ -44,7 +47,7 @@ export type TierDef = {
 	name: string,
 	rank: number, -- 1 Bronze, 2 Silver, 3 Gold
 	cells: number, -- filled cells needed
-	luck: number, -- permanent Luck this tier adds (on top of the tiers below it)
+	share: number, -- share of a species' grid Luck this tier adds (the shares sum to 1)
 	color: Color3,
 }
 
@@ -81,19 +84,34 @@ MutationIndex.Cells = {
 
 MutationIndex.ColossalColor = Color3.fromRGB(255, 150, 64)
 
--- Per-species tiers. Luck per species: +0.5% Bronze, +0.5% Silver, +1% Gold = +2%, so the
--- full grid is +24% on top of the milestones' +20% (+44% in all). That sits beside the other
--- additive Luck sources (Dragon's Hoard +25%, friends up to +25%) and stays well under a
--- rod tier step (x1.2 to x1.67), so the Index rewards completion without replacing rods.
+-- The whole grid at Gold pays this much permanent Luck, however many species there are:
+-- each species' row is worth GridLuck / #Creatures.List, split across its tiers by
+-- `share` (Bronze 1/4, Silver 1/4, Gold 1/2). With 12 species that was +0.5% / +0.5% / +1%
+-- per species; with 24 it is +0.25% / +0.25% / +0.5%. A fixed budget keeps the full grid
+-- at +24% on top of the milestones' +20% (+44% in all) as the roster grows (30 species
+-- with a third biome: +0.8% a row, still +24%), so new content never pushes the Index
+-- past PermanentLuckCap. That sits beside the other additive Luck sources (Dragon's
+-- Hoard +25%, friends up to +25%) and stays well under a rod tier step (x1.2 to x1.67),
+-- so the Index rewards completion without replacing rods.
+-- Trade-off: adding species after launch dilutes each row's Luck, so a completed grid
+-- drops a little until the new rows are filled. Nothing is lost while the roster is fixed.
+MutationIndex.GridLuck = 0.24
 MutationIndex.Tiers = {
-	{ id = "Bronze", name = "Bronze", rank = 1, cells = 2, luck = 0.005, color = Color3.fromRGB(205, 127, 50) },
-	{ id = "Silver", name = "Silver", rank = 2, cells = 4, luck = 0.005, color = Color3.fromRGB(200, 214, 230) },
-	{ id = "Gold", name = "Gold", rank = 3, cells = 6, luck = 0.01, color = Color3.fromRGB(255, 208, 68) },
+	{ id = "Bronze", name = "Bronze", rank = 1, cells = 2, share = 0.25, color = Color3.fromRGB(205, 127, 50) },
+	{ id = "Silver", name = "Silver", rank = 2, cells = 4, share = 0.25, color = Color3.fromRGB(200, 214, 230) },
+	{ id = "Gold", name = "Gold", rank = 3, cells = 6, share = 0.5, color = Color3.fromRGB(255, 208, 68) },
 } :: { TierDef }
 
 -- Ceiling on all permanent Index Luck (milestones + grid). The configured total is +44%;
 -- the cap keeps a later tuning pass from letting the Index outgrow a rod tier.
 MutationIndex.PermanentLuckCap = 0.5
+
+-- Roster-relative title goals: "all" is every species, "half" and "a quarter" round
+-- to the nearest species (24 species: 24 / 12 / 6, the same shares as 12 / 6 / 3 had).
+-- The first three titles stay fixed: they are early status, not a share of the grid.
+local ROSTER = #Creatures.List
+local HALF_ROSTER = math.max(1, math.floor(ROSTER / 2 + 0.5))
+local QUARTER_ROSTER = math.max(1, math.floor(ROSTER / 4 + 0.5))
 
 -- Titles, lowest to highest; a player shows the highest one earned. Pure status: no
 -- stats ride on them. Published as the Player attribute "IndexTitle" for nameplates/boards.
@@ -122,30 +140,30 @@ MutationIndex.Titles = {
 	{
 		id = "TitanTamer",
 		name = "Titan Tamer",
-		description = "A Colossal of 6 species",
+		description = `A Colossal of {QUARTER_ROSTER} species`,
 		colossal = true,
-		goal = 6,
+		goal = QUARTER_ROSTER,
 	},
 	{
 		id = "BasinNaturalist",
 		name = "Basin Naturalist",
-		description = "Silver on all 12 species",
+		description = `Silver on all {ROSTER} species`,
 		tierRank = 2,
-		goal = 12,
+		goal = ROSTER,
 	},
 	{
 		id = "VoidCurator",
 		name = "Void Curator",
-		description = "Gold on 6 species",
+		description = `Gold on {HALF_ROSTER} species`,
 		tierRank = 3,
-		goal = 6,
+		goal = HALF_ROSTER,
 	},
 	{
 		id = "LivingLegend",
 		name = "Living Legend",
-		description = "Gold on all 12 species",
+		description = `Gold on all {ROSTER} species`,
 		tierRank = 3,
-		goal = 12,
+		goal = ROSTER,
 	},
 } :: { TitleDef }
 
@@ -165,12 +183,16 @@ MutationIndex.TotalCells = #Creatures.List * MutationIndex.CellCount
 
 do
 	local previousCells = 0
+	local shares = 0
 	for rank, tier in MutationIndex.Tiers do
 		assert(tier.rank == rank, `Mutation Index tier "{tier.id}" is out of order`)
 		assert(tier.cells > previousCells and tier.cells <= MutationIndex.CellCount, `Bad cells on tier "{tier.id}"`)
-		assert(tier.luck >= 0, `Bad luck on tier "{tier.id}"`)
+		assert(tier.share >= 0, `Bad share on tier "{tier.id}"`)
 		previousCells = tier.cells
+		shares += tier.share
 	end
+	assert(math.abs(shares - 1) < 1e-9, "Mutation Index tier shares must sum to 1")
+	assert(MutationIndex.GridLuck >= 0 and MutationIndex.GridLuck <= MutationIndex.PermanentLuckCap, "Bad GridLuck")
 	for _, title in MutationIndex.Titles do
 		assert((title.tierRank ~= nil) ~= (title.colossal == true), `Title "{title.id}" needs a tier or Colossal`)
 		assert(title.goal >= 1 and title.goal <= #Creatures.List, `Bad goal on title "{title.id}"`)
@@ -210,18 +232,26 @@ function MutationIndex.GetTier(rank: number): TierDef?
 	return MutationIndex.Tiers[rank]
 end
 
+-- Permanent Luck one species' full row is worth (GridLuck spread over the roster).
+MutationIndex.SpeciesLuck = MutationIndex.GridLuck / math.max(1, #Creatures.List)
+
+-- Permanent Luck one tier adds to its species (on top of the tiers below it).
+function MutationIndex.TierLuck(tier: TierDef): number
+	return tier.share * MutationIndex.SpeciesLuck
+end
+
 -- Permanent Luck a species earns at a tier rank (its tiers stack).
 function MutationIndex.LuckForRank(rank: number): number
 	local luck = 0
 	for _, tier in MutationIndex.Tiers do
 		if tier.rank <= rank then
-			luck += tier.luck
+			luck += MutationIndex.TierLuck(tier)
 		end
 	end
 	return luck
 end
 
--- Grid Luck with every species at Gold.
+-- Grid Luck with every species at Gold (= GridLuck).
 function MutationIndex.MaxGridLuck(): number
 	return #Creatures.List * MutationIndex.LuckForRank(#MutationIndex.Tiers)
 end
@@ -379,13 +409,30 @@ function MutationIndex.GetCellHint(speciesId: string, id: MutationId): string
 	return text
 end
 
--- One species' bestiary entry: where, which bait, weather, time of day and odds.
-function MutationIndex.GetConditions(speciesId: string): { ConditionLine }
+-- One species' bestiary entry: season (seasonal species only), where, which bait,
+-- weather, time of day and odds. `now` is UTC epoch seconds (the client passes
+-- workspace:GetServerTimeNow()), so the season line and the odds match the server roll.
+function MutationIndex.GetConditions(speciesId: string, now: number?): { ConditionLine }
 	local species = Creatures.Get(speciesId)
 	if not species then
 		return {}
 	end
+	local time = now or os.time()
 	local lines: { ConditionLine } = {}
+
+	local rotation = Seasons.Get(species.id)
+	if rotation then
+		local status = Seasons.GetStatus(species.id, time) :: Seasons.Status
+		local inDays = math.round(rotation.inSeasonSeconds / 86_400)
+		local periodDays = math.round(rotation.periodSeconds / 86_400)
+		local left = Seasons.FormatRemaining(status.changesAt - time)
+		table.insert(lines, {
+			label = "Season",
+			text = if status.inSeason
+				then `{rotation.season}, here now: leaves in {left}. In the water {inDays} days of every {periodDays}`
+				else `{rotation.season}, out of season: back in {left} for {inDays} days. In the water {inDays} days of every {periodDays}`,
+		})
+	end
 
 	table.insert(lines, {
 		label = "Water",
@@ -430,13 +477,22 @@ function MutationIndex.GetConditions(speciesId: string): { ConditionLine }
 		text = `Bites day and night. Night ({clockText(Weather.NightStart)}-{clockText(Weather.NightEnd)}) brings Bioluminescent`,
 	})
 
-	-- Base odds per cast in its water (starter rod, no bait, clear day).
+	-- Base odds per cast in its water (starter rod, no bait, clear day). A rarity roll
+	-- picks uniformly among the tier's in-season species, so the share moves with the
+	-- seasons; an out-of-season species shows its odds for when it is back.
 	local odds = Creatures.GetRarityOdds({ luck = 1 })
-	local pool = #Creatures.GetPool(species.biome, species.rarity)
+	local inSeason = Seasons.IsInSeason(species.id, time)
+	local pool = #Creatures.GetAvailablePool(species.biome, species.rarity, time)
+	if not inSeason then
+		pool += 1
+	end
 	local chance = odds[species.rarity] / math.max(pool, 1)
+	local oneIn = math.max(1, math.round(1 / chance))
 	table.insert(lines, {
 		label = "Odds",
-		text = `About 1 in {math.max(1, math.round(1 / chance))} catches here ({species.rarity})`,
+		text = if inSeason
+			then `About 1 in {oneIn} catches here ({species.rarity})`
+			else `About 1 in {oneIn} catches here when in season ({species.rarity})`,
 	})
 	return lines
 end

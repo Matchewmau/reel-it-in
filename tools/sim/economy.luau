@@ -13,6 +13,7 @@ local shared = Loader.Shared
 
 local Rarities = requireNode(shared.Config.Rarities)
 local Creatures = requireNode(shared.Config.Creatures)
+local Seasons = requireNode(shared.Config.Seasons) -- fixed sim calendar: Seasons.Anchor + run time
 local Mutations = requireNode(shared.Config.Mutations)
 local Rods = requireNode(shared.Config.Rods)
 local Baits = requireNode(shared.Config.Baits)
@@ -854,7 +855,7 @@ end
 
 print("\n== Fish Index rewards config ==")
 do
-	check("IndexRewards has 6 milestones", #IndexRewards.Milestones == 6)
+	check("IndexRewards has 7 milestones", #IndexRewards.Milestones == 7)
 	local milestonesOk = true
 	local totalLuck = 0
 	local seenIds: { [string]: boolean } = {}
@@ -871,31 +872,161 @@ do
 		end
 		totalLuck += def.reward.luckBonus
 	end
-	check("all 6 index milestones have valid ids, goals, gold, and baits", milestonesOk)
+	check("all index milestones have valid ids, goals, gold, and baits", milestonesOk)
 	check("total permanent index luck bonus is +20%", near(totalLuck, 0.20, 1e-6), tostring(totalLuck))
-	local completeReward = (IndexRewards.Get("CompleteAll12") :: any).reward
+	local completeReward = (IndexRewards.Get("CompleteAll") :: any).reward
 	check(
 		"Index Gold pays max(flat gold, pond income x incomeSeconds)",
 		IndexRewards.ComputeGold(completeReward, 0) == completeReward.gold
 			and IndexRewards.ComputeGold(completeReward, 1e6) == math.floor(1e6 * completeReward.incomeSeconds)
 	)
 
-	local all12 = IndexRewards.Get("CompleteAll12")
+	local completeAll = IndexRewards.Get("CompleteAll")
 	check(
-		"CompleteAll12 requires all species and grants Free Rod Pull",
-		all12 ~= nil and all12.goal == #Creatures.List and all12.reward.freeRodPull == true
+		"CompleteAll requires all species and grants Free Rod Pull",
+		completeAll ~= nil and completeAll.goal == #Creatures.List and completeAll.reward.freeRodPull == true
 	)
 
+	-- Goals follow the roster (plan 3.2): nothing in IndexRewards names a species count.
 	local freshOnly: { [string]: boolean } = {}
+	local freshCount, saltCount = 0, 0
 	for _, species in Creatures.List do
 		if species.biome == "Freshwater" then
 			freshOnly[species.id] = true
+			freshCount += 1
+		elseif species.biome == "Saltwater" then
+			saltCount += 1
 		end
 	end
 	local fProg, fGoal, fDone = IndexRewards.GetProgress(IndexRewards.Get("FreshwaterMaster"), freshOnly)
 	local sProg, sGoal, sDone = IndexRewards.GetProgress(IndexRewards.Get("SaltwaterMaster"), freshOnly)
-	check("FreshwaterMaster completes with all 6 Freshwater species", fProg == 6 and fGoal == 6 and fDone)
-	check("SaltwaterMaster stays 0/6 with only Freshwater species", sProg == 0 and sGoal == 6 and not sDone)
+	check(
+		`FreshwaterMaster completes with all {freshCount} Freshwater species`,
+		fProg == freshCount and fGoal == freshCount and fDone
+	)
+	check(
+		`SaltwaterMaster stays 0/{saltCount} with only Freshwater species`,
+		sProg == 0 and sGoal == saltCount and not sDone
+	)
+	local half, most = IndexRewards.Get("DiscoverHalf"), IndexRewards.Get("DiscoverMost")
+	check(
+		"discovery goals climb 3 < 6 < half < most < all of the roster",
+		half ~= nil
+			and most ~= nil
+			and half.goal == math.floor(#Creatures.List / 2 + 0.5)
+			and 6 < half.goal
+			and half.goal < most.goal
+			and most.goal < #Creatures.List,
+		if half and most then `({half.goal} / {most.goal} / {#Creatures.List})` else "missing"
+	)
+end
+
+-- 5d2. Seasonal species (plan 3.2) --------------------------------------------------------
+
+print("\n== Seasonal rotation ==")
+do
+	local DAY = 86_400
+	local rotations = Seasons.List
+	check("at least one seasonal species is configured", #rotations > 0)
+	local rotationsOk, residentOk = true, true
+	for _, rotation in rotations do
+		local species = Creatures.Get(rotation.speciesId)
+		if not species or not Rarities.IsAtLeast(species.rarity, "Rare") then
+			rotationsOk = false
+		elseif #Creatures.GetPool(species.biome, species.rarity) < 2 then
+			residentOk = false
+		end
+	end
+	check("seasonal species exist and are Rare or better", rotationsOk)
+	check("every seasonal species shares its tier with a resident species", residentOk)
+
+	-- Walk 8 weeks hour by hour: the schedule must agree with the roll, every species
+	-- must be back within Seasons.MaxOffSeconds, and one seasonal is always in.
+	local longestOff: { [string]: number } = {}
+	local offSince: { [string]: number? } = {}
+	local alwaysOne, rollsAgree, statusTrue = true, true, true
+	local start = Seasons.Anchor - 3 * DAY
+	for step = 0, 8 * 7 * 24 do
+		local now = start + step * 3600
+		local inCount = 0
+		for _, rotation in rotations do
+			local id = rotation.speciesId
+			local inSeason = Seasons.IsInSeason(id, now)
+			local status = Seasons.GetStatus(id, now) :: any
+			-- The published change time is exactly when the state flips.
+			if
+				status.inSeason ~= inSeason
+				or Seasons.IsInSeason(id, status.changesAt - 1) ~= inSeason
+				or Seasons.IsInSeason(id, status.changesAt) == inSeason
+			then
+				statusTrue = false
+			end
+			if inSeason then
+				inCount += 1
+				local since = offSince[id]
+				if since then
+					longestOff[id] = math.max(longestOff[id] or 0, now - since)
+					offSince[id] = nil
+				end
+			elseif offSince[id] == nil then
+				offSince[id] = now
+			end
+			local species = Creatures.Get(id) :: any
+			local available = Creatures.GetAvailablePool(species.biome, species.rarity, now)
+			local listed = false
+			for _, other in available do
+				if other.id == id then
+					listed = true
+				end
+			end
+			if listed ~= inSeason or #available == 0 then
+				rollsAgree = false
+			end
+		end
+		if inCount == 0 then
+			alwaysOne = false
+		end
+	end
+	local worstOff = 0
+	for _, seconds in longestOff do
+		worstOff = math.max(worstOff, seconds)
+	end
+	check("the published countdown matches the moment each species flips", statusTrue)
+	check("the roll pool includes a seasonal species exactly when it is in season", rollsAgree)
+	check("one seasonal species is in the water at every hour of 8 weeks", alwaysOne)
+	check(
+		"no seasonal species is out longer than Seasons.MaxOffSeconds",
+		worstOff > 0 and worstOff <= Seasons.MaxOffSeconds,
+		string.format("(%.1f days)", worstOff / DAY)
+	)
+
+	-- RollSpecies never returns an out-of-season species.
+	local leaked = 0
+	for _, rotation in rotations do
+		local species = Creatures.Get(rotation.speciesId) :: any
+		local offTime = (Seasons.GetStatus(rotation.speciesId, Seasons.Anchor) :: any).changesAt
+		if Seasons.IsInSeason(rotation.speciesId, Seasons.Anchor) == false then
+			offTime = Seasons.Anchor
+		end
+		for _ = 1, 2_000 do
+			if Creatures.RollSpecies(rng, species.biome, species.rarity, offTime).id == rotation.speciesId then
+				leaked += 1
+			end
+		end
+	end
+	check("out-of-season species are never rolled", leaked == 0, tostring(leaked))
+	for _, rotation in rotations do
+		print(
+			string.format(
+				"  %-18s %s: %d days in, every %d days; at the anchor: %s",
+				rotation.speciesId,
+				rotation.season,
+				rotation.inSeasonSeconds // DAY,
+				rotation.periodSeconds // DAY,
+				Seasons.Describe(rotation.speciesId, Seasons.Anchor)
+			)
+		)
+	end
 end
 
 -- 5e. Mutation Index (Phase 2.1) ----------------------------------------------------------
@@ -904,7 +1035,7 @@ print("\n== Mutation Index: tiers, luck cap and Mythic odds ==")
 do
 	local speciesCount = #Creatures.List
 	check(
-		"the grid has a cell for every mutation (12 x 6 = 72)",
+		`the grid has a cell for every mutation ({speciesCount} x 6 = {speciesCount * 6})`,
 		MutationIndex.CellCount == 6 and MutationIndex.TotalCells == speciesCount * 6
 	)
 
@@ -923,7 +1054,14 @@ do
 			cap * 100
 		)
 	)
-	check("the full grid pays +24% permanent Luck (+2% per species)", near(gridLuck, 0.24, 1e-9), tostring(gridLuck))
+	check(
+		`the full grid pays +24% permanent Luck at any roster size (+{string.format(
+			"%.2f",
+			MutationIndex.SpeciesLuck * 100
+		)}% per species)`,
+		near(gridLuck, 0.24, 1e-9) and near(MutationIndex.GridLuck, 0.24, 1e-9),
+		tostring(gridLuck)
+	)
 	check("max total Index Luck stays within the cap", milestoneLuck + gridLuck <= cap + 1e-9)
 	check(
 		"the cap clamps Index Luck",
@@ -947,7 +1085,7 @@ do
 	check("an empty grid has no cells, Luck or title", empty.cells == 0 and empty.luck == 0 and firstTitle == nil)
 	check("an empty grid points at the first title", nextTitle == MutationIndex.Titles[1])
 	check(
-		"a full grid fills 72 cells, 12 Golds and 12 Colossal marks",
+		`a full grid fills {MutationIndex.TotalCells} cells, {speciesCount} Golds and {speciesCount} Colossal marks`,
 		full.cells == MutationIndex.TotalCells and full.atLeast[3] == speciesCount and full.colossal == speciesCount
 	)
 	check("a full grid earns the top title", topTitle == lastTitle)
@@ -963,12 +1101,22 @@ do
 		"tiers: 2 cells = Bronze, 4 = Silver; unknown mutation keys are ignored",
 		partial.atLeast[1] == 2 and partial.atLeast[2] == 1 and partial.atLeast[3] == 0 and partial.cells == 6
 	)
-	check("Bronze + Silver Luck adds up per species", near(partial.luck, 0.005 + 0.01, 1e-9), tostring(partial.luck))
+	local bronzeLuck = MutationIndex.LuckForRank(1)
+	local silverLuck = MutationIndex.LuckForRank(2)
+	check(
+		"Bronze + Silver Luck adds up per species",
+		near(partial.luck, bronzeLuck + silverLuck, 1e-9)
+			and near(silverLuck, MutationIndex.SpeciesLuck / 2, 1e-12)
+			and near(MutationIndex.LuckForRank(3), MutationIndex.SpeciesLuck, 1e-12),
+		tostring(partial.luck)
+	)
 
 	local conditionsOk, hintsOk = true, true
 	for _, species in Creatures.List do
-		local lines = MutationIndex.GetConditions(species.id)
-		if #lines ~= 5 then
+		-- Seasonal species get a sixth line (their published schedule) first.
+		local lines = MutationIndex.GetConditions(species.id, Seasons.Anchor)
+		local expected = if Seasons.IsRotating(species.id) then 6 else 5
+		if #lines ~= expected or (expected == 6 and lines[1].label ~= "Season") then
 			conditionsOk = false
 		end
 		for _, cell in MutationIndex.Cells do
@@ -977,7 +1125,7 @@ do
 			end
 		end
 	end
-	check("every species has a 5-line condition entry", conditionsOk)
+	check("every species has a 5-line condition entry (6 with its season)", conditionsOk)
 	check("every grid cell has a how-to hint", hintsOk)
 	check(
 		"Freshwater Bioluminescent hints skip the Saltwater-only Squid Ink",
@@ -1265,7 +1413,7 @@ do
 				gold = math.max(0, gold - 5) -- one unit of basic bait
 				local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
 				local rarity = Creatures.RollRarity(rng, { luck = 1 })
-				local species = Creatures.RollSpecies(rng, biome, rarity)
+				local species = Creatures.RollSpecies(rng, biome, rarity, Seasons.Anchor + time)
 				local ratio, colossal = Creatures.RollWeightRatio(rng, 1)
 				local caught = {
 					uid = "sim",

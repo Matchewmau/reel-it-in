@@ -409,7 +409,14 @@ for id, biome, lengthText in string.gmatch(configSource, 'id = "(%w+)",.-biome =
 		table.concat(problems, ", ")
 	)
 end
-check("all 12 species in Creatures.luau have an authored model", rosterCount == 12, tostring(rosterCount))
+-- Every species entry in the config was parsed above (so none slipped past the model
+-- checks); the roster size itself comes from the config, not from this file.
+local _, declared = string.gsub(configSource, '\n\t\tid = "%w+",', "")
+check(
+	`all {declared} species in Creatures.luau were checked for an authored model`,
+	rosterCount == declared and rosterCount > 0,
+	`{rosterCount} parsed`
+)
 
 print(if failures == 0 then "\nBuild scripts passed the dry run." else `\n{failures} dry-run check(s) FAILED.`)
 if failures > 0 then

@@ -13,6 +13,7 @@ local shared = Loader.Shared
 
 local Social = requireNode(shared.Config.Social)
 local Creatures = requireNode(shared.Config.Creatures)
+local Seasons = requireNode(shared.Config.Seasons) -- fixed sim calendar: Seasons.Anchor + run time
 local Mutations = requireNode(shared.Config.Mutations)
 local Rods = requireNode(shared.Config.Rods)
 local Baits = requireNode(shared.Config.Baits)
@@ -139,7 +140,7 @@ local function run(): number
 					gold = math.max(0, gold - 5)
 					local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
 					local rarity = Creatures.RollRarity(rng, { luck = goldMultiplier })
-					local species = Creatures.RollSpecies(rng, biome, rarity)
+					local species = Creatures.RollSpecies(rng, biome, rarity, Seasons.Anchor + time)
 					local ratio, colossal = Creatures.RollWeightRatio(rng, 1)
 					table.insert(pond, {
 						uid = "sim",

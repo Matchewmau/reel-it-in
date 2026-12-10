@@ -8,10 +8,18 @@
 --
 -- Gold pays max(gold, pond income x incomeSeconds) at claim time (Phase 1.4). The flat
 -- amounts alone (the first pass, kept as the floor) were worth under a second of
--- income after hour one, and Bestiary completion lands at ~2 h (tools/sim/longhorizon).
--- The seconds rise with each milestone's difficulty; completing the Bestiary pays
--- 10 min of income. The Free Rod Pull scales by itself: it is priced at the player's
--- current Gold pull price (Rods.GetPullCost).
+-- income after hour one. The seconds rise with each milestone's difficulty; completing
+-- the Bestiary pays 10 min of income. The Free Rod Pull scales by itself: it is priced
+-- at the player's current Gold pull price (Rods.GetPullCost).
+--
+-- Goals that depend on the roster are derived from Creatures.List, so adding species
+-- (a new biome, a seasonal) needs no edit here: "half", "most" and "all" grow with it,
+-- and a biome master counts that biome's species. The early milestones (3 and 6) stay
+-- fixed on purpose: they are first-session hooks, not a share of the collection.
+-- Seasonal species (Config/Seasons.luau) are out for at most a week at a time, so
+-- every goal stays reachable. tools/sim/longhorizon.luau (--hours 30): the whole
+-- Bestiary takes a median ~8 h of play with 24 species (was ~4 h with 12); the rotation
+-- moves it by under 0.5 h at 0.5-1 h of play a day (7.5-7.8 h vs 8.0 h with --norotate).
 
 local Types = require(script.Parent.Parent.Types)
 local Baits = require(script.Parent.Baits)
@@ -39,6 +47,35 @@ export type MilestoneDef = {
 
 local IndexRewards = {}
 
+local function countSpeciesInBiome(biome: Biome?): number
+	if biome == nil then
+		return #Creatures.List
+	end
+	local count = 0
+	for _, species in Creatures.List do
+		if species.biome == biome then
+			count += 1
+		end
+	end
+	return count
+end
+
+-- Share of the whole roster, rounded (24 species: half = 12, most = 18).
+local function shareOfRoster(fraction: number): number
+	return math.max(1, math.floor(#Creatures.List * fraction + 0.5))
+end
+
+local HALF = shareOfRoster(0.5)
+local MOST = shareOfRoster(0.75)
+local ALL = #Creatures.List
+local FRESHWATER = countSpeciesInBiome("Freshwater")
+local SALTWATER = countSpeciesInBiome("Saltwater")
+
+-- With 12 species the ladder was 3 / 6 / 9 / biome masters (6 each) / all 12. With two
+-- species per tier (plan 3.2) a biome master needs both Mythics of its water, so the
+-- masters now sit after "most" and pay more (300 s of income, was 180 s); "half" keeps
+-- the old Discover9 reward and "most" fills the long gap before completion. Permanent
+-- Luck is unchanged: +5% per biome master and +10% for the whole Bestiary (+20% in all).
 IndexRewards.Milestones = {
 	{
 		id = "Discover3",
@@ -67,38 +104,10 @@ IndexRewards.Milestones = {
 		},
 	},
 	{
-		id = "FreshwaterMaster",
-		title = "River Sovereign",
-		description = "Discover all 6 Freshwater species.",
-		goal = 6,
-		biome = "Freshwater",
-		reward = {
-			gold = 75_000,
-			incomeSeconds = 180,
-			baitId = "GlowingFirefly",
-			baitCount = 10,
-			luckBonus = 0.05,
-		},
-	},
-	{
-		id = "SaltwaterMaster",
-		title = "Abyss Diver",
-		description = "Discover all 6 Saltwater species.",
-		goal = 6,
-		biome = "Saltwater",
-		reward = {
-			gold = 120_000,
-			incomeSeconds = 180,
-			baitId = "SquidInkCapsule",
-			baitCount = 10,
-			luckBonus = 0.05,
-		},
-	},
-	{
-		id = "Discover9",
+		id = "DiscoverHalf", -- was "Discover9" (9 of 12)
 		title = "Master Ichthyologist",
-		description = "Discover 9 unique species across the Basin.",
-		goal = 9,
+		description = `Discover {HALF} unique species across the Basin.`,
+		goal = HALF,
 		reward = {
 			gold = 150_000,
 			incomeSeconds = 240,
@@ -108,10 +117,51 @@ IndexRewards.Milestones = {
 		},
 	},
 	{
-		id = "CompleteAll12",
+		id = "DiscoverMost",
+		title = "Basin Cartographer",
+		description = `Discover {MOST} unique species across the Basin.`,
+		goal = MOST,
+		reward = {
+			gold = 250_000,
+			incomeSeconds = 360,
+			baitId = "StarlightRoe",
+			baitCount = 3,
+			luckBonus = 0,
+		},
+	},
+	{
+		id = "FreshwaterMaster",
+		title = "River Sovereign",
+		description = `Discover all {FRESHWATER} Freshwater species.`,
+		goal = FRESHWATER,
+		biome = "Freshwater",
+		reward = {
+			gold = 200_000, -- was 75k / 180 s with 6 Freshwater species
+			incomeSeconds = 300,
+			baitId = "GlowingFirefly",
+			baitCount = 10,
+			luckBonus = 0.05,
+		},
+	},
+	{
+		id = "SaltwaterMaster",
+		title = "Abyss Diver",
+		description = `Discover all {SALTWATER} Saltwater species.`,
+		goal = SALTWATER,
+		biome = "Saltwater",
+		reward = {
+			gold = 200_000, -- was 120k / 180 s with 6 Saltwater species
+			incomeSeconds = 300,
+			baitId = "SquidInkCapsule",
+			baitCount = 10,
+			luckBonus = 0.05,
+		},
+	},
+	{
+		id = "CompleteAll", -- was "CompleteAll12"
 		title = "Complete Basin Bestiary",
-		description = "Discover all 12 species in the Basin.",
-		goal = 12,
+		description = `Discover all {ALL} species in the Basin.`,
+		goal = ALL,
 		reward = {
 			gold = 500_000,
 			incomeSeconds = 600,
@@ -124,19 +174,6 @@ IndexRewards.Milestones = {
 } :: { MilestoneDef }
 
 local byId: { [string]: MilestoneDef } = {}
-
-local function countSpeciesInBiome(biome: Biome?): number
-	if biome == nil then
-		return #Creatures.List
-	end
-	local count = 0
-	for _, species in Creatures.List do
-		if species.biome == biome then
-			count += 1
-		end
-	end
-	return count
-end
 
 for _, def in IndexRewards.Milestones do
 	assert(byId[def.id] == nil, `Duplicate IndexRewards milestone id "{def.id}"`)
@@ -152,6 +189,7 @@ for _, def in IndexRewards.Milestones do
 	end
 	byId[def.id] = def
 end
+assert(HALF > 6 and MOST > HALF and ALL > MOST, "IndexRewards: roster too small for the discovery ladder")
 
 function IndexRewards.Get(id: string): MilestoneDef?
 	return byId[id]
