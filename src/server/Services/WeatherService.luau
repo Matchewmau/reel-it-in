@@ -3,9 +3,13 @@
 -- attributes and Lighting.ClockTime, so clients need no remote traffic to render it:
 --   Weather        WeatherId   the weather now
 --   WeatherEndsAt  number      Workspace:GetServerTimeNow() when it ends
---   WeatherNext    WeatherId   the weather that follows; rolled the moment the current
---                              one starts, so a forecast built from it is always true
--- The chain itself (Clear spell -> one event -> Clear ...) lives in Config/Weather.luau.
+--   WeatherNext    WeatherId   the weather that follows; decided the moment the current
+--                              one starts (or a scheduled live event is announced), so a
+--                              forecast built from it is always true
+--   WeatherEvent   string?     the event source running now ("LiveEvent", "UpdateBoost",
+--                              "Summon", "Dev", ...); nil on the natural chain
+-- The chain (Clear spell -> one event -> Clear ...) and the event scheduler (priorities,
+-- scheduled live-event segments) live in Config/Weather.luau.
 
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -16,21 +20,52 @@ local Types = require(Shared.Types)
 local Weather = require(Shared.Config.Weather)
 
 type WeatherId = Types.WeatherId
+type WeatherSegment = Weather.WeatherSegment
 
 local WeatherService = {}
 
 local rng = Random.new()
-local current: WeatherId = Weather.GetCalm()
-local upcoming: WeatherId = Weather.GetCalm()
-local endsAt = 0
+local state: Weather.SchedulerState? = nil
+
+local function now(): number
+	return Workspace:GetServerTimeNow()
+end
+
+local function getState(): Weather.SchedulerState
+	local existing = state
+	if existing then
+		return existing
+	end
+	local created = Weather.NewScheduler(rng, now(), Weather.GetCalm(), Weather.OpeningCalmSeconds)
+	state = created
+	return created
+end
+
+local function publish()
+	local s = getState()
+	Workspace:SetAttribute("Weather", s.current)
+	Workspace:SetAttribute("WeatherNext", s.upcoming)
+	Workspace:SetAttribute("WeatherEndsAt", s.endsAt)
+	Workspace:SetAttribute("WeatherEvent", s.source)
+end
 
 function WeatherService.GetWeather(): WeatherId
-	return current
+	return getState().current
 end
 
 -- The weather that will follow the current one (what WeatherNext publishes).
 function WeatherService.GetNextWeather(): WeatherId
-	return upcoming
+	return getState().upcoming
+end
+
+-- When the current weather ends (what WeatherEndsAt publishes).
+function WeatherService.GetEndsAt(): number
+	return getState().endsAt
+end
+
+-- The source of the running weather event, or nil on the natural chain.
+function WeatherService.GetEventSource(): string?
+	return getState().source
 end
 
 function WeatherService.IsNight(): boolean
@@ -38,40 +73,86 @@ function WeatherService.IsNight(): boolean
 end
 
 function WeatherService.GetRarePlusBonus(): number
-	return Weather.Defs[current].rarePlusBonus
+	return Weather.Defs[getState().current].rarePlusBonus
 end
 
--- Starts `id` for `duration` seconds and immediately rolls (and publishes) what
--- comes after it.
-local function setWeather(id: WeatherId, duration: number)
-	current = id
-	upcoming = Weather.RollNext(rng, id)
-	endsAt = Workspace:GetServerTimeNow() + duration
-	Workspace:SetAttribute("Weather", id)
-	Workspace:SetAttribute("WeatherNext", upcoming)
-	Workspace:SetAttribute("WeatherEndsAt", endsAt)
+--[[
+	PUBLIC CONTRACT (Phase 2.3; also called by the co-op storm summon).
+
+	WeatherService.StartEvent(weatherId, durationSeconds, source) -> boolean
+
+	Interrupts the current weather with `weatherId` for `durationSeconds` (clamped to
+	Weather.MinEventSeconds..MaxEventSeconds), sets Weather / WeatherEndsAt and re-decides
+	WeatherNext so it is what really comes after the event. Returns false, changing
+	nothing, if the id or duration is invalid or if a higher-priority event is running.
+	Priorities (Weather.EventPriorities): "Dev" 100 > "LiveEvent" = "UpdateBoost" 30 >
+	any other source (e.g. "Summon") 10 > the natural chain 0. Equal priority replaces.
+	So a summon never cuts a live event short; a live event that starts during a summon
+	ends the summon at the live event's start time, and WeatherEndsAt says so from the
+	moment the summon begins.
+]]
+function WeatherService.StartEvent(weatherId: WeatherId, durationSeconds: number, source: string): boolean
+	if type(source) ~= "string" or source == "" then
+		return false
+	end
+	local started = Weather.StartEvent(getState(), rng, now(), weatherId, durationSeconds, source)
+	if started then
+		publish()
+	end
+	return started
 end
 
--- Overrides the current weather (Studio QA via DevService). The forecast is re-rolled
--- from the forced weather, and the cycle carries on from its new end time.
+-- True if StartEvent(weatherId, ..., source) would be accepted right now (no side effects).
+function WeatherService.CanStartEvent(weatherId: WeatherId, source: string): boolean
+	if not Weather.IsWeatherId(weatherId) then
+		return false
+	end
+	local s = getState()
+	local t = now()
+	local priority = Weather.PriorityFor(source)
+	if t < s.endsAt and s.priority > priority then
+		return false
+	end
+	for _, seg in s.segments do
+		if seg.startsAt <= t and t < seg.endsAt and seg.priority > priority then
+			return false
+		end
+	end
+	return true
+end
+
+-- Scheduled weather windows known in advance (LiveConfigService: calendar weather
+-- overrides and the update-eve boost). Sorted, non-overlapping; see Weather.SetSegments.
+function WeatherService.SetScheduledSegments(segments: { WeatherSegment })
+	local s = getState()
+	local t = now()
+	local changed = Weather.SetSegments(s, rng, t, segments)
+	if Weather.Step(s, rng, t) or changed then
+		publish()
+	end
+end
+
+-- Studio QA (DevService SetWeather). Always wins; anything it interrupted that is
+-- still scheduled (a live event) resumes when it ends.
 function WeatherService.Force(id: WeatherId, duration: number)
-	setWeather(id, duration)
+	WeatherService.StartEvent(id, duration, "Dev")
 end
 
 function WeatherService.Init()
 	Lighting.ClockTime = Weather.StartClockTime
-	setWeather(Weather.GetCalm(), Weather.OpeningCalmSeconds)
+	getState()
+	publish()
 end
 
 function WeatherService.Start()
-	-- Weather cycle: when the current weather ends, the pre-rolled forecast starts.
+	-- Weather cycle: steps the scheduler (chain, scheduled segments, event ends).
 	task.spawn(function()
 		while true do
-			local remaining = endsAt - Workspace:GetServerTimeNow()
-			if remaining <= 0 then
-				setWeather(upcoming, Weather.RollDuration(rng, upcoming))
+			local s = getState()
+			if Weather.Step(s, rng, now()) then
+				publish()
 			else
-				task.wait(math.min(remaining, Weather.CyclePollSeconds))
+				task.wait(math.clamp(s.endsAt - now(), 0.05, Weather.CyclePollSeconds))
 			end
 		end
 	end)

@@ -22,6 +22,7 @@ local HubNpcController = require(Controllers.HubNpcController)
 local GachaRevealController = require(Controllers.GachaRevealController)
 local LeaderboardController = require(Controllers.LeaderboardController)
 local SocialController = require(Controllers.SocialController)
+local LiveEventController = require(Controllers.LiveEventController)
 
 local ordered: { { Init: () -> (), Start: () -> () } } = {
 	AudioController,
@@ -41,6 +42,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	GachaRevealController,
 	LeaderboardController,
 	SocialController,
+	LiveEventController,
 }
 
 for _, controller in ordered do

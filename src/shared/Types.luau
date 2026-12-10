@@ -55,6 +55,7 @@ export type BestCatch = {
 export type DailyState = {
 	streak: number,
 	lastClaimAt: number,
+	ladderVersion: number?, -- Phase 2.6: nil = version 1 (0-7 streak that wrapped and reset)
 }
 
 export type DailyRewardPreview = {
@@ -64,6 +65,11 @@ export type DailyRewardPreview = {
 	baitAmount: number?,
 	freeRodPull: boolean?,
 	label: string,
+	-- Phase 2.6: `day` is the ladder day (1, 2, ... never resets)
+	week: number?,
+	weekDay: number?, -- 1-7
+	title: string?, -- e.g. "Captain's Chest" on day 7 of every week
+	baits: { { id: string, amount: number } }?,
 }
 
 export type DailyView = {
@@ -71,6 +77,11 @@ export type DailyView = {
 	canClaim: boolean,
 	nextClaimAt: number,
 	rewardPreview: { DailyRewardPreview },
+	-- Phase 2.6: `streak` = ladder days claimed (never resets); rewardPreview = the next
+	-- 7 ladder days, starting with the next claim.
+	nextIn: number?, -- seconds until the next claim opens (0 when claimable)
+	nextDay: number?, -- the ladder day the next claim pays
+	goldMultiplier: number?, -- live Gold multiplier applied on claim (1 = none)
 }
 
 export type IndexSpeciesStat = {

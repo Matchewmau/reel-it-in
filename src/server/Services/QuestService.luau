@@ -17,6 +17,7 @@ local Baits = require(Shared.Config.Baits)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
+local LiveConfigService = require(script.Parent.LiveConfigService)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
 type Profile = Types.Profile
@@ -34,9 +35,11 @@ local function today(): number
 	return os.time() // SECONDS_PER_DAY
 end
 
+-- What the quest pays right now, live Gold multiplier included, so the tracker text
+-- and the payout always agree.
 local function rewardGoldFor(player: Player, def: QuestDef): number
 	local scaled = PondService.GetIncome(player) * (def.rewardIncomeSeconds or 0)
-	return math.max(def.rewardGold, math.floor(scaled))
+	return LiveConfigService.ScaleGold(math.max(def.rewardGold, math.floor(scaled)))
 end
 
 local function rewardText(player: Player, def: QuestDef): string

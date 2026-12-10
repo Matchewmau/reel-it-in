@@ -264,6 +264,272 @@ function Weather.TimeShares(): { [WeatherId]: number }
 	return shares
 end
 
+-- Weather events and the scheduler (Phase 2.3) ----------------------------------------
+--
+-- On top of the chain, the weather can be overridden by events:
+--   * scheduled segments: live-event weather from the Configs calendar and the boosted
+--     weather in the hour before each weekly update (LiveConfigService pushes them in
+--     advance, so the forecast can name them before they start);
+--   * WeatherService.StartEvent calls (co-op storm summon, DevCommand SetWeather).
+-- An event of LOWER priority never interrupts a higher one (a summon cannot cut a
+-- live event short), and a running event is cut short only by a higher one: a live
+-- event that starts during a summon ends the summon at the live event's start, and
+-- that end time is published up front. `upcoming` is always what really follows
+-- `current` unless something with no advance notice (a summon, a Dev command, a
+-- config change) interrupts it.
+--
+-- The scheduler is plain data + functions so tools/sim/economy.luau can walk it and
+-- assert that the forecast is truthful. WeatherService owns one and publishes it.
+
+-- Priority of each event source. Anything not listed (a summon, other gameplay) gets
+-- DefaultEventPriority. The natural chain is ChainPriority.
+Weather.ChainPriority = 0
+Weather.DefaultEventPriority = 10
+Weather.EventPriorities = {
+	LiveEvent = 30, -- calendar weather override (Configs EventCalendar)
+	UpdateBoost = 30, -- boosted weather in the hour before each weekly update
+	Dev = 100, -- Studio DevCommand SetWeather: always wins (QA)
+} :: { [string]: number }
+-- StartEvent clamps its duration to this range (seconds); <= 0 or NaN is refused.
+Weather.MinEventSeconds = 5
+Weather.MaxEventSeconds = 14 * 86_400
+
+function Weather.PriorityFor(source: string): number
+	return Weather.EventPriorities[source] or Weather.DefaultEventPriority
+end
+
+function Weather.IsWeatherId(value: any): boolean
+	return type(value) == "string" and (Weather.Defs :: any)[value] ~= nil
+end
+
+-- A weather window known in advance (calendar or update boost). Segments handed to
+-- the scheduler are sorted by start and never overlap (LiveEvents.WeatherSegments).
+export type WeatherSegment = {
+	key: string, -- stable id, so re-pushing the same calendar is a no-op
+	weather: WeatherId,
+	startsAt: number, -- server time (unix seconds)
+	endsAt: number,
+	source: string, -- "LiveEvent" | "UpdateBoost"
+	priority: number,
+}
+
+export type SchedulerState = {
+	current: WeatherId,
+	upcoming: WeatherId, -- what follows `current` (published as WeatherNext)
+	endsAt: number, -- when `current` ends (published as WeatherEndsAt)
+	plannedEnd: number, -- `endsAt` before any cut for a scheduled segment
+	priority: number, -- priority of what is running (ChainPriority = natural chain)
+	source: string?, -- event source, nil on the natural chain
+	key: string?, -- segment key / event id of what is running
+	fromSegment: boolean, -- what is running is a scheduled segment
+	upcomingFromSegment: boolean, -- `upcoming` was set by a segment, not rolled
+	segments: { WeatherSegment },
+}
+
+-- Plans what follows `id` running from `startT` to `endT` at `priority`. Returns the
+-- (possibly earlier) end, and the following weather if a segment decides it (nil =
+-- the chain decides it).
+local function planAfter(
+	state: SchedulerState,
+	startT: number,
+	endT: number,
+	priority: number,
+	selfKey: string?
+): (number, WeatherId?)
+	for _, seg in state.segments do
+		if seg.key == selfKey or seg.endsAt <= startT then
+			continue
+		end
+		if seg.startsAt > startT and seg.startsAt < endT then
+			if seg.priority >= priority then
+				return seg.startsAt, seg.weather -- the segment cuts this weather short
+			elseif seg.endsAt > endT then
+				return endT, seg.weather -- we outrank it; it takes over when we end
+			end
+			-- It starts and ends inside us (and we outrank it): it never shows.
+		elseif seg.startsAt <= startT then
+			-- Running now but we interrupted it (a Dev command): it resumes after us.
+			if seg.endsAt > endT then
+				return endT, seg.weather
+			end
+		else
+			if seg.startsAt == endT then
+				return endT, seg.weather
+			end
+			break -- starts after we end; the chain decides what comes first
+		end
+	end
+	return endT, nil
+end
+
+local function begin(
+	state: SchedulerState,
+	rng: Random,
+	now: number,
+	id: WeatherId,
+	endT: number,
+	priority: number,
+	source: string?,
+	key: string?,
+	fromSegment: boolean
+)
+	local endsAt: number, following: WeatherId? = planAfter(state, now, endT, priority, key)
+	state.current = id
+	state.endsAt = endsAt
+	state.plannedEnd = endT
+	state.priority = priority
+	state.source = source
+	state.key = key
+	state.fromSegment = fromSegment
+	state.upcomingFromSegment = following ~= nil
+	state.upcoming = following or Weather.RollNext(rng, id)
+end
+
+local function segmentAt(state: SchedulerState, now: number): WeatherSegment?
+	for _, seg in state.segments do
+		if seg.startsAt <= now and now < seg.endsAt then
+			return seg
+		end
+	end
+	return nil
+end
+
+-- A fresh scheduler: `first` runs on the chain for `duration` seconds.
+function Weather.NewScheduler(rng: Random, now: number, first: WeatherId, duration: number): SchedulerState
+	local state: SchedulerState = {
+		current = first,
+		upcoming = first,
+		endsAt = now,
+		plannedEnd = now,
+		priority = Weather.ChainPriority,
+		source = nil,
+		key = nil,
+		fromSegment = false,
+		upcomingFromSegment = false,
+		segments = {},
+	}
+	begin(state, rng, now, first, now + duration, Weather.ChainPriority, nil, nil, false)
+	return state
+end
+
+-- Advances the scheduler to `now`. Returns true if the published state changed.
+function Weather.Step(state: SchedulerState, rng: Random, now: number): boolean
+	if now >= state.endsAt and state.priority ~= Weather.ChainPriority then
+		state.priority = Weather.ChainPriority
+		state.source = nil
+		state.key = nil
+		state.fromSegment = false
+	end
+	local seg = segmentAt(state, now)
+	if seg and state.key ~= seg.key and state.priority <= seg.priority then
+		begin(state, rng, now, seg.weather, seg.endsAt, seg.priority, seg.source, seg.key, true)
+		return true
+	end
+	if now >= state.endsAt then
+		local nextId: WeatherId = state.upcoming
+		begin(state, rng, now, nextId, now + Weather.RollDuration(rng, nextId), Weather.ChainPriority, nil, nil, false)
+		return true
+	end
+	return false
+end
+
+-- Starts an event now. Returns false (and changes nothing) if `id` or the duration
+-- is invalid, or if something of higher priority is running.
+function Weather.StartEvent(
+	state: SchedulerState,
+	rng: Random,
+	now: number,
+	id: any,
+	durationSeconds: any,
+	source: string
+): boolean
+	if not Weather.IsWeatherId(id) then
+		return false
+	end
+	if type(durationSeconds) ~= "number" or durationSeconds ~= durationSeconds or durationSeconds <= 0 then
+		return false
+	end
+	local priority = Weather.PriorityFor(source)
+	if now < state.endsAt and state.priority > priority then
+		return false
+	end
+	-- A live segment running right now is still "running" even if a Dev command ended
+	-- it early, so a summon cannot slip in between.
+	local seg = segmentAt(state, now)
+	if seg and seg.priority > priority then
+		return false
+	end
+	local duration = math.clamp(durationSeconds, Weather.MinEventSeconds, Weather.MaxEventSeconds)
+	local weatherId: WeatherId = id
+	begin(state, rng, now, weatherId, now + duration, priority, source, `{source}@{now}`, false)
+	return true
+end
+
+local function sameSegments(a: { WeatherSegment }, b: { WeatherSegment }): boolean
+	if #a ~= #b then
+		return false
+	end
+	for index, seg in a do
+		local other = b[index]
+		if
+			seg.key ~= other.key
+			or seg.weather ~= other.weather
+			or seg.startsAt ~= other.startsAt
+			or seg.endsAt ~= other.endsAt
+			or seg.priority ~= other.priority
+		then
+			return false
+		end
+	end
+	return true
+end
+
+-- Replaces the scheduled segments (sorted by start, non-overlapping). Re-plans what
+-- is running so its end time and forecast account for them. Returns true if the
+-- published state may have changed.
+function Weather.SetSegments(state: SchedulerState, rng: Random, now: number, segments: { WeatherSegment }): boolean
+	local sorted = table.clone(segments)
+	table.sort(sorted, function(a, b)
+		return a.startsAt < b.startsAt
+	end)
+	if sameSegments(state.segments, sorted) then
+		return false
+	end
+	state.segments = sorted
+
+	if state.fromSegment then
+		local still: WeatherSegment? = nil
+		for _, seg in sorted do
+			if seg.key == state.key then
+				still = seg
+			end
+		end
+		if still then
+			state.plannedEnd = still.endsAt
+		elseif now < state.plannedEnd then
+			-- The live event was removed from the calendar before its end: end it now
+			-- and let the forecast (or the next segment) take over on the next step.
+			-- (A segment that simply finished also drops out of the list; that is not
+			-- a removal and must not touch the forecast.)
+			state.endsAt = now
+			state.plannedEnd = now
+		end
+	end
+
+	local endsAt: number, following: WeatherId? =
+		planAfter(state, now, math.max(now, state.plannedEnd), state.priority, state.key)
+	state.endsAt = endsAt
+	if following then
+		state.upcoming = following
+		state.upcomingFromSegment = true
+	elseif state.upcomingFromSegment then
+		-- The segment that decided the forecast is gone: roll it from the chain.
+		state.upcoming = Weather.RollNext(rng, state.current)
+		state.upcomingFromSegment = false
+	end
+	return true
+end
+
 function Weather.Get(id: WeatherId): WeatherDef
 	return Weather.Defs[id]
 end

@@ -291,16 +291,19 @@ function PondService.AutoSellOverflow(player: Player, newUid: string): AutoSale?
 	end
 
 	profile.creatures[pick.uid] = nil
-	DataService.AddGold(player, pickValue)
+	-- The cheapest fish is picked on its base price; the payout takes the live Gold
+	-- multiplier like every other sale.
+	local paid = LiveConfigService.ScaleGold(pickValue)
+	DataService.AddGold(player, paid)
 	DataService.MarkDirty(player)
-	GameEvents.Fire(player, "AutoSell", 1, { gold = pickValue, speciesId = pick.speciesId })
+	GameEvents.Fire(player, "AutoSell", 1, { gold = paid, speciesId = pick.speciesId })
 
 	local species = Creatures.Get(pick.speciesId)
 	local mutationName = if pick.mutation ~= "Normal" then Mutations.Get(pick.mutation).name .. " " else ""
 	local name = mutationName .. (if species then species.name else "fish")
-	Net.Event("Notify"):FireClient(player, `Backpack full: sold {name} for {Format.Number(pickValue)} Gold`, "info")
+	Net.Event("Notify"):FireClient(player, `Backpack full: sold {name} for {Format.Number(paid)} Gold`, "info")
 
-	return { uid = pick.uid, speciesId = pick.speciesId, gold = pickValue }
+	return { uid = pick.uid, speciesId = pick.speciesId, gold = paid }
 end
 
 -- Aura ticks ----------------------------------------------------------------------
@@ -507,7 +510,7 @@ local function handleSell(player: Player, uid: any): { [string]: any }
 		return fail("Remove it from your pond before selling.")
 	end
 
-	local value = PondConfig.SellValue(creature)
+	local value = LiveConfigService.ScaleGold(PondConfig.SellValue(creature))
 	profile.creatures[uid] = nil
 	DataService.AddGold(player, value)
 	DataService.MarkDirty(player)
@@ -591,6 +594,7 @@ local function handleSellBulk(player: Player, uids: any): { [string]: any }
 	for _, uid in soldUids do
 		profile.creatures[uid] = nil
 	end
+	totalGold = LiveConfigService.ScaleGold(totalGold)
 	DataService.AddGold(player, totalGold)
 	DataService.MarkDirty(player)
 	-- ShowcaseService listens for "Sell" and stows the held creature if it was sold.
@@ -717,7 +721,8 @@ local function grantOfflineEarnings(player: Player, profile: Profile, state: Sta
 	if away < cfg.MinSeconds then
 		return
 	end
-	local earned = math.floor(state.income.total * math.min(away, cfg.MaxSeconds) * cfg.Rate)
+	local earned =
+		LiveConfigService.ScaleGold(math.floor(state.income.total * math.min(away, cfg.MaxSeconds) * cfg.Rate))
 	if earned > 0 then
 		DataService.AddGold(player, earned)
 		GameEvents.Fire(player, "OfflineEarnings", 1, { gold = earned, awaySeconds = away })
