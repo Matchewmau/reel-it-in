@@ -68,15 +68,28 @@ local GDD_SLOT_COSTS: { [number]: number } = {
 -- prices, while the GDD's own target is ~5-10 minutes for slot 4 alone. Rather
 -- than shrink the gold/sec numbers players see on every fish, all slot prices
 -- are multiplied by one factor, which preserves the GDD's price ratios.
--- Simulated starter-rod pacing at 150x (tools/sim/economy.luau, 2026-12-11): slot 4
--- ~4 min, 5 ~8 min, 6 ~17 min, 7 ~35 min, 8 ~71 min. tools/sim/longhorizon.luau
--- shows the whole Gold ladder is bought by ~1.3 h. Re-run both sims after changing
--- this or any income value.
 PondConfig.PriceScale = 150
+-- Phase 1.4: slots past LateGrowthFrom also grow by LateGrowth per slot, on top of
+-- the GDD's own ~5x steps (Pecorella: costs must outgrow income to make a wall).
+-- At 150x alone slot 8 cost 37.5M and was bought at ~1.2 h, while pond income grows
+-- ~5x per slot plus every rod upgrade. Slots 4-5 are untouched, so the first session
+-- is as fast as before (slot 4 ~4 min, slot 5 ~8 min).
+--   cost(slot) = GDD(slot) x PriceScale x LateGrowth ^ max(0, slot - LateGrowthFrom + 1)
+-- Slots 6 / 7 / 8 cost 3.42M / 32.5M / 257M (were 1.8M / 9M / 37.5M). Sim, 85% reel:
+-- slot 6 ~19 min, 7 ~52 min, 8 ~2.3-2.6 h (was ~16 min / ~34 min / ~1.2 h); starter
+-- rod only (economy.luau): slot 8 ~3 h. Re-run
+-- tools/sim/economy.luau and tools/sim/longhorizon.luau after changing this or any
+-- income value.
+PondConfig.LateGrowthFrom = 6
+PondConfig.LateGrowth = 1.9 -- GDD/first pass: 1 (no extra growth)
 
 local slotCosts: { [number]: number } = {}
 for slot, cost in GDD_SLOT_COSTS do
-	slotCosts[slot] = cost * PondConfig.PriceScale
+	local lateSteps = math.max(0, slot - PondConfig.LateGrowthFrom + 1)
+	local raw = cost * PondConfig.PriceScale * PondConfig.LateGrowth ^ lateSteps
+	-- Three significant figures, so prices read cleanly in the UI.
+	local magnitude = 10 ^ math.max(0, math.floor(math.log10(raw)) - 2)
+	slotCosts[slot] = math.floor(raw / magnitude + 0.5) * magnitude
 end
 PondConfig.SlotCosts = slotCosts
 

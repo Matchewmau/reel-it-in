@@ -104,6 +104,7 @@ local function defaultProfile(): Profile
 		baits = table.clone(Baits.Starter),
 		equippedBait = Baits.DefaultEquipped,
 		pity = { rod = 0 },
+		rodPullsBought = 0,
 		stats = { catches = 0, heaviestKg = 0, goldEarned = 0, mythicsCaught = 0 },
 		discovered = {},
 		lastBlessAt = 0,
@@ -123,6 +124,15 @@ end
 local function reconcile(profile: Profile)
 	local template = defaultProfile() :: any
 	local target = profile :: any
+	-- Saves from before Gold pull pricing scaled (Phase 1.4) have no `rodPullsBought`:
+	-- seed it from the lifetime RodPull count so earlier pulls still raise the price.
+	-- (That count includes the odd free pull; erring a little high is the safe side.)
+	if type(target.rodPullsBought) ~= "number" or target.rodPullsBought ~= target.rodPullsBought then
+		local counts = if type(target.quests) == "table" then target.quests.counts else nil
+		local lifetime = if type(counts) == "table" then counts.RodPull else nil
+		target.rodPullsBought = if type(lifetime) == "number" and lifetime == lifetime then lifetime else 0
+	end
+	target.rodPullsBought = math.max(0, math.floor(target.rodPullsBought))
 	for key, value in template do
 		if target[key] == nil then
 			target[key] = value
@@ -347,6 +357,7 @@ local function buildSnapshot(player: Player, profile: Profile): { [string]: any 
 		baits = profile.baits,
 		equippedBait = profile.equippedBait,
 		pity = profile.pity,
+		rodPullsBought = profile.rodPullsBought,
 		stats = profile.stats,
 		discovered = profile.discovered,
 		settings = profile.settings,

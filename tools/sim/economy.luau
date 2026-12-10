@@ -19,6 +19,7 @@ local PondConfig = requireNode(shared.Config.PondConfig)
 local Quests = requireNode(shared.Config.Quests)
 local DailyRewards = requireNode(shared.Config.DailyRewards)
 local IndexRewards = requireNode(shared.Config.IndexRewards)
+local Weather = requireNode(shared.Config.Weather)
 local GameEvents = requireNode(Loader.Server.Util.GameEvents)
 
 local rng = RandomShim.new()
@@ -224,6 +225,147 @@ do
 	check("★1 -> ★5 takes 2+4+8+16 = 30 duplicates", dupes == 30, tostring(dupes))
 end
 
+-- 5a. Gold prices that scale (Phase 1.4) ------------------------------------------------
+
+print("\n== Scaling Gold prices ==")
+do
+	local gacha = Rods.Gacha
+	check("the first Gold pull costs the base price", Rods.GetPullCost(0) == gacha.PullCost)
+	local monotonic, capped = true, true
+	local previous = 0
+	for n = 0, 2000 do
+		local cost = Rods.GetPullCost(n)
+		if cost < previous then
+			monotonic = false
+		end
+		if cost > gacha.PullCostCap then
+			capped = false
+		end
+		previous = cost
+	end
+	check("pull price never falls as Gold pulls are bought", monotonic)
+	check("pull price never exceeds the ceiling", capped and Rods.GetPullCost(10_000) == gacha.PullCostCap)
+
+	local multiOk = true
+	for _, n in { 0, 37, 150, 900 } do
+		local sum = 0
+		for offset = 0, gacha.MultiCount - 1 do
+			sum += Rods.GetPullCost(n + offset)
+		end
+		local multi = Rods.GetMultiCost(n)
+		-- Within rounding (3 significant figures) of the discounted sum, never above the sum.
+		if multi > sum or math.abs(multi - sum * (1 - gacha.MultiDiscount)) > sum * 0.006 then
+			multiOk = false
+		end
+	end
+	check(`a {gacha.MultiCount}-pull costs the next {gacha.MultiCount} prices less the discount`, multiOk)
+	check(
+		"only 1 and MultiCount pulls have a price",
+		Rods.GetPullBatchCost(0, 1) ~= nil
+			and Rods.GetPullBatchCost(0, gacha.MultiCount) ~= nil
+			and Rods.GetPullBatchCost(0, 2) == nil
+			and Rods.GetPullBatchCost(0, 0) == nil
+	)
+
+	-- Fusion: a shard costs more with every star and every rarity tier, and taking
+	-- every rod to max stars must outlast the slot ladder by a wide margin.
+	local fuseOrdered, fuseTotal = true, 0
+	for _, def in Rods.Defs do
+		for stars = 1, Rods.Stars.Max - 1 do
+			local cost = Rods.FuseCost(def, stars)
+			fuseTotal += cost * Rods.Stars.ShardsToNext[stars]
+			if stars > 1 and cost <= Rods.FuseCost(def, stars - 1) then
+				fuseOrdered = false
+			end
+		end
+	end
+	check("fusion shard price rises with every star", fuseOrdered)
+	local slotTotal = 0
+	for slot = PondConfig.FreeSlots + 1, PondConfig.MaxGoldSlots do
+		slotTotal += PondConfig.SlotCosts[slot]
+	end
+	print(
+		string.format(
+			"  first pull %d | pull #100 %d | ceiling %d | all slots %d | all rods to ★%d by fusion %d",
+			Rods.GetPullCost(0),
+			Rods.GetPullCost(99),
+			gacha.PullCostCap,
+			slotTotal,
+			Rods.Stars.Max,
+			fuseTotal
+		)
+	)
+	check("maxing every rod by fusion costs over 20x the whole slot ladder", fuseTotal > 20 * slotTotal)
+
+	-- Slots 4-5 keep the first-session pace: GDD price x PriceScale, no late growth.
+	check(
+		"slots 4 and 5 are unchanged (GDD x PriceScale)",
+		PondConfig.SlotCosts[4] == 500 * PondConfig.PriceScale
+			and PondConfig.SlotCosts[5] == 2_500 * PondConfig.PriceScale
+	)
+	local slotsRise = true
+	for slot = PondConfig.FreeSlots + 2, PondConfig.MaxGoldSlots do
+		if PondConfig.SlotCosts[slot] <= PondConfig.SlotCosts[slot - 1] then
+			slotsRise = false
+		end
+	end
+	check("every slot costs more than the one before", slotsRise)
+end
+
+-- 5a2. Weather chain (Phase 1.5) ---------------------------------------------------------
+
+print("\n== Weather chain ==")
+do
+	local shares = Weather.TimeShares()
+	local parts = {}
+	for _, id in Weather.Order do
+		table.insert(parts, string.format("%s %.1f%%", id, shares[id] * 100))
+	end
+	print("  long-run time share (from config): " .. table.concat(parts, " | "))
+	local eventShare = 1 - shares[Weather.Calm]
+	check(
+		"Rain + Storm are a clear minority of server time (< 40%)",
+		eventShare < 0.40,
+		string.format("(%.1f%%)", eventShare * 100)
+	)
+	check("Storm is the rarest weather", shares.Storm < shares.Rain and shares.Storm < shares[Weather.Calm])
+
+	-- Walk the chain the way WeatherService does and compare with the computed shares.
+	local seconds: { [string]: number } = {}
+	local total = 0
+	local current = Weather.Calm
+	local repeats = 0
+	for _ = 1, 40_000 do
+		local duration = Weather.RollDuration(rng, current)
+		seconds[current] = (seconds[current] or 0) + duration
+		total += duration
+		local nextId = Weather.RollNext(rng, current)
+		if nextId == current then
+			repeats += 1
+		end
+		current = nextId
+	end
+	local agree = true
+	for _, id in Weather.Order do
+		if not near((seconds[id] or 0) / total, shares[id], 0.01) then
+			agree = false
+		end
+	end
+	check("walking the chain matches the computed shares (±1 point)", agree)
+	check("the same weather never follows itself", repeats == 0, `({repeats} repeats)`)
+	local chancesOk = true
+	for _, id in Weather.Order do
+		local sum = 0
+		for _, chance in Weather.TransitionChances(id) do
+			sum += chance
+		end
+		if not near(sum, 1, 1e-9) then
+			chancesOk = false
+		end
+	end
+	check("transition chances from every weather sum to 1", chancesOk)
+end
+
 -- 5b. Quests -------------------------------------------------------------------------------
 
 print("\n== Bait Merchant featured deal ==")
@@ -347,6 +489,12 @@ do
 	end
 	check("all 6 index milestones have valid ids, goals, gold, and baits", milestonesOk)
 	check("total permanent index luck bonus is +20%", near(totalLuck, 0.20, 1e-6), tostring(totalLuck))
+	local completeReward = (IndexRewards.Get("CompleteAll12") :: any).reward
+	check(
+		"Index Gold pays max(flat gold, pond income x incomeSeconds)",
+		IndexRewards.ComputeGold(completeReward, 0) == completeReward.gold
+			and IndexRewards.ComputeGold(completeReward, 1e6) == math.floor(1e6 * completeReward.incomeSeconds)
+	)
 
 	local all12 = IndexRewards.Get("CompleteAll12")
 	check(

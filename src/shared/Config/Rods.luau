@@ -157,30 +157,96 @@ local PRODUCTS: { ProductDef } = {
 }
 
 -- Shard fusion at the Rod Shrine: buy one shard for an owned rod with Gold instead
--- of waiting for duplicates. Cost per shard = BaseCost x current stars x rarity order.
--- Not in the GDD (first pass, see "GDD deviations" in CLAUDE.md). Taking all six rods
--- to max stars costs ~20.6M Gold, less than pond slot 8: tools/sim/longhorizon.luau
--- flags it, and Phase 1 of reports/Reel It In improvement plan.md reprices it.
+-- of waiting for duplicates. Not in the GDD (see "GDD deviations" in CLAUDE.md).
+--
+-- Phase 1.4 reprice (Pecorella: exponential costs make walls; flat costs collapse).
+-- Was `10_000 x stars x rarity order`, which maxed all six rods for ~20.6M Gold, less
+-- than pond slot 8 and gone by hour ~1.3 (tools/sim/longhorizon.luau). Now each shard
+-- costs BaseCost x RarityGrowth^(rarity order - 1) x StarGrowth^(stars - 1), so the
+-- per-star stage cost (shards x price) grows 8x per star and 3.5x per rarity:
+--   Common  shard  20k / 80k / 320k / 1.28M   (all stars ~23M, was ~0.98M)
+--   Mythic  shard 10.5M / 42M / 168M / 672M   (all stars ~12.3B, was ~5.88M)
+--   all six rods to max stars ~17.2B Gold, ~11 h of hour-10 income (was ~20.6M).
+-- The Common ★1 shard stays near its old price (10k -> 20k), so early fusion is still
+-- an option; the cost lands on high stars of high-rarity rods, the long tail.
 Rods.Fusion = {
-	BaseCost = 10_000,
+	BaseCost = 20_000, -- was 10_000 (first pass, linear in stars and rarity)
+	RarityGrowth = 3.5, -- x per rarity tier above Common (was x rarity order, linear)
+	StarGrowth = 4, -- x per star above 1 (was x stars, linear); shards per star double too
 }
 
+-- Rounds to three significant figures so prices read cleanly in the UI.
+local function roundPrice(value: number): number
+	if value < 1000 then
+		return math.floor(value + 0.5)
+	end
+	local magnitude = 10 ^ (math.floor(math.log10(value)) - 2)
+	return math.floor(value / magnitude + 0.5) * magnitude
+end
+
 function Rods.FuseCost(def: RodDef, stars: number): number
-	return Rods.Fusion.BaseCost * stars * Rarities.Info[def.rarity].order
+	local fusion = Rods.Fusion
+	local tier = Rarities.Info[def.rarity].order - 1
+	local star = math.clamp(stars, 1, Rods.Stars.Max) - 1
+	return roundPrice(fusion.BaseCost * fusion.RarityGrowth ^ tier * fusion.StarGrowth ^ star)
 end
 
 Rods.Gacha = {
-	-- First-pass prices (the GDD sets none): one pull costs a third of pond slot 4,
-	-- so the first "slot or rod?" choice lands around minute 3-6. Star upgrades
-	-- (30 duplicates per rod) are the long-tail Gold sink. Needs live tuning.
-	PullCost = 25_000,
+	-- Gold pull price grows geometrically with the Gold pulls this player has bought
+	-- (Pecorella's cost_next = base x r^owned), up to a ceiling:
+	--   price(n) = min(PullCostCap, PullCost x PullGrowth^n), n = profile.rodPullsBought
+	-- Was a flat 25k (GDD: none). At hour one that was under a second of pond income,
+	-- so a greedy player made ~280 pulls and owned the Mythic rod by ~1.2 h
+	-- (tools/sim/longhorizon.luau). Pull 1 still costs 25k, so the guide's "pull a rod"
+	-- step and the first-session "slot or rod?" choice are unchanged.
+	-- The ceiling keeps the Mythic reachable for unlucky players. Odds and pity are
+	-- unchanged, so the Mythic comes ~0.31% per pull: the median player needs ~220
+	-- pulls and 10% need 740+. An uncapped geometric price would wall those players
+	-- out for good; at the cap (reached at pull ~143) each pull costs fixed Gold, so
+	-- progress turns linear in play time instead of stopping.
+	-- Sim (longhorizon, 85% reel, slots first): slot 8 ~2.3-2.6 h, every rod up to
+	-- Legendary within ~15 min after it, Mythic median ~9-13 h (p25 ~3.5 h, p90 ~35 h
+	-- over 200 runs x 40 h); hour 4-10 the next pull costs 4-6 min of income.
+	-- Free pulls (Day 7 login, Index completion) and Robux pulls don't advance n, so a
+	-- free pull is always worth the current price.
+	PullCost = 25_000, -- price of the first Gold pull (unchanged)
+	PullGrowth = 1.06, -- x per Gold pull bought (was 1: flat)
+	PullCostCap = 100_000_000, -- ceiling: ~4-6 min of hour 6-10 income
 	MultiCount = 10,
-	MultiCost = 225_000, -- 10% multi-pull discount
+	MultiDiscount = 0.10, -- 10-pull costs the next 10 single prices less 10% (unchanged)
 	-- Pity: an Epic+ rod is guaranteed once this many pulls pass without one.
 	PityThreshold = 40,
 	RarityWeights = GACHA_WEIGHTS,
 	Products = PRODUCTS,
 }
+
+-- Price of the next single Gold pull after `pullsBought` Gold pulls.
+function Rods.GetPullCost(pullsBought: number): number
+	local gacha = Rods.Gacha
+	local n = math.max(0, math.floor(pullsBought))
+	return math.min(gacha.PullCostCap, roundPrice(gacha.PullCost * gacha.PullGrowth ^ n))
+end
+
+-- Price of a MultiCount pull after `pullsBought` Gold pulls: the next MultiCount
+-- single prices, less MultiDiscount.
+function Rods.GetMultiCost(pullsBought: number): number
+	local gacha = Rods.Gacha
+	local total = 0
+	for offset = 0, gacha.MultiCount - 1 do
+		total += Rods.GetPullCost(pullsBought + offset)
+	end
+	return roundPrice(total * (1 - gacha.MultiDiscount))
+end
+
+-- Price of `count` Gold pulls (1 or MultiCount; anything else is invalid -> nil).
+function Rods.GetPullBatchCost(pullsBought: number, count: number): number?
+	if count == 1 then
+		return Rods.GetPullCost(pullsBought)
+	elseif count == Rods.Gacha.MultiCount then
+		return Rods.GetMultiCost(pullsBought)
+	end
+	return nil
+end
 
 local rodsByRarity: { [Rarity]: { RodDef } } = {}
 for _, def in Rods.Defs do
