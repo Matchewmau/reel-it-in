@@ -8,6 +8,10 @@
 --     owns the session and validates the reported result: the cast must exist,
 --     be in the Biting state, be reported once, and a "success" can't arrive
 --     faster than a perfect player could physically fill the bar.
+--   * A "Perfect" (the fish never left the zone, plan 2.2) is a client claim too:
+--     it is honoured only on a valid catch whose reel time fits a never-left-the-
+--     zone reel (Config/ReelMastery.Perfect), and it pays a small, capped weight
+--     bump. The combo of consecutive Perfects lives in server memory.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -23,6 +27,8 @@ local Mutations = require(Shared.Config.Mutations)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
+local ReelProfiles = require(Shared.Config.ReelProfiles)
+local ReelMastery = require(Shared.Config.ReelMastery)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -46,6 +52,8 @@ type Session = {
 	rodId: string, -- the rod that cast, for analytics
 	baitId: string?, -- the bait unit spent on this cast; cleared once it is refunded
 	reel: Rarities.ReelDifficulty,
+	motion: ReelProfiles.ReelMotion, -- the species' movement personality, as sent to the client
+	assisted: boolean, -- PlayerSettings.reelAssist was on when this reel was built
 	biteAt: number, -- os.clock() when the bite fired
 	expiresAt: number,
 }
@@ -62,6 +70,7 @@ local FishingService = {}
 
 local rng = Random.new()
 local sessions: { [Player]: Session } = {}
+local combos: { [Player]: number } = {} -- consecutive validated Perfects (ReelMastery.Combo)
 local nextSessionId = 0
 
 -- Replicated to every client for rod / line / bobber visuals (FishingVisualController).
@@ -226,6 +235,7 @@ end
 -- A lost fish (Failed / Expired / TimedOut): report it and keep the bait.
 -- Rejected (an impossible reel time) is reported directly and refunds nothing.
 local function loseFish(player: Player, session: Session, outcome: "Failed" | "Expired" | "TimedOut"): string?
+	combos[player] = nil -- a lost fish breaks the Perfect combo
 	reportReel(player, session, outcome)
 	return refundBait(player, session, false)
 end
@@ -371,10 +381,23 @@ local function handleCast(player: Player): { [string]: any }
 
 	-- Reel difficulty comes from the species' real rarity (after any pool fallback).
 	local base = Rarities.Info[species.rarity].reel
-	-- New players get a wider zone for their first catches (Rarities.BeginnerAssist).
+	-- New players get a wider zone for their first catches (Rarities.BeginnerAssist);
+	-- the reel assist setting widens it again and calms the fish (ReelMastery.Assist).
+	-- Neither touches gainRate / startProgress, so MinReelTime is unchanged.
+	local assisted = profile.settings.reelAssist == true
+	local assist = ReelMastery.Assist
 	local reel = table.clone(base)
-	local zoneBonus = rodStats.barSizeBonus + Rarities.BeginnerZoneBonus(profile.stats.catches)
+	local zoneBonus = rodStats.barSizeBonus
+		+ Rarities.BeginnerZoneBonus(profile.stats.catches)
+		+ (if assisted then assist.ZoneBonus else 0)
 	reel.zoneSize = math.min(Rarities.MaxZoneSize, base.zoneSize * (1 + zoneBonus))
+	if assisted then
+		reel.fishSpeed *= assist.FishSpeedScale
+		reel.drainRate *= assist.DrainScale
+	end
+	-- The species' movement personality (Config/ReelProfiles), scaled by rarity.
+	local motion: ReelProfiles.ReelMotion
+	reel, motion = ReelProfiles.Build(species.id, species.rarity, reel, if assisted then assist.PersonalityCalm else 0)
 
 	nextSessionId += 1
 	local sessionId = nextSessionId
@@ -389,6 +412,8 @@ local function handleCast(player: Player): { [string]: any }
 		rodId = rodId,
 		baitId = baitId,
 		reel = reel,
+		motion = motion,
+		assisted = assisted,
 		biteAt = 0,
 		expiresAt = now + biteDelay + MAX_REEL_TIME,
 	}
@@ -419,6 +444,9 @@ local function handleCast(player: Player): { [string]: any }
 			speciesId = species.id,
 			rarity = species.rarity,
 			reel = reel,
+			motion = motion,
+			combo = combos[player] or 0, -- current Perfect streak, for the reel meter
+			assisted = assisted,
 		})
 	end)
 
@@ -447,7 +475,18 @@ local function handleCancelCast(player: Player): { [string]: any }
 	return { ok = true, baitRefunded = refunded ~= nil }
 end
 
-local function handleReelFinish(player: Player, castId: any, success: any): { [string]: any }
+-- True when a claimed Perfect fits the reel time of a reel that never left the
+-- zone: progress only grows inside it, so the client reel lasts MinReelTime and the
+-- server sees that plus both network legs (ReelMastery.Perfect).
+local function isPlausiblePerfect(session: Session, elapsed: number): boolean
+	local minTime = Rarities.MinReelTime(session.reel)
+	local cfg = ReelMastery.Perfect
+	return elapsed >= minTime * cfg.MinTimeFactor and elapsed <= minTime + cfg.MaxLateSeconds
+end
+
+-- ReelFinish(castId: number, success: boolean, perfect: boolean?)
+-- -> { ok, caught, outcome?, baitRefunded?, perfect, combo, perfectBonus?, creature?, ... }
+local function handleReelFinish(player: Player, castId: any, success: any, perfect: any): { [string]: any }
 	if not RateLimiter.Check(player, "ReelFinish", 0.25) then
 		return fail("Slow down!")
 	end
@@ -455,6 +494,9 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 	local session = sessions[player]
 	if not profile or not session then
 		return fail("No fish on the line.")
+	end
+	if perfect ~= nil and type(perfect) ~= "boolean" then
+		return fail("Invalid request.")
 	end
 	if type(castId) ~= "number" or castId ~= session.id or session.state ~= "Biting" then
 		return fail("No fish on the line.")
@@ -466,22 +508,58 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 
 	local now = os.clock()
 	if success ~= true or now > session.expiresAt then
+		if perfect == true and success ~= true then
+			warn(`[FishingService] {player.Name} claimed a Perfect on a lost fish`)
+		end
 		local outcome: "Failed" | "Expired" = if success ~= true then "Failed" else "Expired"
 		local refunded = loseFish(player, session, outcome)
-		return { ok = true, caught = false, outcome = outcome, baitRefunded = refunded ~= nil }
+		return {
+			ok = true,
+			caught = false,
+			outcome = outcome,
+			baitRefunded = refunded ~= nil,
+			perfect = false,
+			combo = 0,
+		}
 	end
 
 	local elapsed = now - session.biteAt
 	if elapsed < Rarities.MinReelTime(session.reel) * MIN_TIME_TOLERANCE then
 		warn(`[FishingService] {player.Name} reported an impossible reel time ({string.format("%.2f", elapsed)}s)`)
+		combos[player] = nil
 		reportReel(player, session, "Rejected")
-		return { ok = true, caught = false, outcome = "Rejected", baitRefunded = false }
+		return { ok = true, caught = false, outcome = "Rejected", baitRefunded = false, perfect = false, combo = 0 }
 	end
 	reportReel(player, session, "Caught")
 
 	local creature = session.creature
 	local species = Creatures.Get(creature.speciesId)
 	assert(species, "session creature has an unknown species")
+
+	-- Perfect: a plausible claim bumps the weight (capped under the Colossal range)
+	-- and extends the combo; anything else resets the combo. The catch stands either way.
+	local isPerfect = false
+	if perfect == true then
+		isPerfect = isPlausiblePerfect(session, elapsed)
+		if not isPerfect then
+			warn(`[FishingService] {player.Name} claimed an implausible Perfect ({string.format("%.2f", elapsed)}s)`)
+		end
+	end
+	local combo = 0
+	local perfectBonus = 0
+	if isPerfect then
+		combo = ReelMastery.NextCombo(combos[player] or 0)
+		local bonus = ReelMastery.PerfectBonus(combo, session.assisted)
+		local ratio = creature.weight / species.baseWeight
+		local bumped = ReelMastery.ApplyPerfectRatio(ratio, creature.colossal, bonus)
+		creature.weight = species.baseWeight * bumped
+		perfectBonus = bumped / ratio - 1
+	end
+	if combo > 0 then
+		combos[player] = combo
+	else
+		combos[player] = nil
+	end
 
 	local isNew = profile.discovered[species.id] ~= true
 	profile.creatures[creature.uid] = creature
@@ -504,6 +582,13 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 		weight = creature.weight,
 		colossal = creature.colossal,
 	})
+	if isPerfect then
+		GameEvents.Fire(player, "PerfectCatch", 1, {
+			speciesId = species.id,
+			rarity = species.rarity,
+			combo = combo,
+		})
+	end
 	DataService.MarkDirty(player)
 
 	local info = Rarities.Info[species.rarity]
@@ -524,6 +609,9 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 		goldPerSec = Creatures.BaseIncome(creature),
 		isNew = isNew,
 		autoSold = autoSold, -- { uid, speciesId, gold } when the backpack overflowed
+		perfect = isPerfect,
+		combo = combo, -- consecutive Perfects including this one (0 = none)
+		perfectBonus = perfectBonus, -- weight fraction the Perfect added (after the cap)
 	}
 end
 
@@ -582,6 +670,7 @@ end
 function FishingService.Start()
 	Players.PlayerRemoving:Connect(function(player: Player)
 		sessions[player] = nil
+		combos[player] = nil
 	end)
 end
 

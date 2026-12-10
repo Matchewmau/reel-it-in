@@ -10,7 +10,8 @@
 --     pond income (see PondConfig.IncomeReportSeconds) and backpack-full auto-sales
 --     (SKU "AutoSell", separate from player sales).
 --   * Custom events: ReelResult (outcome / rarity / rod), CastBlocked (reason),
---     Mythic and Colossal catches, neighbour blessings.
+--     Mythic and Colossal catches, neighbour blessings, PerfectCatch (value = combo,
+--     fields rarity / species).
 --
 -- AnalyticsService allows 120 + 20 x CCU calls per minute per server, 3 custom
 -- fields per event and 100 item SKUs per currency, so SKUs and fields here are
@@ -223,6 +224,12 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 		end
 	elseif name == "Bless" then
 		logCustom(player, "NeighborBlessing", 1)
+	elseif name == "PerfectCatch" then
+		local combo = if type(context.combo) == "number" then context.combo else 1
+		logCustom(player, "PerfectCatch", combo, {
+			tostring(context.rarity or "Unknown"),
+			tostring(context.speciesId or "Unknown"),
+		})
 	end
 end
 

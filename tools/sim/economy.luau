@@ -21,6 +21,9 @@ local DailyRewards = requireNode(shared.Config.DailyRewards)
 local IndexRewards = requireNode(shared.Config.IndexRewards)
 local MutationIndex = requireNode(shared.Config.MutationIndex)
 local Weather = requireNode(shared.Config.Weather)
+local ReelProfiles = requireNode(shared.Config.ReelProfiles)
+local ReelMastery = requireNode(shared.Config.ReelMastery)
+local Audio = requireNode(shared.Config.Audio)
 local GameEvents = requireNode(Loader.Server.Util.GameEvents)
 
 local rng = RandomShim.new()
@@ -680,6 +683,179 @@ do
 			catchesToTier(3, true)
 		)
 	)
+end
+
+-- 5e. Reel mastery (Phase 2.2) + catch reveal (Phase 2.7) ---------------------------------
+
+print("\n== Reel mastery config ==")
+do
+	-- Movement personalities: every species has a real profile, a profile only reshapes
+	-- the marker's motion (never the zone, the bar fill or MinReelTime), and fish speed
+	-- stays near the rarity's base so rarity is still the main difficulty axis.
+	local profilesOk, fillOk, speedOk, commonOk, motionOk = true, true, true, true, true
+	local speedByRarity: { [string]: { number } } = {}
+	for _, species in Creatures.List do
+		local profileId = ReelProfiles.BySpecies[species.id]
+		if not profileId or not ReelProfiles.Defs[profileId] then
+			profilesOk = false
+		end
+		local base = Rarities.Info[species.rarity].reel
+		for _, calm in { 0, ReelMastery.Assist.PersonalityCalm } do
+			local reel, motion = ReelProfiles.Build(species.id, species.rarity, base, calm)
+			if
+				reel.zoneSize ~= base.zoneSize
+				or reel.gainRate ~= base.gainRate
+				or reel.drainRate ~= base.drainRate
+				or reel.startProgress ~= base.startProgress
+				or Rarities.MinReelTime(reel) ~= Rarities.MinReelTime(base)
+			then
+				fillOk = false
+			end
+			local deviation = math.abs(reel.fishSpeed / base.fishSpeed - 1)
+			if deviation > ReelProfiles.MaxSpeedDeviation + 1e-9 then
+				speedOk = false
+			end
+			if species.rarity == "Common" and deviation > 0.1 then
+				commonOk = false
+			end
+			for _, chance in { motion.pauseChance, motion.edgeBias, motion.zigzag } do
+				if chance < 0 or chance > 1 then
+					motionOk = false
+				end
+			end
+			if
+				reel.dashChance < 0
+				or reel.dashChance > ReelProfiles.MaxDashChance
+				or reel.retargetMin <= 0
+				or reel.retargetMax < reel.retargetMin
+				or motion.pauseMax < motion.pauseMin
+				or motion.swayAmp < 0
+				or motion.swayAmp > 0.1
+			then
+				motionOk = false
+			end
+			if calm == 0 then
+				speedByRarity[species.rarity] = speedByRarity[species.rarity] or {}
+				table.insert(speedByRarity[species.rarity], reel.fishSpeed)
+			end
+		end
+	end
+	check("every species has a defined reel personality", profilesOk)
+	check("personalities never change zone, gain, drain, start or MinReelTime", fillOk)
+	check(`personality fish speed stays within ±{ReelProfiles.MaxSpeedDeviation * 100}% of the rarity base`, speedOk)
+	check("Common personalities stay gentle (fish speed within ±10%)", commonOk)
+	check("personality motion values are in range", motionOk)
+	local ordered, previousMean = true, 0
+	for _, rarity in Rarities.Order do
+		local list = speedByRarity[rarity]
+		if list then
+			local sum = 0
+			for _, speed in list do
+				sum += speed
+			end
+			local mean = sum / #list
+			if mean <= previousMean then
+				ordered = false
+			end
+			previousMean = mean
+		end
+	end
+	check("mean fish speed still rises with every rarity tier", ordered)
+	check(
+		"Commons keep the smallest personality share and Legendary+ the full one",
+		ReelProfiles.Strength("Common") <= ReelProfiles.Strength("Uncommon")
+			and ReelProfiles.Strength("Legendary") == 1
+			and ReelProfiles.Strength("Mythic") == 1
+	)
+
+	-- Perfect: never faster than the anti-cheat floor, a small capped reward.
+	local perfectCfg = ReelMastery.Perfect
+	check("a Perfect is never accepted faster than MinReelTime", perfectCfg.MinTimeFactor >= 1)
+	check("the Perfect late window is positive", perfectCfg.MaxLateSeconds > 0)
+	local maxBonus = ReelMastery.MaxPerfectBonus()
+	check("the biggest Perfect bonus is at most +10% weight", maxBonus > 0 and maxBonus <= 0.1, tostring(maxBonus))
+	local rises, capped = true, true
+	for combo = 2, ReelMastery.Combo.MaxCount + 2 do
+		if ReelMastery.PerfectBonus(combo, false) < ReelMastery.PerfectBonus(combo - 1, false) then
+			rises = false
+		end
+		if ReelMastery.PerfectBonus(combo, false) > maxBonus + 1e-9 then
+			capped = false
+		end
+	end
+	check("the combo bonus never falls and is capped", rises and capped)
+	check(
+		"the reel assist pays a reduced Perfect",
+		ReelMastery.PerfectBonus(1, true) < ReelMastery.PerfectBonus(1, false) and ReelMastery.PerfectBonus(1, true) > 0
+	)
+	check(
+		"the combo counter is capped",
+		ReelMastery.NextCombo(ReelMastery.Combo.MaxCount) == ReelMastery.Combo.MaxCount
+	)
+	local weight = Creatures.Weight
+	check(
+		"a Perfect never lifts a normal fish into the Colossal range",
+		ReelMastery.ApplyPerfectRatio(weight.MaxRatio, false, maxBonus) <= weight.MaxRatio
+			and weight.MaxRatio < weight.ColossalMinRatio
+	)
+	check(
+		"a Perfect Colossal stays inside the Colossal range",
+		ReelMastery.ApplyPerfectRatio(weight.ColossalMaxRatio, true, maxBonus) <= weight.ColossalMaxRatio
+	)
+	check(
+		"a Perfect still bumps a mid-range fish by the full bonus",
+		near(ReelMastery.ApplyPerfectRatio(2, false, 0.05), 2.1, 1e-9)
+	)
+
+	-- Reel assist: only ever easier, never touches the fill (so never MinReelTime).
+	local assist = ReelMastery.Assist
+	check(
+		"the reel assist only makes the reel easier",
+		assist.ZoneBonus >= 0
+			and assist.FishSpeedScale > 0
+			and assist.FishSpeedScale <= 1
+			and assist.DrainScale > 0
+			and assist.DrainScale <= 1
+			and assist.PersonalityCalm >= 0
+			and assist.PersonalityCalm <= 1
+			and assist.RewardScale > 0
+			and assist.RewardScale <= 1
+	)
+
+	-- Catch reveal (2.7): Commons land with no extra beat; each tier escalates.
+	local beatsOk, soundsOk = true, true
+	local previous: any = nil
+	for _, rarity in Rarities.Order do
+		local beat = ReelMastery.Reveal(rarity, false)
+		if previous then
+			if
+				beat.pause < previous.pause
+				or beat.flash < previous.flash
+				or beat.bursts < previous.bursts
+				or beat.confetti < previous.confetti
+				or beat.hold < previous.hold
+			then
+				beatsOk = false
+			end
+		end
+		for _, sound in { beat.buildup, beat.sting } do
+			if sound ~= nil and Audio.Get(sound) == nil then
+				soundsOk = false
+			end
+		end
+		previous = beat
+	end
+	check(
+		"Commons add no reveal pause (card at the end of the 0.8 s leap)",
+		ReelMastery.Reveal("Common", false).pause == 0
+	)
+	check("reveal beats never shrink as rarity rises", beatsOk)
+	check("every reveal sound is an existing Audio event", soundsOk)
+	check(
+		"a Colossal reveals at least like a Legendary",
+		ReelMastery.Reveal("Common", true).pause >= ReelMastery.Reveal("Legendary", false).pause
+	)
+	check("PerfectCatch is a GameEvents name", GameEvents.NAMES.PerfectCatch == true)
 end
 
 -- 6. Early-game pacing (starter rod, no gacha, no blessings) --------------------------------

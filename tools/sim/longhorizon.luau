@@ -4,6 +4,7 @@
 --   lune run tools/sim/longhorizon.luau                 report against the pacing targets
 --   lune run tools/sim/longhorizon.luau --strict        exit 1 if any target is missed
 --   options: --runs N (60)  --hours H (10)  --reel P (0.85 reel success)  --cycle S (22)  --seed N (1)
+--            --perfect P (0.3: share of landed catches that are Perfect; 1 = every catch, max combo)
 --            --cheapest   buy the cheaper of next slot / next pull first (default: slots first)
 --            --clear      always clear daytime weather (default: the real weather chain + day/night)
 --            --noindex    leave out permanent Index Luck (the pre-Phase 2.1 model)
@@ -12,6 +13,9 @@
 -- slot 8 into rods and fusion, and checks the targets below. The model is greedy
 -- and optimistic about spending, and pessimistic about income:
 --   * one cast every --cycle seconds; each bite is landed with probability --reel
+--   * a landed catch is a Perfect with probability --perfect: it gets the real
+--     ReelMastery weight bump at the running combo (a lost fish or a non-Perfect
+--     catch resets the combo), so Perfect income is in every number below
 --   * the best fish stay in the pond, the rest are sold at the Appraiser
 --   * Gold buys, in order: the next pond slot; then rod pulls until every rod is
 --     owned (a 10-pull whenever it is affordable, else a single pull, both at the
@@ -44,6 +48,7 @@ local PondConfig = requireNode(shared.Config.PondConfig)
 local Weather = requireNode(shared.Config.Weather)
 local IndexRewards = requireNode(shared.Config.IndexRewards)
 local MutationIndex = requireNode(shared.Config.MutationIndex)
+local ReelMastery = requireNode(shared.Config.ReelMastery)
 
 -- Pacing targets ---------------------------------------------------------------------
 -- From Phase 1.4 of reports/Reel It In improvement plan.md (a judgement call, to be
@@ -61,7 +66,10 @@ local TARGETS = {
 
 -- Arguments ------------------------------------------------------------------------
 
-local options = { runs = 60, hours = 10, reel = 0.85, cycle = 22, seed = 1 }
+-- perfect: no live data yet; 0.3 assumes a practised player keeps ~1 reel in 3 clean
+-- (Commons are most catches and the easiest to keep in the zone). Run --perfect 1 for
+-- the ceiling.
+local options = { runs = 60, hours = 10, reel = 0.85, cycle = 22, seed = 1, perfect = 0.3 }
 local flags = { strict = false, cheapest = false, clear = false, noindex = false }
 do
 	local args = process.args
@@ -82,6 +90,7 @@ do
 		index += 1
 	end
 	assert(options.reel > 0 and options.reel <= 1, "--reel must be in (0, 1]")
+	assert(options.perfect >= 0 and options.perfect <= 1, "--perfect must be in [0, 1]")
 end
 
 math.randomseed(options.seed)
@@ -114,6 +123,7 @@ type RunResult = {
 	pulls: number,
 	casts: number,
 	catches: number,
+	perfects: number,
 	weatherSeconds: { [string]: number },
 }
 
@@ -128,6 +138,7 @@ local function runOnce(): RunResult
 		pulls = 0,
 		casts = 0,
 		catches = 0,
+		perfects = 0,
 		weatherSeconds = {},
 	}
 	local gold, slots = 0, PondConfig.FreeSlots
@@ -141,6 +152,7 @@ local function runOnce(): RunResult
 	local pullsBought = 0
 	local bestRod = Rods.Starter
 	local checkpoint = 1
+	local combo = 0 -- consecutive Perfects (ReelMastery.Combo)
 
 	-- Server weather and clock, as WeatherService runs them on a fresh server.
 	local weather = Weather.Calm
@@ -227,7 +239,11 @@ local function runOnce(): RunResult
 		if time >= nextCast then
 			nextCast += options.cycle
 			result.casts += 1
-			if rng:NextNumber() < options.reel then
+			local landed = rng:NextNumber() < options.reel
+			if not landed then
+				combo = 0 -- a lost fish breaks the streak
+			end
+			if landed then
 				result.catches += 1
 				local stats = Rods.GetStats(bestRod, owned[bestRod].stars)
 				local rodDef = Rods.Defs[bestRod]
@@ -239,6 +255,13 @@ local function runOnce(): RunResult
 				)
 				local species = Creatures.RollSpecies(rng, biome, rarity)
 				local ratio, colossal = Creatures.RollWeightRatio(rng, stats.weight)
+				if rng:NextNumber() < options.perfect then
+					combo = ReelMastery.NextCombo(combo)
+					result.perfects += 1
+					ratio = ReelMastery.ApplyPerfectRatio(ratio, colossal, ReelMastery.PerfectBonus(combo, false))
+				else
+					combo = 0
+				end
 				local caught = {
 					uid = "sim",
 					speciesId = species.id,
@@ -404,10 +427,11 @@ end
 
 print(
 	string.format(
-		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success, a cast every %ds, seed %d, %s, %s, %s ==",
+		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success (%.0f%% Perfect), a cast every %ds, seed %d, %s, %s, %s ==",
 		options.runs,
 		options.hours,
 		options.reel * 100,
+		options.perfect * 100,
 		options.cycle,
 		options.seed,
 		if flags.cheapest then "cheapest-first buying" else "slots-first buying",

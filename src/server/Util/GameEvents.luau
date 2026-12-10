@@ -32,6 +32,8 @@
 --   AutoSell     1      { gold, speciesId }  a catch overflowed the backpack and the cheapest
 --                                     unlocked creature was sold. Deliberately not "Sell":
 --                                     quests and the FirstSell funnel step count player choices only
+--   PerfectCatch 1      { speciesId, rarity, combo }  a validated Perfect reel (the fish never left
+--                                     the zone; see Config/ReelMastery). Fires after the Catch it belongs to
 
 export type Context = { [string]: any }
 export type Listener = (player: Player, name: string, amount: number, context: Context) -> ()
@@ -60,6 +62,7 @@ GameEvents.NAMES = {
 	ReelResult = true,
 	CastBlocked = true,
 	AutoSell = true,
+	PerfectCatch = true,
 } :: { [string]: boolean }
 
 local listeners: { Listener } = {}
