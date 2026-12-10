@@ -36,7 +36,8 @@ src/shared  -> ReplicatedStorage.Shared
   Types.luau           All shared types (Profile, Snapshot, CreatureInstance, PondSnapshot)
   Net.luau             The only place remotes are declared, created and looked up
   Config/              Rarities, Creatures, Mutations, Rods, Baits, Weather, PondConfig, Travel, Quests,
-                       MutationIndex, ReelProfiles, ReelMastery, LiveEvents, DailyRewards, Social, CastPose, Audio
+                       MutationIndex, ReelProfiles, ReelMastery, LiveEvents, DailyRewards, Social, CastPose, Audio,
+                       Prestige (Tide Reset), Seasons (rotating species), Biomes, Monetization, Performance
   Util/                Weighted (RNG picks), Format (display strings)
 src/server  -> ServerScriptService.Server   (init.server.luau = bootstrap only)
   Services/            DataService, WeatherService, PondService, FishingService, GachaService,
@@ -49,6 +50,8 @@ src/server  -> ServerScriptService.Server   (init.server.luau = bootstrap only)
                        event calendar, weekly update slot, ScaleGold), CoopService (storm summon), ReferralService
                        (Friend Referral rewards), NotificationService (Experience Notification opt-in/sending),
                        AnalyticsBridgeService (GameEvents -> AnalyticsService funnel/economy/custom events),
+                       PrestigeService (Tide Reset, Pearl upgrades, biome unlocks), MonetizationService (the only
+                       ProcessReceipt; passes, Club, rewarded ad, PolicyService gate, rod finishes),
                        DevService (Studio-only QA commands; never active in a live game)
   Util/                RateLimiter, GameEvents (server-side gameplay event bus, incl. AutoSell)
 src/client  -> StarterPlayer.StarterPlayerScripts.Client   (init.client.luau = bootstrap only)
@@ -63,17 +66,21 @@ src/client  -> StarterPlayer.StarterPlayerScripts.Client   (init.client.luau = b
                        LiveEventController (live-event / next-update chip), SocialController (spectacle, ride-along,
                        storm-summon pills, opt-in card, launchData routing), CastPoseController (procedural cast/reel
                        body pose for every player, from FishingState), AudioController (Sound SFX + Audio API music)
-  UI/                  Kit (UI builders + theme), ModelPreview (3D item icons: creature / rod / bait)
+  UI/                  Kit (UI builders + theme), ModelPreview (3D item icons: creature / rod / bait),
+                       ManagementPanel, TidePage, StorePage (Robux store), OddsModal (odds + pity for random items)
   Visual/              CreatureModel (the one creature factory: species + weight + mutation -> model),
-                       Effects (blocky splashes, bursts, line snap), PlaceholderRig (stand-in when art is missing)
+                       Effects (blocky splashes, bursts, line snap), PlaceholderRig (stand-in when art is missing),
+                       Lod (low-end profile, Low VFX, frustum test, streaming-safe lookups)
 tools/                 NOT synced by Rojo
   sim/economy.luau     Offline balance sim + config assertions (first hour: slot pacing)
   sim/longhorizon.luau Long-horizon sim: 10 h of slots, rods and fusion against the pacing targets
   sim/social.luau      Social bonus cap, ride-along uptime, storm summons, referral (run from economy.luau)
+  sim/prestige.luau    Tide Reset timing, Pearl payout and run-2 speed-up (run from economy.luau)
   sim/loader.luau      Loads the real src/ modules under Lune for both sims
   studio/Build*.luau   World/rig builders to run through Studio MCP `execute_luau` (no scripts created):
                        BuildGreybox (the basin map), BuildEnvironment (set-dressing in Map.Decor),
-                       BuildCreatures (11 species), BuildAbyssalAngler, BuildGear (rods, baits, bobber)
+                       BuildCreatures (29 species), BuildAbyssalAngler, BuildGear (rods, baits, bobber),
+                       ApplyStreaming (instance streaming settings + Persistent/Atomic/SLIM model modes)
   studio/dryrun*.luau  Run the builders headlessly and check the contracts below
                        (dryrun = map + creatures, dryrun_gear, dryrun_environment)
   studio/mcp_call.py   Fallback stdio client for the Studio MCP server (see "Studio MCP workflow")
@@ -98,14 +105,14 @@ How to verify a change in a playtest (this is the expected bar for "done"):
 1. `rojo serve` must be connected in Studio; confirm the edit arrived before starting play.
 2. Start play, read the console, and require `[ReelItIn] Server ready` with no script errors.
 3. Exercise the real remotes from the **Client** datamodel (`require(ReplicatedStorage.Shared.Net).Invoke(...)`), including bad input and cheat attempts, and assert on the responses.
-4. Use `Net.Invoke("DevCommand", ...)` (see `DevService.luau`) to set up state: `GrantCreature`, `GrantGold`, `SetSlots`, `ClearPond`, `SetWeather`, `SetClock`. Code run through MCP has its own `require` cache, so it cannot reach live service state directly; go through remotes.
+4. Use `Net.Invoke("DevCommand", ...)` (see `DevService.luau`) to set up state: `GrantCreature`, `GrantGold`, `SetSlots`, `ClearPond`, `SetWeather`, `SetClock`, `SetTide`, `SetPolicy`, `SetEntitlement`, `Receipt`, `SetOffline`. Space calls by the remote's rate limit (`TideReset` allows one per 5 s) or the test sees "Slow down!" instead of the real answer. Code run through MCP has its own `require` cache, so it cannot reach live service state directly; go through remotes.
 5. Screenshot what a player would see, then stop play. Known gap: `screen_capture` does not draw
    `AlwaysOnTop` BillboardGuis (pond owner markers, the bite "!"). Check their layout with
    `AlwaysOnTop` temporarily off, and their properties from the Client datamodel.
 
-**Rebuilding the place from scratch.** Everything built through MCP is reproducible; run these in Edit mode, in order: `BuildGreybox` (wipes and rebuilds `Workspace.Map`, including `Map.Decor`), `BuildEnvironment`, `BuildCreatures`, `BuildAbyssalAngler`, `BuildGear`. Then save the place in Studio: MCP-built instances exist only in the open session until it is saved.
+**Rebuilding the place from scratch.** Everything built through MCP is reproducible; run these in Edit mode, in order: `BuildGreybox` (wipes and rebuilds `Workspace.Map`, including `Map.Decor`), `BuildEnvironment`, `BuildCreatures`, `BuildAbyssalAngler`, `BuildGear`, `ApplyStreaming`. Then save the place in Studio: MCP-built instances exist only in the open session until it is saved.
 
-Place state set up through MCP (not in source control): `Workspace.StreamingEnabled = false` (pond visuals hold references to plot parts), `StarterGui.ScreenOrientation = LandscapeSensor` (the HUD is landscape-only), and the template `Baseplate` / `SpawnLocation` are parked in `ServerStorage._OriginalTemplate`.
+Place state set up through MCP (not in source control): instance streaming is on (`ApplyStreaming`: target radius 512, `PauseOutsideLoadedArea`; `ModelStreamingBehavior` cannot be set from Edit-mode Luau, so set it to `Improved` in Workspace properties if the place still shows Legacy), `StarterGui.ScreenOrientation = LandscapeSensor` (the HUD is landscape-only), and the template `Baseplate` / `SpawnLocation` are parked in `ServerStorage._OriginalTemplate`.
 
 **Saving in Studio playtests.** The place is published, so DataStores work in Studio, but `DataService` uses throwaway in-memory profiles in Studio unless `Workspace` has the attribute `StudioSavesEnabled = true`. Leave it off for normal testing so `DevCommand` grants never reach real save data.
 
@@ -168,15 +175,15 @@ Game code finds world content by these names and attributes. Change both sides t
 
 | Instance | Requirement | Used by |
 | :--- | :--- | :--- |
-| `Workspace.Map` (Folder) | attribute `GreyboxVersion`; ground level is y = 0; the Abyss is the only drop and is ringed by `Barrier` parts | everything |
-| `Workspace.Map.FishingZones.*` (BasePart) | attribute `Biome` = `"Freshwater"` (river, falls, lagoon) or `"Saltwater"` (the Abyss); player must stand inside (+6 studs) to cast | FishingService |
-| `Workspace.Map.Ponds.Pond1..Pond6` (Model) | attributes `Plot`, `OwnerUserId`, `OwnerName`; child BasePart `Water` = swim volume | PondService, PondVisualController |
+| `Workspace.Map` (Folder) | attribute `GreyboxVersion` (4); `Map.HotSprings` holds the Thermal pools; ground level is y = 0; the Abyss is the only drop and is ringed by `Barrier` parts | everything |
+| `Workspace.Map.FishingZones.*` (BasePart; `FishingZones` is a Persistent Model) | attribute `Biome` = `"Freshwater"` (river, falls, lagoon), `"Saltwater"` (the Abyss) or `"Thermal"` (`ThermalSprings`, locked until `Prestige.BiomeUnlocks`); player must stand inside (+6 studs) to cast | FishingService |
+| `Workspace.Map.Ponds.Pond1..Pond6` (Persistent Model) | attributes `Plot`, `OwnerUserId`, `OwnerName`; child BasePart `Water` = swim volume | PondService, PondVisualController |
 | `...Pond<n>` descendant `OwnerLabel` (TextLabel) | sign text, written by the client | PondVisualController |
 | `...Pond<n>` ProximityPrompt | attribute `Action = "Bless"` | HUDController |
 | `...Pond<n>.Spawn` (BasePart) | where the owner spawns and visitors arrive, facing the water | TravelService |
-| `Workspace.Map.TravelPoints.<id>` (BasePart) | fast-travel markers named by `Travel.luau` ids (`Hub`, `Freshwater`, `Saltwater`); arrival faces the marker's -Z | TravelService |
+| `Workspace.Map.TravelPoints.<id>` (BasePart; `TravelPoints` is a Persistent Model) | fast-travel markers named by `Travel.luau` ids (`Hub`, `Freshwater`, `Saltwater`, `Thermal`); arrival faces the marker's -Z | TravelService |
 | `Workspace.Map.Vendors.*` ProximityPrompt | attribute `OpenPanel` = `Shop`, `Baits`, `Backpack`, `Rods` or `Pond` | HUDController, WaypointController (guide beam: `Backpack` = Appraiser, `Shop` = Rod Shrine) |
-| `ReplicatedStorage.Assets.Creatures.<Biome>.<SpeciesId>` (Model) | VoxelMorph rig standard below | CreatureModel |
+| `ReplicatedStorage.Assets.Creatures.<Biome>.<SpeciesId>` (Model; biomes `Freshwater`, `Saltwater`, `Thermal`) | VoxelMorph rig standard below | CreatureModel |
 | `ReplicatedStorage.Assets.Rods.<RodId>` (Model) | points along -Z; `PrimaryPart` = `Handle` (only anchored part, has a `Grip` attachment); exactly one Attachment named `Tip` at the far end; optional `Reel` part joined to Handle by a Motor6D named `Reel` (spun about X) | FishingVisualController, ModelPreview |
 | `ReplicatedStorage.Assets.Baits.<BaitId>` (Model) | `PrimaryPart` = `RootPart`; fits a 1.6-stud cube | ModelPreview |
 | `ReplicatedStorage.Assets.Props.Bobber` (Model) | `PrimaryPart` = `RootPart` at the waterline; Attachment named `Line` on top | FishingVisualController |
@@ -191,11 +198,14 @@ Game code finds world content by these names and attributes. Change both sides t
 | `Bite` payload `motion`, `combo`, `assisted`; `ReelFinish(castId, success, perfect?)` | server builds the reel (Config/ReelProfiles + ReelMastery); a Perfect is accepted only if MinReelTime <= elapsed <= MinReelTime + 2 s | FishingService, ReelController |
 | `SoundService.Music` | AudioPlayer per mood -> `MusicBus` AudioFader -> AudioDeviceOutput (Audio API); tracks in `Audio.Music` | AudioController |
 | `ServerScriptService.OpenCloud` (optional, Creator Store package) | `V2.UserNotification`, used only when `Social.Notifications.SendEnabled` | NotificationService |
-| Fishable water (river, lagoon, Abyss) | `CanCollide = false` and queryable, so the bobber raycast can tell water from ground; pond water, rails and barriers are `CanQuery = false` | FishingVisualController |
+| Player attributes `TideLevel`, `RodSkin`, `AnglersClub` | set by PrestigeService / MonetizationService (`RodSkin` only while entitled; every client tints that player's rod from it) | HUDController, FishingVisualController |
+| Snapshot `prestige` (level, Pearls, pending, upgrades, canReset) and `GetStore` (items, ownership, `randomOffered`); PondSnapshot `goldAura` | built by the server; the client never decides eligibility or price | TidePage, StorePage, PondVisualController |
+| Streaming model modes | `Ponds.*`, `FishingZones`, `TravelPoints` Persistent; each Vendor and animated Decor / NPC model Atomic; cliff and forest decor SLIM (beta). Client code reaches characters through `Lod.CharacterRoot` and world parts through `Lod.InWorld` | ApplyStreaming, BuildGreybox, BuildEnvironment, every controller |
+| Fishable water (river, lagoon, Abyss, hot springs) | `CanCollide = false` and queryable, so the bobber raycast can tell water from ground; pond water, rails and barriers are `CanQuery = false` | FishingVisualController |
 
 If the map is missing, casting falls back to the equipped bait's biome and ponds work without visuals, so systems stay testable in an empty place.
 
-**Creature pipeline.** All 12 species have authored rigs. `tools/studio/BuildCreatures.luau` holds 11 of them as data: each is a `fish{...}` spec (proportions for the standard bones plus `extras` voxel lists for its silhouette), authored in design units and auto-scaled so the model length equals the species' `length` in `Creatures.luau`. To add or restyle a creature, edit its spec, run `lune run tools/studio/dryrun.luau` (validates bones, joint pivots and length against the config), run the script through Studio MCP, then look at it in a playtest pond with `DevCommand GrantCreature`. Hand-authored models are never overwritten (the script only replaces models it generated).
+**Creature pipeline.** All 30 species have authored rigs. `tools/studio/BuildCreatures.luau` holds 29 of them as data (the Abyssal Angler is hand-built): each is a `fish{...}` spec (proportions for the standard bones plus `extras` voxel lists for its silhouette), authored in design units and auto-scaled so the model length equals the species' `length` in `Creatures.luau`. To add or restyle a creature, edit its spec, run `lune run tools/studio/dryrun.luau` (validates bones, joint pivots and length against the config), run the script through Studio MCP, then look at it in a playtest pond with `DevCommand GrantCreature`. Hand-authored models are never overwritten (the script only replaces models it generated).
 
 **VoxelMorph rig standard** (GDD §6, `reference/visual assets.jpeg`; reference implementation `tools/studio/BuildAbyssalAngler.luau`):
 - Model named by species id (`AbyssalAngler`), `PrimaryPart = RootPart`. Faces **-Z**. Authored at 1.0x; the client applies `ModelScale = ratio ^ 0.65`, and the species' `length` in `Creatures.luau` must match the model.
@@ -242,8 +252,15 @@ If the map is missing, casting falls back to the equipped bait's biome and ponds
 | Server Best Catches | HUD reference only | each player's heaviest catch this server session, top 5, in memory only | Social flex board; not persisted. |
 | Weather / day-night | implied by mutations | `WeatherService` + `Config/Weather.luau` + `WeatherVisualController`. Chain: a 9-13 min Clear spell, then one event (Rain 60% / Storm 40%, 4-6 min each), then Clear again; the next weather is rolled when the current one starts and published as `WeatherNext`. Rain 1.5x mutations / +12% Rare+, Storm 2.5x / +35% Rare+ (was 2.0x / +25%), Storm-Charged 6%/15% | The old no-repeat chain kept Rain + Storm on ~71% of server time (Clear 29 / Rain 43 / Storm 28%), so storms were routine. Now (`Weather.TimeShares`, asserted in `economy.luau`): Clear ~69 / Rain ~19 / Storm ~12%; a ~16 min cycle, so a 17-35 min session sees one or two events, and a richer storm about every 40 min. The pre-rolled forecast is always what happens. |
 
+| Prestige | none | "Tide Reset" (`Config/Prestige`): needs all 8 Gold slots; clears Gold, bought slots and every creature; keeps rods, baits, both Indexes, stats and Robux slots; pays Tide Pearls = floor(sqrt(Gold earned this run / 1M)) for 4 permanent upgrades (income +10%/level to 25, sell +10% to 10, offline +20% rate / +25% time to 5, reel zone +5% to 4); no Luck upgrade; Tide 1 opens the Hot Springs | Plan 3.1: a second loop after slot 8. `prestige.luau`: first reset ~2.8-3.0 h for ~21 Pearls; run 2 reaches slot 8 in ~1.07 h vs 2.4 h (ratio 0.42-0.47, target under 0.5 so a reset feels fast, not free). Luck stays out so Pearls never touch the rod gacha's odds. |
+| Roster and seasons | 12 species | 30: 12 per starting water (6 new each: Reed Loach ... Maelstrom Kraken) plus 6 Thermal (Sulfur Sprat ... Sunforge Coelacanth); Bramble Sturgeon and Aurora Jelly rotate (`Config/Seasons`: in 7 days of every 14, offset a week, on the Saturday 14:00 UTC update beat), every rotating species shares its pool with a permanent one | Plan 3.2: collection ran out by hour ~2. `longhorizon.luau`: all 24 starting species at ~7.6 h. Seasonal species are never out more than a week, so no milestone is ever locked behind a rotation. |
+| Index milestones (Phase 3) | Fish Index: 6 fixed milestones | goals derived from the starting waters (DiscoverHalf, DiscoverMost, CompleteAll = all 24) plus ThermalMaster (+5% Luck, all 6 Thermal); milestone Luck +25% in all. Mutation Index grid Luck is a fixed 0.24 budget split by tier share (0.25/0.25/0.5), so 30 species do not raise it; all Index Luck still capped at +50% | Adding species must not inflate Luck. Ids renamed: `Discover9` -> `DiscoverHalf`, `CompleteAll12` -> `CompleteAll` (existing claims of the old ids no longer match). |
+| Thermal baits | none | Vent Shrimp (50 Gold per 10) and Mineral Geode (15k per 5), sold at the bait counter only (not in the Bait Crate, so crate odds are unchanged) | A Tide 1 player needs a bait for the new water without the crate odds moving. |
+| Monetization | none | policy first (`Config/Monetization`): Angler's Club subscription (cosmetics + daily Common bait), Pond Expansion I / Master Aquarium passes (+2 slots each, Gold Aura), 3 rod-finish passes, a rewarded ad that pays the last offline payout again; nothing sold for Robux grants Gold, Luck, odds, travel or space; Robux shrine pulls are built (odds, pity, PolicyService gate that fails closed) but `SellRandomItems = false`; every id is 0 until created in Creator Hub | Plan 3.3. `economy.luau` audits the catalog and checks the disclosed odds against `RollPull`. Selling Luck-bearing rods for Robux is a policy decision left to the owner. |
+| Mobile performance | none | `Config/Performance` + `Visual/Lod`: pond fish LOD at 70 / 150 / 260 / 320 studs (fins, tail, path rate, hide), low-end profile (phones, low quality) implies Low VFX, MicroProfiler scopes `RII.*`; instance streaming on; 2 cliff-top pines cut (48 -> 46) for the Hot Springs part budget | Plan 3.5. Distances come from a 1-pixel screen-size rule (comment in `Performance.luau`); not yet profiled on a device. |
+
 ## Not built yet
 
 Creator Hub task (needs the published game): register the `TotalGold_v1` OrderedDataStore (integer, keyed by `tostring(UserId)`) as the active leaderboard to get the player-list Friends/Global tabs. Creator Hub setup for Phase 2: Referral Rewards banner (Engagement > Referral Rewards); an Experience Notification string from `Social.Notifications.Messages.PondVault.text` with its asset id in `messageId`, the Creator Store Open Cloud package at `ServerScriptService.OpenCloud`, then `SendEnabled = true`; paste an `EventCalendar` into Configs when an event is planned. Featured species/bait in live events are display-only (no odds or price effect yet). No HUD Invite button (`SocialController.PromptInvite()` is ready) and no trigger for the `FriendRecord` notification. Nothing renders the `IndexTitle` attribute in the world yet. A persisted "handbook page seen" flag (today handbook pages can reappear in a later session if the player opened a tab but never acted).
 
-An authored Animation Graph for the cast/reel (a procedural pose stands in); Robux product/gamepass ids (all `0` placeholders; the dev products have receipt handling but no purchase button, and the pond pass advertises a Gold Aura nothing renders yet); poaching and pond locks; music tracks are APM Creator Store picks (`Audio.Music`) not yet auditioned; no catch or gacha music stingers. Creature, rod and bait models are a first design pass (blocky, 8-64 parts each): finer voxel detail and per-species idle animations are still to do.
+Creator Hub setup for Phase 3 (the owner's call; nothing was created): the two pond passes, the three rod-finish passes, the Angler's Club subscription and the rewarded-ad product, with their ids pasted into `Config/Monetization`; the Experience Questionnaire updated for the subscription and ads; Robux shrine pulls only if `SellRandomItems` is turned on (products, questionnaire, Player Emulator test). The Travel menu shows the Hot Springs button before Tide 1 (the server refuses it with a clear message; no lock icon yet). SLIM and streaming are unprofiled on a real phone. An authored Animation Graph for the cast/reel (a procedural pose stands in); poaching and pond locks; music tracks are APM Creator Store picks (`Audio.Music`) not yet auditioned; no catch or gacha music stingers. Creature, rod and bait models are a first design pass (blocky, 8-64 parts each): finer voxel detail and per-species idle animations are still to do.

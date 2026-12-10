@@ -1509,7 +1509,10 @@ local TABS: { [string]: { title: string, build: (Snapshot) -> ({ Row }, string) 
 	},
 	Store = { title = "ROBUX STORE", build = StorePage.Rows }, -- Phase 3.3
 }
-local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop", "Tide" }
+-- The bottom tray and the 1-6 hotkeys. The Tide page (Phase 3.1) and the Robux Store
+-- (Phase 3.3) open from the pill strip inside the panel and from in-panel buttons, so the
+-- tray keeps six tiles that fit between the thumbstick and the jump button on phones.
+local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop" }
 
 -- Panel rendering -----------------------------------------------------------------------
 

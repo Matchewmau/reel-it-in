@@ -30,7 +30,11 @@ local function setStreaming()
 	if not STREAMING then
 		return
 	end
-	Workspace.ModelStreamingBehavior = Enum.ModelStreamingBehavior.Improved
+	-- Not settable from Edit-mode Luau in current Studio (Improved is the engine default
+	-- for new places); set it in Workspace properties if this place still shows Legacy.
+	pcall(function()
+		(Workspace :: any).ModelStreamingBehavior = (Enum :: any).ModelStreamingBehavior.Improved
+	end)
 	Workspace.StreamingMinRadius = 64
 	Workspace.StreamingTargetRadius = 512
 	Workspace.StreamOutBehavior = Enum.StreamOutBehavior.Opportunistic

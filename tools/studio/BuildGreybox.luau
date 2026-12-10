@@ -682,9 +682,10 @@ do
 		)
 	end
 
-	-- Entrance sign over the boardwalk where it reaches the ledge (posts on the deck).
+	-- Entrance sign over the boardwalk, 30 studs short of the ledge: far enough behind the
+	-- Thermal travel point (10 short) that the arrival camera looks past it, not into it.
 	local toPool = (springsPathTo - springsPathFrom).Unit
-	local gate = springsPathTo - toPool * 6
+	local gate = springsPathTo - toPool * 30
 	local facing = CFrame.lookAt(gate, gate - toPool) -- local -Z faces back down the boardwalk
 	for _, sign in { -1, 1 } do
 		part(
