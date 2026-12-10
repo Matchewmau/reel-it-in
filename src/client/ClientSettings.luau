@@ -18,6 +18,7 @@ export type Settings = {
 	waypointBeam: boolean,
 	rareBanners: boolean,
 	lowVfx: boolean,
+	reelAssist: boolean, -- Phase 2.2: read by the server when it builds the reel
 }
 
 export type SettingKey =
@@ -31,6 +32,7 @@ export type SettingKey =
 	| "waypointBeam"
 	| "rareBanners"
 	| "lowVfx"
+	| "reelAssist"
 
 local DEBOUNCE_SECONDS = 0.45
 
@@ -45,6 +47,7 @@ local DEFAULTS: Settings = {
 	waypointBeam = true,
 	rareBanners = true,
 	lowVfx = false,
+	reelAssist = false,
 }
 
 local ClientSettings = {}
@@ -148,6 +151,7 @@ function ClientSettings.ApplyServer(tbl: any)
 		"waypointBeam",
 		"rareBanners",
 		"lowVfx",
+		"reelAssist",
 	}
 	for _, key: SettingKey in keys do
 		local raw = tbl[key]

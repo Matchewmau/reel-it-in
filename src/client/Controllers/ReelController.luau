@@ -5,6 +5,11 @@
 -- zone right, release to let it drift left, keep the fish inside the zone to
 -- fill the bar. The server already knows what is on the line and only accepts
 -- this client's win/lose report if it is plausible (see FishingService).
+--
+-- Reel mastery (plan 2.2): each species moves with a personality the server sends
+-- in the Bite payload (Config/ReelProfiles), and a reel where the fish never left
+-- the zone is reported as a Perfect (Config/ReelMastery), which the server checks
+-- and rewards. The catch reveal escalates by rarity (plan 2.7, ReelMastery.Reveal).
 
 local ContextActionService = game:GetService("ContextActionService")
 local Debris = game:GetService("Debris")
@@ -25,7 +30,10 @@ local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
 local Baits = require(Shared.Config.Baits)
+local ReelProfiles = require(Shared.Config.ReelProfiles)
+local ReelMastery = require(Shared.Config.ReelMastery)
 
+local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local AudioController = require(script.Parent.AudioController)
 local CameraController = require(script.Parent.CameraController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
@@ -40,6 +48,9 @@ type BitePayload = {
 	speciesId: string,
 	rarity: Types.Rarity,
 	reel: ReelDifficulty,
+	motion: ReelProfiles.ReelMotion?, -- movement personality (absent from an older server)
+	combo: number?, -- current Perfect streak
+	assisted: boolean?, -- the reel assist setting shaped this reel
 }
 
 local Theme = Kit.Theme
@@ -49,7 +60,7 @@ local ZONE_ACCEL = 2.6 -- bar-lengths / s^2
 local ZONE_MAX_SPEED = 1.3
 local BITE_GRACE = 0.6 -- seconds before progress can drain
 local CLIENT_REEL_TIMEOUT = 60
-local RESULT_TIME = 8 -- Unattended catches are kept. Casting again keeps one immediately.
+-- Unattended catches are kept after ReelMastery.Reveal(...).hold seconds. Casting again keeps one immediately.
 local CATCH_CARD_DELAY = 0.80 -- Lets the 0.75s parabolic fish leap into raised hands finish cleanly.
 local CARD_SLIDE_TWEEN = TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local SINK_ACTION = "ReelItInReelSink"
@@ -58,6 +69,10 @@ local CAST_RETRY_GAP = 0.85 -- FishingService rate-limits Cast to one per 0.75 s
 local SNAP_STAMP_TIME = 0.75 -- seconds the "SNAP!" stamp is on screen
 local SNAP_TRAUMA = 0.3 -- camera shake when the line breaks
 local SNAP_RECENT_CAST = 3 -- seconds back to look for the bobber position
+local REVEAL_BURST_STAGGER = 0.12 -- seconds between the reveal's voxel bursts
+local REVEAL_BURST_RADIUS = 3 -- studs around the player the bursts ring out at
+local GLOW_IDLE_TRANSPARENCY = 0.72 -- rarity glow behind the specimen at rest
+local GLOW_PULSE_TRANSPARENCY = 0.4 -- ...and at the top of an Epic+ pulse
 
 local HOLD_KEYS: { [Enum.KeyCode]: boolean } = {
 	[Enum.KeyCode.Space] = true,
@@ -113,6 +128,8 @@ local reelFrame: Frame
 local reelTitle: TextLabel
 local reelBannerAccent: UIStroke
 local progressLabel: TextLabel
+local comboLabel: TextLabel
+local flawlessLabel: TextLabel
 local progressFill: Frame
 local progressGradient: UIGradient
 local track: Frame
@@ -149,6 +166,10 @@ local keepCaption: TextLabel
 -- Line snap stamp + blocked-cast fix-it prompt refs
 local snapLabel: TextLabel
 local snapScale: UIScale
+local perfectLabel: TextLabel
+local perfectScale: UIScale
+local perfectCombo: TextLabel
+local perfectSeq = 0
 local castHelp: Frame
 local castHelpScale: UIScale
 local castHelpText: TextLabel
@@ -164,6 +185,7 @@ local catchAutoSold = false -- the shown catch was sold to make backpack room
 local catchRevealSeq = 0
 local cardSlideTween: Tween? = nil
 local cardScaleTween: Tween? = nil
+local glowTween: Tween? = nil
 local selling = false
 local previousSelection: GuiObject? = nil
 
@@ -240,6 +262,11 @@ local function dismissCatch()
 		cardScaleTween:Cancel()
 		cardScaleTween = nil
 	end
+	if glowTween then
+		glowTween:Cancel()
+		glowTween = nil
+	end
+	previewGlow.BackgroundTransparency = GLOW_IDLE_TRANSPARENCY
 	if GuiService.SelectedObject == keepButton or GuiService.SelectedObject == sellButton then
 		GuiService.SelectedObject = if previousSelection and previousSelection.Parent then previousSelection else nil
 	end
@@ -313,6 +340,61 @@ local function celebrateCatch(rarityColor: Color3, count: number)
 	end
 end
 
+-- Short "PERFECT!" stamp (plus the combo and the weight it added) the moment the
+-- server confirms a Perfect. Same spot as the "SNAP!" stamp: they never overlap.
+local function playPerfectStamp(combo: number, bonus: number)
+	perfectSeq += 1
+	local seq = perfectSeq
+	local cfg = ReelMastery.PerfectStamp
+	local bonusText = `+{string.format("%.3g", bonus * 100)}% weight`
+	perfectCombo.Text = if combo >= 2 then `COMBO x{combo}  •  {bonusText}` else bonusText
+	perfectLabel.Visible = true
+	perfectLabel.TextTransparency = 0
+	perfectCombo.TextTransparency = 0
+	perfectLabel.Rotation = rng:NextNumber(-6, 6)
+	perfectScale.Scale = 0.5
+	TweenService:Create(perfectScale, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Scale = 1.08,
+	}):Play()
+	AudioController.Play(cfg.Sound, 1 + math.max(combo - 1, 0) * cfg.ComboPitchStep, cfg.Volume)
+
+	local fadeInfo =
+		TweenInfo.new(cfg.Time * 0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.In, 0, false, cfg.Time * 0.5)
+	TweenService:Create(perfectCombo, fadeInfo, { TextTransparency = 1 }):Play()
+	local fade = TweenService:Create(perfectLabel, fadeInfo, { TextTransparency = 1 })
+	fade.Completed:Once(function(playbackState: Enum.PlaybackState)
+		if playbackState == Enum.PlaybackState.Completed and perfectSeq == seq then
+			perfectLabel.Visible = false
+		end
+	end)
+	fade:Play()
+end
+
+-- The reveal's blocky bursts: one at the player's feet, the rest ringed around them.
+local function playRevealBursts(color: Color3, beat: ReelMastery.RevealBeat, lowVfx: boolean)
+	local bursts = if lowVfx then math.min(beat.bursts, 1) else beat.bursts
+	if bursts <= 0 or beat.cubes <= 0 then
+		return
+	end
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return
+	end
+	local cubes = if lowVfx then math.ceil(beat.cubes / 2) else beat.cubes
+	local feet = root.Position - Vector3.new(0, root.Size.Y * 0.5 + 2, 0)
+	for i = 1, bursts do
+		local offset = Vector3.zero
+		if i > 1 then
+			local angle = (i - 1) / math.max(bursts - 1, 1) * math.pi * 2 + rng:NextNumber(-0.3, 0.3)
+			offset = Vector3.new(math.cos(angle), 0, math.sin(angle)) * REVEAL_BURST_RADIUS
+		end
+		task.delay((i - 1) * REVEAL_BURST_STAGGER, function()
+			Effects.VoxelBurst(feet + offset, color, cubes, if i == 1 then 1.2 else 0.9)
+		end)
+	end
+end
+
 local function showCatch(response: { [string]: any })
 	local creature = response.creature :: Types.CreatureInstance
 	local species = Creatures.Get(creature.speciesId)
@@ -324,10 +406,15 @@ local function showCatch(response: { [string]: any })
 	local mutation = Mutations.Get(creature.mutation)
 
 	catchUid = creature.uid
+	local perfect = response.perfect == true
+	local combo = if type(response.combo) == "number" then response.combo else 0
+	local perfectBonus = if type(response.perfectBonus) == "number" then response.perfectBonus else 0
 	if creature.colossal then
 		cardBanner.Text = "★ COLOSSAL CATCH! ★"
 	elseif response.isNew then
 		cardBanner.Text = "YOU CAUGHT A NEW CREATURE!"
+	elseif perfect then
+		cardBanner.Text = if combo >= 2 then `★ PERFECT x{combo}! ★` else "★ PERFECT CATCH! ★"
 	else
 		cardBanner.Text = "YOU LANDED A CATCH!"
 	end
@@ -341,6 +428,9 @@ local function showCatch(response: { [string]: any })
 	local details = { `[{species.rarity}]`, Format.Weight(creature.weight) }
 	if creature.mutation ~= "Normal" then
 		table.insert(details, `{mutation.name} ×{mutation.multiplier}`)
+	end
+	if perfect then
+		table.insert(details, `Perfect +{string.format("%.3g", perfectBonus * 100)}%`)
 	end
 	cardDetail.Text = table.concat(details, "  •  ")
 	cardIncome.Text = `{Format.Rate(response.goldPerSec :: number)} in your pond`
@@ -374,26 +464,45 @@ local function showCatch(response: { [string]: any })
 	preview.Parent = cardPreview
 	ModelPreview.SetSpin(preview, true)
 
-	-- Play catch audio + FOV punch immediately as the fish erupts out of the water.
-	local isRarePlus = Rarities.IsAtLeast(species.rarity, "Rare")
-	local isEpicPlus = Rarities.IsAtLeast(species.rarity, "Epic")
-	local isLegendaryPlus = Rarities.IsAtLeast(species.rarity, "Legendary")
+	-- Rarity-escalated reveal (plan 2.7, ReelMastery.Reveal). The catch sound plays as
+	-- the fish erupts; the card lands when the 0.75 s leap into raised hands is over,
+	-- plus a held beat that grows with rarity. Rare+ land it with a flash, a sting and
+	-- blocky bursts; Commons slide straight in and are dismissed by the next cast.
+	local beat = ReelMastery.Reveal(species.rarity, creature.colossal)
+	local settings = ClientSettings.Get()
+	local accent = if creature.colossal and not Rarities.IsAtLeast(species.rarity, "Legendary")
+		then Theme.Gold
+		else info.color
 	AudioController.PlayCatchRarity(species.rarity)
-	if creature.colossal or isEpicPlus then
-		CameraController.PunchFOV(6, 0.35)
-		local flashColor = if creature.colossal and not isEpicPlus then Theme.Gold else info.color
-		CameraController.FlashScreen(flashColor, 0.22, 0.35)
+	if beat.buildup then
+		AudioController.Play(beat.buildup)
+	end
+	if perfect then
+		playPerfectStamp(combo, perfectBonus)
 	end
 
-	-- Keep the center unobstructed during the 0.75s leap into raised hands, then slide
-	-- the right-side CatchCard cleanly into view at 0.80s.
 	catchRevealSeq += 1
 	local mySeq = catchRevealSeq
 	card.Visible = false
-	task.delay(CATCH_CARD_DELAY, function()
+	task.delay(CATCH_CARD_DELAY + beat.pause, function()
 		if catchRevealSeq ~= mySeq or catchUid ~= creature.uid then
 			return
 		end
+
+		-- The landing beat (CameraController skips shake, punch and flash on Reduced Motion).
+		if beat.flash > 0 then
+			CameraController.FlashScreen(accent, beat.flash, 0.35)
+		end
+		if beat.fovPunch > 0 then
+			CameraController.PunchFOV(beat.fovPunch, 0.35)
+		end
+		if beat.trauma > 0 then
+			CameraController.AddTrauma(beat.trauma)
+		end
+		if beat.sting then
+			AudioController.Play(beat.sting, beat.stingPitch, beat.stingVolume)
+		end
+		playRevealBursts(accent, beat, settings.lowVfx)
 
 		local compact = Kit.IsCompact()
 		local targetY = if compact then 0.48 else 0.50
@@ -416,12 +525,28 @@ local function showCatch(response: { [string]: any })
 		slideTween:Play()
 		scaleTween:Play()
 
-		if creature.colossal or isLegendaryPlus then
-			celebrateCatch(if creature.colossal then Theme.Gold else info.color, 30)
-		elseif isRarePlus then
-			celebrateCatch(info.color, 20)
-		elseif response.isNew then
-			celebrateCatch(info.color, 14)
+		local confetti = math.max(beat.confetti, if response.isNew or perfect then 14 else 0)
+		if settings.lowVfx then
+			confetti = math.ceil(confetti / 2)
+		end
+		if confetti > 0 then
+			celebrateCatch(accent, confetti)
+		end
+
+		-- Epic+ keep a slow rarity glow breathing behind the specimen while the card is up.
+		if glowTween then
+			glowTween:Cancel()
+			glowTween = nil
+		end
+		previewGlow.BackgroundTransparency = GLOW_IDLE_TRANSPARENCY
+		if beat.glowPulse and not settings.reducedMotion then
+			local pulse = TweenService:Create(
+				previewGlow,
+				TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+				{ BackgroundTransparency = GLOW_PULSE_TRANSPARENCY }
+			)
+			glowTween = pulse
+			pulse:Play()
 		end
 
 		if string.find(UserInputService:GetLastInputType().Name, "Gamepad") then
@@ -430,7 +555,7 @@ local function showCatch(response: { [string]: any })
 		end
 
 		-- Unattended catches stay in the backpack. Leave the choice open for gamepad focus.
-		task.delay(RESULT_TIME, function()
+		task.delay(beat.hold, function()
 			if
 				catchRevealSeq == mySeq
 				and catchUid == creature.uid
@@ -486,7 +611,8 @@ local function playLineSnap()
 	fade:Play()
 end
 
-local function finishReel(success: boolean)
+-- `perfect`: the fish never left the zone (a claim the server checks; see FishingService).
+local function finishReel(success: boolean, perfect: boolean)
 	if state ~= "Reeling" then
 		return
 	end
@@ -506,7 +632,7 @@ local function finishReel(success: boolean)
 	if not success then
 		playLineSnap()
 	end
-	local response = Net.Invoke("ReelFinish", castId, success)
+	local response = Net.Invoke("ReelFinish", castId, success, success and perfect)
 	if response.ok and response.caught then
 		showCatch(response)
 	else
@@ -549,6 +675,29 @@ local function startReel(payload: BitePayload)
 	reelTitle.Text =
 		`REELING: {string.upper(if species then species.name else "Unknown")} ({string.upper(payload.rarity)})`
 	reelBannerAccent.Color = info.color
+	-- Movement personality (server-built, Config/ReelProfiles). Neutral when absent.
+	local motion = payload.motion
+	local motionName = if motion then motion.name else "STEADY"
+	local pauseChance = if motion then motion.pauseChance else 0
+	local pauseMin = if motion then motion.pauseMin else 0
+	local pauseMax = if motion then math.max(motion.pauseMin, motion.pauseMax) else 0
+	local edgeBias = if motion then motion.edgeBias else 0
+	local edgeBand = if motion then motion.edgeBand else 0
+	local zigzag = if motion then motion.zigzag else 0
+	local swayAmp = if motion then motion.swayAmp else 0
+	local swayFreq = if motion then motion.swayFreq else 0
+	local streak = if type(payload.combo) == "number" then payload.combo else 0
+	local comboBits = {}
+	if streak > 0 then
+		table.insert(comboBits, `COMBO x{streak}`)
+	end
+	if payload.assisted == true then
+		table.insert(comboBits, "ASSIST")
+	end
+	comboLabel.Text = table.concat(comboBits, " • ")
+	comboLabel.Visible = #comboBits > 0
+	flawlessLabel.Visible = true
+	flawlessLabel.TextTransparency = 0
 	zoneFrame.Size = UDim2.fromScale(reel.zoneSize, 1)
 	zoneFrame.BackgroundTransparency = 0.03
 	zoneStroke.Color = ZONE_EDGE_OUTSIDE
@@ -576,20 +725,48 @@ local function startReel(payload: BitePayload)
 	local wasInside = false
 	local wasLow = false
 	local markerScale = 1
+	local flawless = true -- the fish has not left the zone yet (a Perfect so far)
+	local lastTick = startedAt
+
+	-- Next spot the fish heads for, shaped by its personality: divers favour the
+	-- ends of the bar, zigzaggers cross to the other half, the rest wander.
+	local function pickTarget(): number
+		if rng:NextNumber() < edgeBias then
+			return if rng:NextNumber() < 0.5
+				then rng:NextNumber(0.04, 0.04 + edgeBand)
+				else rng:NextNumber(0.96 - edgeBand, 0.96)
+		end
+		if rng:NextNumber() < zigzag then
+			return if fishPos < 0.5 then rng:NextNumber(0.55, 0.96) else rng:NextNumber(0.04, 0.45)
+		end
+		return rng:NextNumber(0.04, 0.96)
+	end
 
 	reelConnection = RunService.RenderStepped:Connect(function(dt: number)
-		local elapsed = os.clock() - startedAt
+		local now = os.clock()
+		local elapsed = now - startedAt
+		-- Progress integrates wall-clock time, not dt, so a reel can never finish
+		-- sooner than its real duration (the server's Perfect check relies on it).
+		local step = math.max(now - lastTick, 0)
+		lastTick = now
 
-		-- Fish: wanders between random targets, sometimes dashing.
+		-- Fish: wanders between targets, sometimes dashing; lurkers and darters also
+		-- stop dead for a moment (a pause holds the current spot).
 		retargetIn -= dt
 		if retargetIn <= 0 then
-			local dash = rng:NextNumber() < reel.dashChance
-			fishTarget = rng:NextNumber(0.04, 0.96)
-			fishSpeed = reel.fishSpeed * (if dash then 2.2 else rng:NextNumber(0.5, 1))
-			retargetIn = rng:NextNumber(reel.retargetMin, reel.retargetMax)
+			if rng:NextNumber() < pauseChance then
+				fishTarget = fishPos
+				retargetIn = rng:NextNumber(pauseMin, math.max(pauseMax, pauseMin + 0.01))
+			else
+				local dash = rng:NextNumber() < reel.dashChance
+				fishTarget = pickTarget()
+				fishSpeed = reel.fishSpeed * (if dash then 2.2 else rng:NextNumber(0.5, 1))
+				retargetIn = rng:NextNumber(reel.retargetMin, reel.retargetMax)
+			end
 		end
 		fishPos += math.clamp(fishTarget - fishPos, -fishSpeed * dt, fishSpeed * dt)
-		local shownFish = math.clamp(fishPos + math.sin(elapsed * 18) * reel.thrash, 0, 1)
+		local sway = if swayAmp > 0 then math.sin(elapsed * math.pi * 2 * swayFreq) * swayAmp else 0
+		local shownFish = math.clamp(fishPos + math.sin(elapsed * 18) * reel.thrash + sway, 0, 1)
 
 		-- Player zone: hold accelerates right, release accelerates left.
 		zoneVel = math.clamp(
@@ -608,11 +785,15 @@ local function startReel(payload: BitePayload)
 
 		local inside = math.abs(shownFish - zonePos) <= half
 		if inside then
-			progress += reel.gainRate * dt
+			progress += reel.gainRate * step
 			CameraController.AddTrauma(math.min(dt, 0.05) * 0.18)
 		elseif elapsed > BITE_GRACE then
-			progress -= reel.drainRate * dt
+			progress -= reel.drainRate * step
 			CameraController.AddTrauma(math.min(dt, 0.05) * 0.18)
+		end
+		if flawless and not inside then
+			flawless = false
+			TweenService:Create(flawlessLabel, HOVER_TWEEN, { TextTransparency = 1 }):Play()
 		end
 
 		-- Micro-juice: crisp scale pop on entering the green zone + pulsing border glow.
@@ -654,12 +835,12 @@ local function startReel(payload: BitePayload)
 			wasLow = isLow
 			progressGradient.Color = if isLow then PROGRESS_LOW_GRADIENT else PROGRESS_HEALTHY_GRADIENT
 		end
-		progressLabel.Text = `Progress/Distance  {math.floor(clampedProgress * 100)}%`
+		progressLabel.Text = `{motionName}  •  {math.floor(clampedProgress * 100)}%`
 
 		if progress >= 1 then
-			task.spawn(finishReel, true)
+			task.spawn(finishReel, true, flawless)
 		elseif progress <= 0 or elapsed > CLIENT_REEL_TIMEOUT then
-			task.spawn(finishReel, false)
+			task.spawn(finishReel, false, false)
 		end
 	end)
 end
@@ -1145,6 +1326,36 @@ local function build()
 	)
 	progressLabel.TextColor3 = Color3.fromRGB(255, 224, 128)
 
+	-- Mastery row (plan 2.2): the Perfect streak / assist on the left, and a "PERFECT"
+	-- pip on the right that stays lit while the fish has never left the zone.
+	local sideWidth = if compact then 96 else 130
+	local rowY = if compact then 35 else 46
+	local rowH = if compact then 16 else 20
+	comboLabel = centeredText(
+		reelFrame,
+		"ComboStreak",
+		"",
+		UDim2.fromOffset(inset, rowY),
+		UDim2.fromOffset(sideWidth, rowH),
+		if compact then 11 else 13,
+		1.2
+	)
+	comboLabel.TextXAlignment = Enum.TextXAlignment.Left
+	comboLabel.TextColor3 = Color3.fromRGB(150, 232, 255)
+	comboLabel.Visible = false
+	flawlessLabel = centeredText(
+		reelFrame,
+		"PerfectPip",
+		"★ PERFECT",
+		UDim2.new(1, -(inset + sideWidth), 0, rowY),
+		UDim2.fromOffset(sideWidth, rowH),
+		if compact then 11 else 13,
+		1.2
+	)
+	flawlessLabel.TextXAlignment = Enum.TextXAlignment.Right
+	flawlessLabel.TextColor3 = Theme.Gold
+	flawlessLabel.Visible = false
+
 	-- Catch / Tension Track
 	local trackY = if compact then 54 else 70
 	local trackH = if compact then 28 else 36
@@ -1526,6 +1737,34 @@ local function build()
 	snapLabel.ZIndex = 8
 	snapScale = Instance.new("UIScale")
 	snapScale.Parent = snapLabel
+
+	-- "PERFECT!" stamp (plan 2.2), same spot as SNAP!, with the combo line under it.
+	perfectLabel = centeredText(
+		gui,
+		"PerfectStamp",
+		"PERFECT!",
+		UDim2.fromScale(0.5, 0.64),
+		UDim2.fromOffset(if compact then 220 else 300, if compact then 44 else 56),
+		if compact then 34 else 44,
+		2.5
+	)
+	perfectLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+	perfectLabel.TextColor3 = Theme.Gold
+	perfectLabel.Visible = false
+	perfectLabel.ZIndex = 8
+	perfectScale = Instance.new("UIScale")
+	perfectScale.Parent = perfectLabel
+	perfectCombo = centeredText(
+		perfectLabel,
+		"Combo",
+		"",
+		UDim2.new(0, -40, 1, -2),
+		UDim2.new(1, 80, 0, if compact then 18 else 22),
+		if compact then 14 else 17,
+		1.6
+	)
+	perfectCombo.TextColor3 = Color3.fromRGB(255, 244, 196)
+	perfectCombo.ZIndex = 8
 
 	-- Blocked-cast fix-it prompt: bottom-centre (where the line status sits), so it
 	-- stays clear of the thumbstick and jump corners on phones.

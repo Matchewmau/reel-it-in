@@ -555,6 +555,19 @@ function SettingsModal.Create(parentGui: ScreenGui): Handle
 	-- GAMEPLAY & VISUALS SECTION --------------------------------------------------------
 	addSectionHeader("GAMEPLAY & VISUALS")
 
+	-- Phase 2.2: the server reads this when it builds your next reel.
+	addToggleRow(
+		"ReelAssist",
+		"Reel Assist",
+		"Wider catch zone, calmer fish (Perfect pays half)",
+		function(s: Settings): boolean
+			return s.reelAssist
+		end,
+		function(on: boolean)
+			ClientSettings.Set("reelAssist", on)
+		end
+	)
+
 	addToggleRow(
 		"CameraShakeFlash",
 		"Camera Shake & Flash",

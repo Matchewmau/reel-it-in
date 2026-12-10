@@ -227,7 +227,10 @@ function Rarities.RefundsLostFishBait(baitRarity: Rarity): boolean
 end
 
 -- Shortest time a perfect player could land a fish of this difficulty.
--- The server uses this to reject impossible "instant win" reports.
+-- The server uses this to reject impossible "instant win" reports (with a 0.85x
+-- latency allowance), and as the floor for a Perfect claim with no allowance
+-- (Config/ReelMastery.Perfect). Movement personalities (Config/ReelProfiles) and the
+-- reel assist never change gainRate or startProgress, so they never move it.
 function Rarities.MinReelTime(reel: ReelDifficulty): number
 	return (1 - reel.startProgress) / reel.gainRate
 end

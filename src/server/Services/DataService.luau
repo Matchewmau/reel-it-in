@@ -74,6 +74,8 @@ local BOOLEAN_SETTING_KEYS: { [string]: boolean } = {
 	waypointBeam = true,
 	rareBanners = true,
 	lowVfx = true,
+	-- Phase 2.2
+	reelAssist = true,
 }
 
 local function defaultSettings(): PlayerSettings
@@ -88,6 +90,8 @@ local function defaultSettings(): PlayerSettings
 		waypointBeam = true,
 		rareBanners = true,
 		lowVfx = false,
+		-- Phase 2.2
+		reelAssist = false, -- opt-in (Config/ReelMastery.Assist)
 	}
 end
 

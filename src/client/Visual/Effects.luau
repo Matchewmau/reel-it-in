@@ -1,6 +1,7 @@
 --!strict
 -- Client-side world VFX: particle-driven splashes & bursts (zero cube part spam),
--- water ripples, dramatic rare-catch skybeams, and motion trail helpers.
+-- water ripples, dramatic rare-catch skybeams, blocky catch-reveal voxel bursts,
+-- and motion trail helpers.
 -- Strictly mobile-budgeted and purely cosmetic.
 
 local TweenService = game:GetService("TweenService")
@@ -529,6 +530,53 @@ function Effects.LineSnap(from: Vector3, to: Vector3)
 			Transparency = 1,
 		})
 	end
+end
+
+-- Blocky catch-reveal fountain (plan 2.7): `count` neon voxel cubes pop up and out of
+-- `position` in `color` (every third one white-hot), tumble and shrink away, plus a
+-- flat rarity ring on the ground. Matches the VoxelMorph look of the creatures.
+-- Budget: at most VOXEL_BURST_MAX cubes + 1 ring per call, all gone in < 0.9 s.
+local VOXEL_BURST_MAX = 24
+local voxelRng = Random.new()
+
+function Effects.VoxelBurst(position: Vector3, color: Color3, count: number, scale: number?)
+	local s = math.clamp(scale or 1, 0.4, 3)
+	local total = math.clamp(math.floor(count), 0, VOXEL_BURST_MAX)
+	if total <= 0 then
+		return
+	end
+	local folder = getFolder()
+	local hot = color:Lerp(Color3.new(1, 1, 1), 0.65)
+	for i = 1, total do
+		local cube = Instance.new("Part")
+		cube.Name = "RevealVoxel"
+		local size = voxelRng:NextNumber(0.22, 0.42) * s
+		cube.Size = Vector3.one * size
+		cube.CFrame = CFrame.new(position)
+			* CFrame.Angles(voxelRng:NextNumber(0, math.pi), voxelRng:NextNumber(0, math.pi), 0)
+		cube.Color = if i % 3 == 0 then hot else color
+		cube.Material = Enum.Material.Neon
+		cube.Anchored = true
+		cube.CanCollide = false
+		cube.CanQuery = false
+		cube.CanTouch = false
+		cube.CastShadow = false
+		cube.Parent = folder
+		local angle = (i / total) * math.pi * 2 + voxelRng:NextNumber(-0.3, 0.3)
+		local outward = Vector3.new(math.cos(angle), 0, math.sin(angle)) * voxelRng:NextNumber(1.8, 3.6) * s
+		local rise = Vector3.new(0, voxelRng:NextNumber(1.2, 3.8) * s, 0)
+		fling(cube, TweenInfo.new(voxelRng:NextNumber(0.55, 0.85), Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			CFrame = CFrame.new(position + outward + rise)
+				* CFrame.Angles(voxelRng:NextNumber(0, math.pi * 2), voxelRng:NextNumber(0, math.pi * 2), 0),
+			Size = Vector3.one * 0.04,
+			Transparency = 1,
+		})
+	end
+	local ring = makeRing("RevealRing", position, 1.2 * s, 0.12, color, Enum.Material.Neon, 0.15)
+	fling(ring, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.04, 9 * s, 9 * s),
+		Transparency = 1,
+	})
 end
 
 -- Attaches a crisp glowing Trail + Attachment pair to any BasePart (rod tips,

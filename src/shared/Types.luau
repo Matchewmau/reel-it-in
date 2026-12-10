@@ -124,6 +124,7 @@ export type PlayerSettings = {
 	waypointBeam: boolean,
 	rareBanners: boolean,
 	lowVfx: boolean,
+	reelAssist: boolean, -- Phase 2.2: wider zone, calmer fish, half Perfect reward (Config/ReelMastery.Assist)
 }
 
 -- Persisted player data (DataStore). Slot maps use string keys because
