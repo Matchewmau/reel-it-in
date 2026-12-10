@@ -32,6 +32,19 @@ type Props = { [string]: any }
 local HOVER_TWEEN = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local PRESS_TWEEN = TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
+local soundHandler: ((eventName: string) -> ())? = nil
+
+-- Optional UI audio callback registered by AudioController at startup (avoids circular deps).
+function Kit.SetSoundHandler(fn: ((eventName: string) -> ())?)
+	soundHandler = fn
+end
+
+local function emitSound(eventName: string)
+	if soundHandler then
+		soundHandler(eventName)
+	end
+end
+
 local function apply(instance: Instance, props: Props?)
 	if not props then
 		return
@@ -265,6 +278,16 @@ function Kit.Button(props: Props?): TextButton
 	button.TextSize = 14
 	apply(button, props)
 	Kit.Corner(button, 8)
+	button.MouseEnter:Connect(function()
+		if button.Interactable and UserInputService.MouseEnabled then
+			emitSound("UiHover")
+		end
+	end)
+	button.Activated:Connect(function()
+		if button.Interactable then
+			emitSound("UiClick")
+		end
+	end)
 	return button
 end
 
@@ -326,6 +349,44 @@ function Kit.AutoScale(gui: ScreenGui): UIScale
 		camera:GetPropertyChangedSignal("ViewportSize"):Connect(update)
 	end
 	return scale
+end
+
+-- The player's main input right now (UserInputService.PreferredInput, which
+-- follows hybrid devices; prefer it over TouchEnabled for prompt wording).
+export type InputKind = "Touch" | "Gamepad" | "KeyboardAndMouse"
+
+function Kit.PreferredInput(): InputKind
+	local preferred = UserInputService.PreferredInput
+	if preferred == Enum.PreferredInput.Touch then
+		return "Touch"
+	elseif preferred == Enum.PreferredInput.Gamepad then
+		return "Gamepad"
+	end
+	return "KeyboardAndMouse"
+end
+
+-- A small rounded action button sized for the current layout: at least
+-- Kit.Compact.ButtonHeight tall on compact screens.
+function Kit.ActionButton(props: Props?, color: Color3?, compactHeight: number?): TextButton
+	local base = color or Kit.Theme.Good
+	local button = Kit.Button(props)
+	button.Font = Kit.FontHeavy
+	button.TextColor3 = Color3.new(1, 1, 1)
+	button.AutoButtonColor = true
+	if Kit.IsCompact() then
+		local size = button.Size
+		button.Size = UDim2.new(
+			size.X.Scale,
+			size.X.Offset,
+			0,
+			math.max(size.Y.Offset, compactHeight or Kit.Compact.ButtonHeight)
+		)
+	end
+	Kit.Gradient(button, base, base:Lerp(Kit.Theme.PanelDark, 0.45))
+	Kit.Stroke(button, base:Lerp(Color3.new(1, 1, 1), 0.35), 1.5)
+	Kit.TextStroke(button, Kit.Theme.PanelDark, 1.3)
+	Kit.HoverScale(button, 1.04)
+	return button
 end
 
 return Kit

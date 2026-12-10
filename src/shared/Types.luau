@@ -2,7 +2,8 @@
 -- Shared type definitions. No runtime logic lives here.
 
 export type Rarity = "Common" | "Uncommon" | "Rare" | "Epic" | "Legendary" | "Mythic"
-export type Biome = "Freshwater" | "Saltwater"
+-- "Thermal" is the Hot Springs, the third biome (plan 3.2), opened by a Tide Reset (3.1).
+export type Biome = "Freshwater" | "Saltwater" | "Thermal"
 export type MutationId = "Normal" | "Albino" | "Golden" | "Bioluminescent" | "StormCharged" | "VoidTouched"
 export type WeatherId = "Clear" | "Rain" | "Storm"
 
@@ -15,6 +16,7 @@ export type CreatureInstance = {
 	mutation: MutationId,
 	colossal: boolean,
 	caughtAt: number,
+	locked: boolean?,
 }
 
 export type RodState = {
@@ -51,6 +53,181 @@ export type BestCatch = {
 	mutation: MutationId,
 }
 
+export type DailyState = {
+	streak: number,
+	lastClaimAt: number,
+	ladderVersion: number?, -- Phase 2.6: nil = version 1 (0-7 streak that wrapped and reset)
+}
+
+export type DailyRewardPreview = {
+	day: number,
+	gold: number,
+	baitId: string?,
+	baitAmount: number?,
+	freeRodPull: boolean?,
+	label: string,
+	-- Phase 2.6: `day` is the ladder day (1, 2, ... never resets)
+	week: number?,
+	weekDay: number?, -- 1-7
+	title: string?, -- e.g. "Captain's Chest" on day 7 of every week
+	baits: { { id: string, amount: number } }?,
+}
+
+export type DailyView = {
+	streak: number,
+	canClaim: boolean,
+	nextClaimAt: number,
+	rewardPreview: { DailyRewardPreview },
+	-- Phase 2.6: `streak` = ladder days claimed (never resets); rewardPreview = the next
+	-- 7 ladder days, starting with the next claim.
+	nextIn: number?, -- seconds until the next claim opens (0 when claimable)
+	nextDay: number?, -- the ladder day the next claim pays
+	goldMultiplier: number?, -- live Gold multiplier applied on claim (1 = none)
+}
+
+export type IndexSpeciesStat = {
+	count: number,
+	bestWeight: number,
+	mutations: { [string]: boolean },
+	colossal: boolean?, -- Phase 2.1: a Colossal of this species was caught (nil = never)
+}
+
+export type IndexSpeciesView = {
+	discovered: boolean,
+	count: number,
+	bestWeight: number,
+	mutations: { [string]: boolean },
+	-- Phase 2.1 Mutation Index (Config/MutationIndex.luau)
+	colossal: boolean?,
+	cells: number?, -- filled mutation cells (0..MutationIndex.CellCount)
+	tier: number?, -- 0 none, 1 Bronze, 2 Silver, 3 Gold
+}
+
+-- Phase 2.1: the species x mutation grid as a whole.
+export type MutationIndexView = {
+	cells: number,
+	totalCells: number,
+	colossal: number, -- species with a Colossal mark
+	bronze: number, -- species at Bronze or better
+	silver: number,
+	gold: number,
+	gridLuck: number, -- permanent Luck from tiers (before the cap)
+	milestoneLuck: number, -- permanent Luck from the discovery milestones
+	luckCap: number,
+	title: string?, -- highest title earned
+	nextTitle: string?,
+	nextTitleDescription: string?,
+	nextTitleProgress: number,
+	nextTitleGoal: number,
+}
+
+export type IndexMilestoneRewardView = {
+	gold: number,
+	baitId: string?,
+	baitCount: number?,
+	luckBonus: number,
+	freeRodPull: boolean?,
+}
+
+export type IndexMilestoneView = {
+	id: string,
+	title: string,
+	description: string,
+	progress: number,
+	goal: number,
+	completed: boolean,
+	claimed: boolean,
+	reward: IndexMilestoneRewardView,
+}
+
+export type IndexView = {
+	discoveredCount: number,
+	totalSpecies: number,
+	permanentLuck: number,
+	species: { [string]: IndexSpeciesView },
+	milestones: { IndexMilestoneView },
+	grid: MutationIndexView?, -- Phase 2.1
+}
+
+export type PlayerSettings = {
+	masterVolume: number,
+	sfxVolume: number,
+	ambienceVolume: number,
+	sfxEnabled: boolean,
+	ambienceEnabled: boolean,
+	reducedMotion: boolean,
+	floatingGold: boolean,
+	waypointBeam: boolean,
+	rareBanners: boolean,
+	lowVfx: boolean,
+	reelAssist: boolean, -- Phase 2.2: wider zone, calmer fish, half Perfect reward (Config/ReelMastery.Assist)
+}
+
+-- Phase 2.4: Friend Referral System state (ReferralService).
+export type ReferralState = {
+	referredBy: number, -- inviter's UserId from GetJoinData().ReferredByPlayerId; 0 = not referred
+	inviteeRewarded: boolean, -- this account's one-time invitee reward was paid
+	inviterRewards: number, -- referral rewards collected as an inviter (capped, Social.Referral)
+	credited: { [string]: boolean }, -- invitee UserIds (as strings) already paid out to this inviter
+}
+
+-- Phase 2.5: Experience Notifications opt-in state (NotificationService).
+export type NotifyState = {
+	promptedAt: number, -- os.time() the opt-in card was last shown; 0 = never
+}
+
+-- Phase 3.1: "Tide Reset" prestige (Config/Prestige.luau, PrestigeService).
+export type PrestigeState = {
+	level: number, -- Tide level = resets done
+	currency: number, -- unspent Tide Pearls
+	lifetimeSinceReset: number, -- Gold earned (every source) since the last reset; prices the next one
+	upgrades: { [string]: number }, -- Prestige.Upgrades id -> level bought
+	totalCurrencyEarned: number, -- every Pearl ever awarded (spent or not)
+	lastResetAt: number, -- os.time() of the last reset; 0 = never
+}
+
+-- What the owning client receives as `snapshot.prestige` (state + derived values).
+export type PrestigeView = {
+	level: number,
+	currency: number,
+	lifetimeSinceReset: number,
+	upgrades: { [string]: number },
+	totalCurrencyEarned: number,
+	pending: number, -- Pearls a reset would pay right now
+	canReset: boolean, -- the requirement is met (the server re-checks on the request)
+	requirement: string, -- plain-words requirement
+	nextPearlAt: number, -- lifetimeSinceReset at which `pending` goes up by one
+}
+
+-- Phase 3.3: cosmetic choices. The rod skin is only worn while the player is
+-- entitled to it (pass owned / Club active); the choice itself persists.
+export type CosmeticsState = {
+	rodSkin: string, -- Monetization.RodSkins key; "" = none
+}
+
+-- Phase 3.3: Angler's Club bookkeeping.
+export type ClubState = {
+	lastBaitDay: number, -- UTC day number (os.time() // 86400) of the last daily bait; 0 = never
+}
+
+-- Phase 3.3: the last offline payout, so a rewarded ad can pay it once more.
+export type LastOfflineState = {
+	gold: number,
+	at: number, -- os.time() of the payout; 0 = none
+	doubled: boolean,
+}
+
+-- What the Store needs from the snapshot (MonetizationService). Prices and items
+-- come from the GetStore remote; this is the small, frequently-changing part.
+export type StoreView = {
+	rodSkin: string, -- worn now ("" = none)
+	ownedSkins: { [string]: boolean },
+	ownedKeys: { [string]: boolean }, -- passes owned + "AnglersClub" while subscribed
+	club: boolean,
+	offlineDoubleGold: number, -- > 0 while an ad can double the last offline payout
+	offlineDoubleEndsIn: number, -- seconds left on that offer
+}
+
 -- Persisted player data (DataStore). Slot maps use string keys because
 -- DataStores and remotes both mangle sparse numeric keys.
 export type Profile = {
@@ -65,7 +242,10 @@ export type Profile = {
 	baits: { [string]: number },
 	equippedBait: string,
 	pity: { rod: number },
-	stats: { catches: number, heaviestKg: number, goldEarned: number },
+	-- Rod pulls paid for with Gold; prices the next pull (Rods.GetPullCost). Free and
+	-- Robux pulls don't count.
+	rodPullsBought: number,
+	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },
 	discovered: { [string]: boolean },
 	lastBlessAt: number,
 	lastSeen: number,
@@ -73,6 +253,19 @@ export type Profile = {
 	-- `counts` = lifetime totals per gameplay event; the guide chain reads them, so
 	-- anything a player did before a guide step unlocked still counts toward it.
 	quests: { day: number, daily: { QuestProgress }, step: number, counts: { [string]: number } },
+	daily: DailyState,
+	indexStats: { [string]: IndexSpeciesStat },
+	claimedIndexRewards: { [string]: boolean },
+	settings: PlayerSettings,
+	-- Phase 2.4/2.5
+	referral: ReferralState,
+	notify: NotifyState,
+	-- Phase 3.1
+	prestige: PrestigeState,
+	-- Phase 3.3 (MonetizationService)
+	cosmetics: CosmeticsState,
+	club: ClubState,
+	lastOffline: LastOfflineState,
 }
 
 -- What the owning client receives over StateSync (profile + derived values).
@@ -86,8 +279,10 @@ export type Snapshot = {
 	baits: { [string]: number },
 	equippedBait: string,
 	pity: { rod: number },
-	stats: { catches: number, heaviestKg: number, goldEarned: number },
+	rodPullsBought: number, -- price the shop shows: Rods.GetPullCost / Rods.GetMultiCost of this
+	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },
 	discovered: { [string]: boolean },
+	settings: PlayerSettings,
 	-- Added by PondService
 	plot: number,
 	maxSlots: number,
@@ -100,6 +295,25 @@ export type Snapshot = {
 	-- Added by QuestService
 	quests: { QuestView },
 	questResetIn: number,
+	-- Added by DailyRewardService
+	daily: DailyView?,
+	-- Added by IndexService
+	index: IndexView?,
+	-- Added by PrestigeService (Phase 3.1)
+	prestige: PrestigeView?,
+	-- Added by MonetizationService (Phase 3.3)
+	store: StoreView?,
+}
+
+-- All-time leaderboards (LeaderboardService). `value` is in display units:
+-- kg for "heaviest", Gold for "richest", a count for "mythics".
+export type LeaderboardBoardKey = "heaviest" | "richest" | "mythics"
+
+export type LeaderboardEntry = {
+	rank: number,
+	userId: number,
+	name: string,
+	value: number,
 }
 
 export type PondFish = {

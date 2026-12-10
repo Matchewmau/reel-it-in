@@ -4,7 +4,6 @@
 -- The server owns every number here. Clients only receive PondSync snapshots
 -- (for swimming visuals and inspection cards) and PondEvent VFX cues.
 
-local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -16,8 +15,12 @@ local Format = require(Shared.Util.Format)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
+local Prestige = require(Shared.Config.Prestige)
 
 local DataService = require(script.Parent.DataService)
+local SocialBonusService = require(script.Parent.SocialBonusService)
+local LiveConfigService = require(script.Parent.LiveConfigService)
+local MonetizationService = require(script.Parent.MonetizationService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
@@ -26,8 +29,7 @@ type CreatureInstance = Types.CreatureInstance
 
 type State = {
 	plot: number,
-	passes: { [string]: boolean },
-	passSlots: number,
+	passSlots: number, -- from MonetizationService.GetPondGrants (Robux passes)
 	goldAura: boolean,
 	income: PondConfig.IncomeBreakdown,
 	fishing: PondConfig.FishingModifiers,
@@ -36,6 +38,8 @@ type State = {
 	nextStarfall: number, -- 0 = no Leviathan timer running
 	nextSurge: number,
 	luckBuffUntil: number,
+	pendingIncome: number, -- passive gold paid since the last PondIncome report
+	nextIncomeReport: number, -- os.clock() deadline for the next report
 }
 
 local PondService = {}
@@ -165,7 +169,12 @@ function PondService.Recompute(player: Player)
 
 	state.auraCounts = PondConfig.GetActiveAuras(pond)
 	state.fishing = PondConfig.GetFishingModifiers(pond)
-	state.income = PondConfig.ComputeIncome(pond, { starfall = state.starfallUntil > now })
+	state.income = PondConfig.ComputeIncome(pond, {
+		starfall = state.starfallUntil > now,
+		-- Phase 3.1: Rising Tide. Scales the displayed rate, passive pay, offline pay and
+		-- every reward paid in "seconds of income" alike.
+		incomeMultiplier = Prestige.GetMultiplier(profile.prestige, "PondIncome"),
+	})
 
 	-- Aura timers start when the aura first appears. They are not reset by
 	-- re-slotting, so swapping a fish in and out can't fast-forward them.
@@ -204,6 +213,102 @@ function PondService.GetFishingBonuses(player: Player): FishingBonuses
 		weightBonus = state.fishing.weightBonus,
 		rarePlusBonus = state.fishing.rarePlusBonus,
 	}
+end
+
+-- Backpack overflow (used by FishingService) ------------------------------------------
+-- A full backpack never blocks fishing (improvement plan 1.7): when a catch takes
+-- the backpack past PondConfig.BackpackCap, the cheapest creature the player has
+-- not protected is sold for them at the Appraiser's price. Protected = locked
+-- (ToggleLock), slotted in the pond, or currently held / shown off.
+
+export type AutoSale = {
+	uid: string,
+	speciesId: string,
+	gold: number,
+}
+
+local function slottedSet(profile: Profile): { [string]: boolean }
+	local set: { [string]: boolean } = {}
+	for _, uid in profile.pond do
+		set[uid] = true
+	end
+	return set
+end
+
+-- False only when the backpack is full and every unslotted creature in it is
+-- locked: then a catch could only ever sell itself, so the cast stays blocked.
+function PondService.CanTakeCatch(player: Player): boolean
+	local profile = DataService.Get(player)
+	if not profile then
+		return false
+	end
+	if countBackpack(profile) < PondConfig.BackpackCap then
+		return true
+	end
+	local slotted = slottedSet(profile)
+	for uid, creature in profile.creatures do
+		if not slotted[uid] and creature.locked ~= true then
+			return true
+		end
+	end
+	return false
+end
+
+-- Call right after a catch (`newUid`) is added to the profile. If the backpack is
+-- now over the cap, sells one creature (the fresh catch included) and returns what
+-- was sold; nil when nothing needed selling. One sale per catch at most, so a
+-- backpack that was already over the cap never loses several fish at once.
+function PondService.AutoSellOverflow(player: Player, newUid: string): AutoSale?
+	local profile = DataService.Get(player)
+	if not profile or countBackpack(profile) <= PondConfig.BackpackCap then
+		return nil
+	end
+
+	local slotted = slottedSet(profile)
+	local heldUid = player:GetAttribute("HeldUid")
+	local pick: CreatureInstance? = nil
+	local pickValue = 0
+	for uid, creature in profile.creatures do
+		if slotted[uid] or creature.locked == true or uid == heldUid then
+			continue
+		end
+		local value = PondConfig.SellValue(creature)
+		local better = false
+		if not pick then
+			better = true
+		elseif value ~= pickValue then
+			better = value < pickValue
+		elseif (uid == newUid) ~= (pick.uid == newUid) then
+			-- On a tie, keep the fish that was just caught.
+			better = pick.uid == newUid
+		elseif creature.caughtAt ~= pick.caughtAt then
+			better = creature.caughtAt < pick.caughtAt
+		else
+			better = uid < pick.uid
+		end
+		if better then
+			pick = creature
+			pickValue = value
+		end
+	end
+	if not pick then
+		return nil
+	end
+
+	profile.creatures[pick.uid] = nil
+	-- The cheapest fish is picked on its base price; the payout takes the Tide Reset sell
+	-- upgrade and the live Gold multiplier like every other sale.
+	local paid = LiveConfigService.ScaleGold(Prestige.SellValue(profile.prestige, pick))
+	DataService.AddGold(player, paid)
+	DataService.MarkDirty(player)
+	GameEvents.Fire(player, "AutoSell", 1, { gold = paid, speciesId = pick.speciesId })
+
+	local species = Creatures.Get(pick.speciesId)
+	local mutationName = if pick.mutation ~= "Normal" then Mutations.Get(pick.mutation).name .. " " else ""
+	local name = mutationName .. (if species then species.name else "fish")
+	Net.Event("Notify"):FireClient(player, `Backpack full: sold {name} for {Format.Number(paid)} Gold`, "info")
+
+	return { uid = pick.uid, speciesId = pick.speciesId, gold = paid }
 end
 
 -- Aura ticks ----------------------------------------------------------------------
@@ -320,6 +425,51 @@ local function handleRemove(player: Player, slot: any): { [string]: any }
 	return { ok = true }
 end
 
+local function handleEquipBestPond(player: Player): { [string]: any }
+	if not RateLimiter.Check(player, "EquipBestPond", 0.5) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	local state = states[player]
+	if not profile or not state then
+		return fail("Still loading your data...")
+	end
+
+	local maxSlots = PondService.GetMaxSlots(player)
+	local all: { CreatureInstance } = {}
+	for _, creature in profile.creatures do
+		table.insert(all, creature)
+	end
+
+	table.sort(all, function(a: CreatureInstance, b: CreatureInstance): boolean
+		local incomeA = Creatures.BaseIncome(a)
+		local incomeB = Creatures.BaseIncome(b)
+		if incomeA ~= incomeB then
+			return incomeA > incomeB
+		end
+		if a.weight ~= b.weight then
+			return a.weight > b.weight
+		end
+		return a.uid < b.uid
+	end)
+
+	table.clear(profile.pond)
+	local placedCount = math.min(maxSlots, #all)
+	for slot = 1, placedCount do
+		profile.pond[tostring(slot)] = all[slot].uid
+	end
+
+	PondService.Recompute(player)
+	-- Firing PondSlotted also notifies ShowcaseService to stow a held fish if it was slotted.
+	GameEvents.Fire(player, "PondSlotted", placedCount)
+	GameEvents.Fire(player, "EquipBest", placedCount)
+	return {
+		ok = true,
+		placed = placedCount,
+		totalIncome = state.income.total,
+	}
+end
+
 local function handleBuySlot(player: Player): { [string]: any }
 	if not RateLimiter.Check(player, "BuySlot", 0.5) then
 		return fail("Slow down!")
@@ -339,7 +489,7 @@ local function handleBuySlot(player: Player): { [string]: any }
 
 	profile.slotsUnlocked = nextSlot
 	PondService.Recompute(player)
-	GameEvents.Fire(player, "BuySlot", 1, { slot = nextSlot })
+	GameEvents.Fire(player, "BuySlot", 1, { slot = nextSlot, cost = cost })
 	return { ok = true, slotsUnlocked = nextSlot }
 end
 
@@ -358,16 +508,103 @@ local function handleSell(player: Player, uid: any): { [string]: any }
 	if not creature then
 		return fail("You don't own that creature.")
 	end
+	if creature.locked == true then
+		return fail("Unlock this creature before selling it.")
+	end
 	if findSlotOf(profile, uid) then
 		return fail("Remove it from your pond before selling.")
 	end
 
-	local value = PondConfig.SellValue(creature)
+	local value = LiveConfigService.ScaleGold(Prestige.SellValue(profile.prestige, creature))
 	profile.creatures[uid] = nil
 	DataService.AddGold(player, value)
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "Sell", 1, { gold = value })
 	return { ok = true, gold = value }
+end
+
+local function handleToggleLock(player: Player, uid: any): { [string]: any }
+	if not RateLimiter.Check(player, "ToggleLock", 0.15) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(uid) ~= "string" then
+		return fail("Invalid request.")
+	end
+	local creature = profile.creatures[uid]
+	if not creature then
+		return fail("You don't own that creature.")
+	end
+
+	local nextLocked = not (creature.locked == true)
+	creature.locked = if nextLocked then true else nil
+	DataService.MarkDirty(player)
+	return { ok = true, uid = uid, locked = nextLocked }
+end
+
+local function handleSellBulk(player: Player, uids: any): { [string]: any }
+	if not RateLimiter.Check(player, "SellBulk", 0.35) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(uids) ~= "table" then
+		return fail("Invalid request.")
+	end
+
+	local maxEntries = PondConfig.BackpackCap
+	local seen: { [string]: boolean } = {}
+	local soldUids: { string } = {}
+	local processed = 0
+	local skippedLocked = 0
+	local totalGold = 0
+
+	for _, rawUid in uids do
+		processed += 1
+		if processed > maxEntries then
+			break
+		end
+		if type(rawUid) ~= "string" or seen[rawUid] then
+			continue
+		end
+		seen[rawUid] = true
+		local creature = profile.creatures[rawUid]
+		if not creature then
+			continue
+		end
+		if findSlotOf(profile, rawUid) then
+			continue
+		end
+		if creature.locked == true then
+			skippedLocked += 1
+			continue
+		end
+		totalGold += Prestige.SellValue(profile.prestige, creature)
+		table.insert(soldUids, rawUid)
+	end
+
+	local soldCount = #soldUids
+	if soldCount == 0 then
+		if skippedLocked > 0 then
+			return fail("All selected creatures are locked.")
+		end
+		return fail("No sellable creatures selected.")
+	end
+
+	for _, uid in soldUids do
+		profile.creatures[uid] = nil
+	end
+	totalGold = LiveConfigService.ScaleGold(totalGold)
+	DataService.AddGold(player, totalGold)
+	DataService.MarkDirty(player)
+	-- ShowcaseService listens for "Sell" and stows the held creature if it was sold.
+	GameEvents.Fire(player, "Sell", soldCount, { gold = totalGold })
+	return { ok = true, count = soldCount, gold = totalGold, skippedLocked = skippedLocked }
 end
 
 local function handleBless(player: Player, targetUserId: any): { [string]: any }
@@ -430,36 +667,11 @@ end
 
 -- Lifecycle -----------------------------------------------------------------------
 
-local function ownsPass(player: Player, passId: number): boolean
-	if passId == 0 then
-		return false
-	end
-	local ok, owns = pcall(function(): boolean
-		return MarketplaceService:UserOwnsGamePassAsync(player.UserId, passId)
-	end)
-	return ok and owns
-end
-
-local function applyPasses(state: State)
-	local slots = 0
-	local goldAura = false
-	for _, pass in PondConfig.Gamepasses do
-		if state.passes[pass.key] then
-			slots += pass.slots
-			goldAura = goldAura or pass.goldAura
-		end
-	end
+-- Pass slots and the Gold Aura come from MonetizationService (Config/Monetization).
+local function applyPasses(player: Player, state: State)
+	local slots, aura = MonetizationService.GetPondGrants(player)
 	state.passSlots = slots
-	state.goldAura = goldAura
-end
-
-local function refreshPasses(player: Player, state: State)
-	for _, pass in PondConfig.Gamepasses do
-		if ownsPass(player, pass.id) then
-			state.passes[pass.key] = true
-		end
-	end
-	applyPasses(state)
+	state.goldAura = aura
 end
 
 local function claimPlot(player: Player): number
@@ -489,9 +701,14 @@ local function grantOfflineEarnings(player: Player, profile: Profile, state: Sta
 	if away < cfg.MinSeconds then
 		return
 	end
-	local earned = math.floor(state.income.total * math.min(away, cfg.MaxSeconds) * cfg.Rate)
+	-- Phase 3.1: Still Waters raises the rate and the cap (Config/Prestige.luau keeps the
+	-- maxed rate at half of active income, so idling never beats playing).
+	local maxSeconds = cfg.MaxSeconds * Prestige.GetMultiplier(profile.prestige, "OfflineCap")
+	local rate = cfg.Rate * Prestige.GetMultiplier(profile.prestige, "OfflineRate")
+	local earned = LiveConfigService.ScaleGold(math.floor(state.income.total * math.min(away, maxSeconds) * rate))
 	if earned > 0 then
 		DataService.AddGold(player, earned)
+		GameEvents.Fire(player, "OfflineEarnings", 1, { gold = earned, awaySeconds = away })
 		Net.Event("Notify")
 			:FireClient(
 				player,
@@ -504,7 +721,6 @@ end
 local function onProfileLoaded(player: Player, profile: Profile)
 	local state: State = {
 		plot = claimPlot(player),
-		passes = {},
 		passSlots = 0,
 		goldAura = false,
 		income = PondConfig.ComputeIncome({}),
@@ -514,21 +730,28 @@ local function onProfileLoaded(player: Player, profile: Profile)
 		nextStarfall = 0,
 		nextSurge = 0,
 		luckBuffUntil = 0,
+		pendingIncome = 0,
+		nextIncomeReport = os.clock() + PondConfig.IncomeReportSeconds,
 	}
 	states[player] = state
 	player:SetAttribute("Plot", state.plot)
 	setPlotOwner(state.plot, player)
 
+	applyPasses(player, state)
 	PondService.Recompute(player)
 	grantOfflineEarnings(player, profile, state)
+	-- Pass ownership is checked by MonetizationService (web calls, off the load path);
+	-- OnEntitlementsChanged below applies it when it lands.
+end
 
-	-- Gamepass checks are web calls; don't hold up the rest of the load.
-	task.spawn(function()
-		refreshPasses(player, state)
-		if states[player] == state and state.passSlots > 0 then
-			PondService.Recompute(player)
-		end
-	end)
+-- Reports the passive income paid since the last report (see PondConfig.IncomeReportSeconds).
+local function flushIncomeReport(player: Player, state: State)
+	local gold = math.floor(state.pendingIncome)
+	state.pendingIncome -= gold
+	state.nextIncomeReport = os.clock() + PondConfig.IncomeReportSeconds
+	if gold > 0 then
+		GameEvents.Fire(player, "PondIncome", 1, { gold = gold })
+	end
 end
 
 local function onProfileReleasing(player: Player, _profile: Profile)
@@ -536,6 +759,7 @@ local function onProfileReleasing(player: Player, _profile: Profile)
 	if not state then
 		return
 	end
+	flushIncomeReport(player, state)
 	states[player] = nil
 	if plotOwners[state.plot] == player then
 		plotOwners[state.plot] = nil
@@ -581,8 +805,11 @@ function PondService.Init()
 
 	Net.Handle("PondPlace", handlePlace)
 	Net.Handle("PondRemove", handleRemove)
+	Net.Handle("EquipBestPond", handleEquipBestPond)
 	Net.Handle("BuySlot", handleBuySlot)
 	Net.Handle("SellCreature", handleSell)
+	Net.Handle("SellBulk", handleSellBulk)
+	Net.Handle("ToggleLock", handleToggleLock)
 	Net.Handle("Bless", handleBless)
 	Net.Handle("GetPonds", function(_player: Player): { [string]: any }
 		local ponds: { Types.PondSnapshot } = {}
@@ -607,30 +834,27 @@ function PondService.Start()
 				if profile then
 					tickAuras(player, state, profile, now)
 					if state.income.total > 0 then
-						DataService.AddGold(player, state.income.total * dt)
+						local mult = SocialBonusService.GetGoldMultiplier(player)
+							* LiveConfigService.GetGoldMultiplier()
+						local earned = state.income.total * mult * dt
+						DataService.AddGold(player, earned)
+						state.pendingIncome += earned
+					end
+					if now >= state.nextIncomeReport then
+						flushIncomeReport(player, state)
 					end
 				end
 			end
 		end
 	end)
 
-	-- Grant straight from the purchase event: UserOwnsGamePassAsync is cached and
-	-- can still report false right after a purchase.
-	MarketplaceService.PromptGamePassPurchaseFinished:Connect(
-		function(player: Player, passId: number, purchased: boolean)
-			local state = states[player]
-			if not purchased or not state or passId == 0 then
-				return
-			end
-			for _, pass in PondConfig.Gamepasses do
-				if pass.id == passId then
-					state.passes[pass.key] = true
-					applyPasses(state)
-					PondService.Recompute(player)
-				end
-			end
+	MonetizationService.OnEntitlementsChanged(function(player: Player)
+		local state = states[player]
+		if state then
+			applyPasses(player, state)
+			PondService.Recompute(player)
 		end
-	)
+	end)
 end
 
 return PondService

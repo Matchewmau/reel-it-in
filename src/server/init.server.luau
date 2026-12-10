@@ -14,14 +14,25 @@ local Services = script.Services
 -- Order matters for Start(): DataService fires profile-loaded callbacks that the
 -- other services register during Init().
 local ordered: { { Init: () -> (), Start: () -> () } } = {
+	require(Services.LiveConfigService),
+	require(Services.SocialBonusService),
 	require(Services.WeatherService),
 	require(Services.PondService),
+	require(Services.IndexService),
 	require(Services.FishingService),
+	require(Services.PrestigeService), -- Phase 3.1 Tide Reset
 	require(Services.GachaService),
+	require(Services.MonetizationService), -- after Pond/Gacha: owns ProcessReceipt and passes
 	require(Services.TravelService),
 	require(Services.QuestService),
+	require(Services.DailyRewardService),
 	require(Services.BestCatchService),
+	require(Services.LeaderboardService),
 	require(Services.ShowcaseService),
+	require(Services.CoopService),
+	require(Services.ReferralService),
+	require(Services.NotificationService),
+	require(Services.AnalyticsBridgeService),
 	require(Services.DevService),
 	require(Services.DataService),
 }

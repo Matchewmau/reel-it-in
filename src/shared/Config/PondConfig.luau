@@ -29,6 +29,9 @@ export type AuraDef = {
 
 export type IncomeModifiers = {
 	starfall: boolean?,
+	-- Phase 3.1: permanent Tide Reset multiplier (Prestige.GetMultiplier(state, "PondIncome")).
+	-- Scales perSlot and total only; pondMultiplier stays the aura multiplier.
+	incomeMultiplier: number?,
 }
 
 export type IncomeBreakdown = {
@@ -68,36 +71,33 @@ local GDD_SLOT_COSTS: { [number]: number } = {
 -- prices, while the GDD's own target is ~5-10 minutes for slot 4 alone. Rather
 -- than shrink the gold/sec numbers players see on every fish, all slot prices
 -- are multiplied by one factor, which preserves the GDD's price ratios.
--- Simulated starter-rod pacing at 150x: slot 4 ~6 min, 5 ~12 min, 6 ~24 min,
--- 7 ~50 min, 8 ~1h45m. Re-run the sim after changing this or any income value.
 PondConfig.PriceScale = 150
+-- Phase 1.4: slots past LateGrowthFrom also grow by LateGrowth per slot, on top of
+-- the GDD's own ~5x steps (Pecorella: costs must outgrow income to make a wall).
+-- At 150x alone slot 8 cost 37.5M and was bought at ~1.2 h, while pond income grows
+-- ~5x per slot plus every rod upgrade. Slots 4-5 are untouched, so the first session
+-- is as fast as before (slot 4 ~4 min, slot 5 ~8 min).
+--   cost(slot) = GDD(slot) x PriceScale x LateGrowth ^ max(0, slot - LateGrowthFrom + 1)
+-- Slots 6 / 7 / 8 cost 3.42M / 32.5M / 257M (were 1.8M / 9M / 37.5M). Sim, 85% reel:
+-- slot 6 ~19 min, 7 ~52 min, 8 ~2.3-2.6 h (was ~16 min / ~34 min / ~1.2 h); starter
+-- rod only (economy.luau): slot 8 ~3 h. Re-run
+-- tools/sim/economy.luau and tools/sim/longhorizon.luau after changing this or any
+-- income value.
+PondConfig.LateGrowthFrom = 6
+PondConfig.LateGrowth = 1.9 -- GDD/first pass: 1 (no extra growth)
 
 local slotCosts: { [number]: number } = {}
 for slot, cost in GDD_SLOT_COSTS do
-	slotCosts[slot] = cost * PondConfig.PriceScale
+	local lateSteps = math.max(0, slot - PondConfig.LateGrowthFrom + 1)
+	local raw = cost * PondConfig.PriceScale * PondConfig.LateGrowth ^ lateSteps
+	-- Three significant figures, so prices read cleanly in the UI.
+	local magnitude = 10 ^ math.max(0, math.floor(math.log10(raw)) - 2)
+	slotCosts[slot] = math.floor(raw / magnitude + 0.5) * magnitude
 end
 PondConfig.SlotCosts = slotCosts
 
--- Gamepasses. Id 0 = not yet created in Creator Hub (ownership checks skipped).
-PondConfig.Gamepasses = {
-	{
-		key = "PondExpansionI",
-		name = "Pond Expansion I",
-		id = 0,
-		robux = 199,
-		slots = 2,
-		goldAura = false,
-	},
-	{
-		key = "MasterAquarium",
-		name = "Master Aquarium Expansion",
-		id = 0,
-		robux = 499,
-		slots = 2,
-		goldAura = true, -- cosmetic gold aura VFX on the pond
-	},
-}
-
+-- Robux pond passes (Pond Expansion I, Master Aquarium) live in Config/Monetization
+-- with every other paid item; MaxSlots leaves room for both (+2 each).
 PondConfig.MaxSlots = PondConfig.MaxGoldSlots + 4
 
 -- Selling -------------------------------------------------------------------------
@@ -113,6 +113,12 @@ PondConfig.Offline = {
 	Rate = 0.25,
 	MinSeconds = 120,
 }
+
+-- Passive income is paid every second but reported to GameEvents (and from there to
+-- AnalyticsService) in batches: AnalyticsService allows 120 + 20 x CCU calls a minute
+-- for the whole server, so one call per player per minute keeps the largest gold
+-- source visible on the Economy dashboard without crowding out other events.
+PondConfig.IncomeReportSeconds = 60
 
 -- Social --------------------------------------------------------------------------
 
@@ -245,10 +251,14 @@ function PondConfig.ComputeIncome(pond: { [number]: CreatureInstance }, modifier
 		pondMultiplier *= PondConfig.Auras.CosmicTide.starfallMultiplier :: number
 	end
 
+	local prestigeMultiplier = if modifiers and modifiers.incomeMultiplier then modifiers.incomeMultiplier else 1
 	local perSlot: { [number]: number } = {}
 	local total = 0
 	for slot, creature in pond do
-		local income = Creatures.BaseIncome(creature) * (1 + (adjacency[slot] or 0)) * pondMultiplier
+		local income = Creatures.BaseIncome(creature)
+			* (1 + (adjacency[slot] or 0))
+			* pondMultiplier
+			* prestigeMultiplier
 		perSlot[slot] = income
 		total += income
 	end

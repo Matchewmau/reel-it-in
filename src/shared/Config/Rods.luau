@@ -134,11 +134,11 @@ Rods.Stars = {
 
 -- Gacha -------------------------------------------------------------------------
 
-export type ProductDef = {
-	key: string,
-	id: number, -- developer product id; 0 = not yet created in Creator Hub (purchases disabled)
-	pulls: number,
-	guaranteeEpic: boolean,
+-- One outcome of a shrine pull, for the odds disclosure (Rods.GetPullOdds).
+export type PullOdds = {
+	rodId: string,
+	rarity: Rarity,
+	pct: number, -- percent; a table's entries sum to 100
 }
 
 -- Published odds (percent). Shown in the shop UI.
@@ -151,23 +151,97 @@ local GACHA_WEIGHTS: { [Rarity]: number } = {
 	Mythic = 0.3,
 }
 
-local PRODUCTS: { ProductDef } = {
-	{ key = "GuaranteedEpicPull", id = 0, pulls = 1, guaranteeEpic = true },
-	{ key = "LuckyMultiPull", id = 0, pulls = 10, guaranteeEpic = true },
+-- Shard fusion at the Rod Shrine: buy one shard for an owned rod with Gold instead
+-- of waiting for duplicates. Not in the GDD (see "GDD deviations" in CLAUDE.md).
+--
+-- Phase 1.4 reprice (Pecorella: exponential costs make walls; flat costs collapse).
+-- Was `10_000 x stars x rarity order`, which maxed all six rods for ~20.6M Gold, less
+-- than pond slot 8 and gone by hour ~1.3 (tools/sim/longhorizon.luau). Now each shard
+-- costs BaseCost x RarityGrowth^(rarity order - 1) x StarGrowth^(stars - 1), so the
+-- per-star stage cost (shards x price) grows 8x per star and 3.5x per rarity:
+--   Common  shard  20k / 80k / 320k / 1.28M   (all stars ~23M, was ~0.98M)
+--   Mythic  shard 10.5M / 42M / 168M / 672M   (all stars ~12.3B, was ~5.88M)
+--   all six rods to max stars ~17.2B Gold, ~11 h of hour-10 income (was ~20.6M).
+-- The Common ★1 shard stays near its old price (10k -> 20k), so early fusion is still
+-- an option; the cost lands on high stars of high-rarity rods, the long tail.
+Rods.Fusion = {
+	BaseCost = 20_000, -- was 10_000 (first pass, linear in stars and rarity)
+	RarityGrowth = 3.5, -- x per rarity tier above Common (was x rarity order, linear)
+	StarGrowth = 4, -- x per star above 1 (was x stars, linear); shards per star double too
 }
 
+-- Rounds to three significant figures so prices read cleanly in the UI.
+local function roundPrice(value: number): number
+	if value < 1000 then
+		return math.floor(value + 0.5)
+	end
+	local magnitude = 10 ^ (math.floor(math.log10(value)) - 2)
+	return math.floor(value / magnitude + 0.5) * magnitude
+end
+
+function Rods.FuseCost(def: RodDef, stars: number): number
+	local fusion = Rods.Fusion
+	local tier = Rarities.Info[def.rarity].order - 1
+	local star = math.clamp(stars, 1, Rods.Stars.Max) - 1
+	return roundPrice(fusion.BaseCost * fusion.RarityGrowth ^ tier * fusion.StarGrowth ^ star)
+end
+
 Rods.Gacha = {
-	-- First-pass prices (the GDD sets none): one pull costs a third of pond slot 4,
-	-- so the first "slot or rod?" choice lands around minute 3-6. Star upgrades
-	-- (30 duplicates per rod) are the long-tail Gold sink. Needs live tuning.
-	PullCost = 25_000,
+	-- Gold pull price grows geometrically with the Gold pulls this player has bought
+	-- (Pecorella's cost_next = base x r^owned), up to a ceiling:
+	--   price(n) = min(PullCostCap, PullCost x PullGrowth^n), n = profile.rodPullsBought
+	-- Was a flat 25k (GDD: none). At hour one that was under a second of pond income,
+	-- so a greedy player made ~280 pulls and owned the Mythic rod by ~1.2 h
+	-- (tools/sim/longhorizon.luau). Pull 1 still costs 25k, so the guide's "pull a rod"
+	-- step and the first-session "slot or rod?" choice are unchanged.
+	-- The ceiling keeps the Mythic reachable for unlucky players. Odds and pity are
+	-- unchanged, so the Mythic comes ~0.31% per pull: the median player needs ~220
+	-- pulls and 10% need 740+. An uncapped geometric price would wall those players
+	-- out for good; at the cap (reached at pull ~143) each pull costs fixed Gold, so
+	-- progress turns linear in play time instead of stopping.
+	-- Sim (longhorizon, 85% reel, slots first): slot 8 ~2.3-2.6 h, every rod up to
+	-- Legendary within ~15 min after it, Mythic median ~9-13 h (p25 ~3.5 h, p90 ~35 h
+	-- over 200 runs x 40 h); hour 4-10 the next pull costs 4-6 min of income.
+	-- Free pulls (Day 7 login, Index completion) and Robux pulls don't advance n, so a
+	-- free pull is always worth the current price.
+	PullCost = 25_000, -- price of the first Gold pull (unchanged)
+	PullGrowth = 1.06, -- x per Gold pull bought (was 1: flat)
+	PullCostCap = 100_000_000, -- ceiling: ~4-6 min of hour 6-10 income
 	MultiCount = 10,
-	MultiCost = 225_000, -- 10% multi-pull discount
+	MultiDiscount = 0.10, -- 10-pull costs the next 10 single prices less 10% (unchanged)
 	-- Pity: an Epic+ rod is guaranteed once this many pulls pass without one.
 	PityThreshold = 40,
 	RarityWeights = GACHA_WEIGHTS,
-	Products = PRODUCTS,
+	-- Robux shrine pulls live in Config/Monetization (GuaranteedEpicPull, LuckyMultiPull).
 }
+
+-- Price of the next single Gold pull after `pullsBought` Gold pulls.
+function Rods.GetPullCost(pullsBought: number): number
+	local gacha = Rods.Gacha
+	local n = math.max(0, math.floor(pullsBought))
+	return math.min(gacha.PullCostCap, roundPrice(gacha.PullCost * gacha.PullGrowth ^ n))
+end
+
+-- Price of a MultiCount pull after `pullsBought` Gold pulls: the next MultiCount
+-- single prices, less MultiDiscount.
+function Rods.GetMultiCost(pullsBought: number): number
+	local gacha = Rods.Gacha
+	local total = 0
+	for offset = 0, gacha.MultiCount - 1 do
+		total += Rods.GetPullCost(pullsBought + offset)
+	end
+	return roundPrice(total * (1 - gacha.MultiDiscount))
+end
+
+-- Price of `count` Gold pulls (1 or MultiCount; anything else is invalid -> nil).
+function Rods.GetPullBatchCost(pullsBought: number, count: number): number?
+	if count == 1 then
+		return Rods.GetPullCost(pullsBought)
+	elseif count == Rods.Gacha.MultiCount then
+		return Rods.GetMultiCost(pullsBought)
+	end
+	return nil
+end
 
 local rodsByRarity: { [Rarity]: { RodDef } } = {}
 for _, def in Rods.Defs do
@@ -216,6 +290,61 @@ function Rods.RollPull(rng: Random, pity: number, guaranteeEpic: boolean?): (str
 
 	local newPity = if Rarities.IsAtLeast(rarity, "Epic") then 0 else pity + 1
 	return def.id, newPity
+end
+
+-- Odds of the next pull, from the same weights and pools RollPull uses, so the
+-- disclosure can never drift from the roll. `pity` = pulls since the last Epic+;
+-- when the next pull is the pity pull (or a guaranteed one) only Epic+ remains.
+function Rods.GetPullOdds(pity: number, guaranteeEpic: boolean?): { PullOdds }
+	local forceEpic = guaranteeEpic == true or pity + 1 >= Rods.Gacha.PityThreshold
+	local total = 0
+	for _, candidate: Rarity in Rarities.Order do
+		if rodsByRarity[candidate] and (not forceEpic or Rarities.IsAtLeast(candidate, "Epic")) then
+			total += GACHA_WEIGHTS[candidate]
+		end
+	end
+	local odds: { PullOdds } = {}
+	for _, candidate: Rarity in Rarities.Order do
+		local pool = rodsByRarity[candidate]
+		if pool and (not forceEpic or Rarities.IsAtLeast(candidate, "Epic")) then
+			local each = GACHA_WEIGHTS[candidate] / total * 100 / #pool
+			for _, def in pool do
+				table.insert(odds, { rodId = def.id, rarity = candidate, pct = each })
+			end
+		end
+	end
+	return odds
+end
+
+-- Chance (0-1) that an unforced pull is Epic or better.
+function Rods.EpicPlusChance(): number
+	local total, epic = 0, 0
+	for _, candidate: Rarity in Rarities.Order do
+		if rodsByRarity[candidate] then
+			total += GACHA_WEIGHTS[candidate]
+			if Rarities.IsAtLeast(candidate, "Epic") then
+				epic += GACHA_WEIGHTS[candidate]
+			end
+		end
+	end
+	return if total > 0 then epic / total else 0
+end
+
+-- Long-run ("consolidated") Epic+ rate per pull with pity included, as a fraction.
+-- The wait for the next Epic+ is capped at PityThreshold pulls, so the mean wait is
+-- sum_{k=0}^{T-1} (1-p)^k = (1 - (1-p)^T) / p and the consolidated rate is its inverse.
+function Rods.ConsolidatedEpicRate(): number
+	local p = Rods.EpicPlusChance()
+	local threshold = Rods.Gacha.PityThreshold
+	if p <= 0 then
+		return 1 / threshold
+	end
+	return p / (1 - (1 - p) ^ threshold)
+end
+
+-- Pulls left until the pity guarantee (1 = the next pull is guaranteed Epic+).
+function Rods.PullsUntilPity(pity: number): number
+	return math.max(1, Rods.Gacha.PityThreshold - pity)
 end
 
 -- Adds one duplicate shard to an owned rod, levelling stars as thresholds are met.

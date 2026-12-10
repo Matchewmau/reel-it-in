@@ -6,6 +6,7 @@ local Types = require(script.Parent.Parent.Types)
 local Rarities = require(script.Parent.Rarities)
 local Mutations = require(script.Parent.Mutations)
 local Weighted = require(script.Parent.Parent.Util.Weighted)
+local Seasons = require(script.Parent.Seasons)
 
 type Rarity = Types.Rarity
 type Biome = Types.Biome
@@ -129,6 +130,81 @@ local SPECIES: { Species } = {
 		palette = { primary = rgb(40, 170, 120), secondary = rgb(190, 240, 200), accent = rgb(255, 208, 70) },
 	},
 
+	-- Second species per Freshwater tier (plan 3.2). Each differs from its tier sibling
+	-- in silhouette and in what it pays: income (baseGold), bragging weight (baseWeight)
+	-- or its aura, so catching both is a real collection goal rather than a reskin.
+	-- A rarity roll picks uniformly between the in-season species of its tier.
+	{
+		id = "ReedLoach",
+		name = "Reed Loach",
+		rarity = "Common",
+		biome = "Freshwater",
+		baseWeight = 0.15,
+		baseGold = 3, -- Minnow 2
+		length = 1.9,
+		description = "Whiskered bottom-wriggler that hides in the reeds.",
+		palette = { primary = rgb(132, 112, 70), secondary = rgb(214, 196, 150), accent = rgb(70, 58, 36) },
+	},
+	{
+		id = "SunburstPerch",
+		name = "Sunburst Perch",
+		rarity = "Uncommon",
+		biome = "Freshwater",
+		baseWeight = 1.2,
+		baseGold = 14, -- Koi 10
+		length = 2.2,
+		description = "Tall golden disc with a crest of fiery spines.",
+		palette = { primary = rgb(240, 196, 60), secondary = rgb(255, 236, 170), accent = rgb(222, 84, 40) },
+	},
+	{
+		-- Seasonal: in the water every other week (Config/Seasons.luau).
+		id = "BrambleSturgeon",
+		name = "Bramble Sturgeon",
+		rarity = "Rare",
+		biome = "Freshwater",
+		baseWeight = 90, -- Gar 30: the heavyweight of the tier (Heaviest board flex)
+		baseGold = 30, -- Gar 36: pays a little less, weighs three times as much
+		length = 6.2,
+		description = "Ancient armoured giant. Runs upriver to spawn every other week.",
+		palette = { primary = rgb(96, 90, 80), secondary = rgb(214, 204, 180), accent = rgb(236, 226, 196) },
+	},
+	{
+		id = "GlowmossTurtle",
+		name = "Glowmoss Turtle",
+		rarity = "Epic",
+		biome = "Freshwater",
+		baseWeight = 25,
+		baseGold = 120, -- Axolotl 140; carries Lure Light where the Axolotl has Regeneration
+		length = 3.4,
+		aura = "LureLight",
+		description = "Its mossy shell sprouts glowing mushrooms that draw rare fish close.",
+		palette = { primary = rgb(88, 120, 72), secondary = rgb(206, 196, 140), accent = rgb(150, 255, 170) },
+	},
+	{
+		id = "AuricArowana",
+		name = "Auric Arowana",
+		rarity = "Legendary",
+		biome = "Freshwater",
+		baseWeight = 14,
+		baseGold = 900, -- Catfish 600: the earner of the Freshwater Legendaries
+		length = 6.4,
+		aura = "TidalHarmony",
+		description = "Gold-plated leaper with an upturned jaw. Thrives in a varied pond.",
+		palette = { primary = rgb(232, 180, 60), secondary = rgb(255, 232, 150), accent = rgb(200, 60, 40) },
+	},
+	{
+		id = "LotusElder",
+		name = "Lotus Elder",
+		rarity = "Mythic",
+		biome = "Freshwater",
+		baseWeight = 320,
+		baseGold = 2600, -- Dragon 3000; its Cosmic Tide starfall doubles the whole pond
+		length = 8.5,
+		aura = "CosmicTide",
+		description = "A giant river salamander older than the falls, with a lotus garden on its brow.",
+		palette = { primary = rgb(84, 92, 104), secondary = rgb(150, 150, 140), accent = rgb(255, 150, 210) },
+	},
+
 	-- Saltwater (Ocean Pier) --------------------------------------------------------
 	{
 		id = "Clownfish",
@@ -199,6 +275,153 @@ local SPECIES: { Species } = {
 		description = "A star-flecked titan that calls down Starfall on its pond.",
 		palette = { primary = rgb(24, 26, 70), secondary = rgb(110, 90, 220), accent = rgb(255, 236, 160) },
 	},
+
+	-- Second species per Saltwater tier (plan 3.2).
+	{
+		id = "CoralShrimp",
+		name = "Coral Shrimp",
+		rarity = "Common",
+		biome = "Saltwater",
+		baseWeight = 0.08,
+		baseGold = 2, -- Clownfish 3
+		length = 1.5,
+		description = "Candy-striped reef cleaner with whip-long antennae.",
+		palette = { primary = rgb(232, 70, 60), secondary = rgb(255, 196, 176), accent = rgb(255, 250, 245) },
+	},
+	{
+		id = "PlumedLionfish",
+		name = "Plumed Lionfish",
+		rarity = "Uncommon",
+		biome = "Saltwater",
+		baseWeight = 1.1,
+		baseGold = 9, -- Pufferfish 12
+		length = 2.4,
+		description = "Hovers behind a fan of striped, feathery spines.",
+		palette = { primary = rgb(176, 58, 52), secondary = rgb(250, 236, 220), accent = rgb(255, 214, 170) },
+	},
+	{
+		id = "IronheadHammerhead",
+		name = "Ironhead Hammerhead",
+		rarity = "Rare",
+		biome = "Saltwater",
+		baseWeight = 120,
+		baseGold = 58, -- Goblin Shark 45
+		length = 6.6,
+		description = "Steel-blue shark that sweeps the Abyss with its hammer-wide head.",
+		palette = { primary = rgb(92, 112, 140), secondary = rgb(226, 232, 240), accent = rgb(60, 74, 96) },
+	},
+	{
+		-- Seasonal: in the water every other week, alternating with the Bramble Sturgeon.
+		id = "AuroraJelly",
+		name = "Aurora Jelly",
+		rarity = "Epic",
+		biome = "Saltwater",
+		baseWeight = 3,
+		baseGold = 220, -- Angler 180; carries Regeneration where the Angler has Lure Light
+		length = 4.2,
+		aura = "Regeneration",
+		description = "A drifting bell of living light. Blooms in the Abyss every other week.",
+		palette = { primary = rgb(150, 110, 230), secondary = rgb(220, 200, 255), accent = rgb(120, 255, 230) },
+	},
+	{
+		id = "StormsailMarlin",
+		name = "Stormsail Marlin",
+		rarity = "Legendary",
+		biome = "Saltwater",
+		baseWeight = 380,
+		baseGold = 620, -- Manta 750; its Static Surge turns pondmates Storm-Charged
+		length = 8.0,
+		aura = "StaticSurge",
+		description = "Cobalt speedster with a lightning-streaked sail and a spear for a bill.",
+		palette = { primary = rgb(36, 70, 140), secondary = rgb(210, 226, 245), accent = rgb(90, 200, 255) },
+	},
+	{
+		id = "MaelstromKraken",
+		name = "Maelstrom Kraken",
+		rarity = "Mythic",
+		biome = "Saltwater",
+		baseWeight = 1500,
+		baseGold = 4400, -- Leviathan 3600: the top earner in the Basin
+		length = 9.0,
+		aura = "DragonsHoard",
+		description = "Crimson terror of the deep, guarding a hoard of sunken luck.",
+		palette = { primary = rgb(150, 30, 48), secondary = rgb(240, 170, 150), accent = rgb(90, 255, 220) },
+	},
+
+	-- Thermal (the Hot Springs, plan 3.2) ----------------------------------------------
+	-- The third biome, opened by a Tide Reset, so these are run-2+ catches. baseGold sits
+	-- in the upper half of each rarity band (never above it): a reason to fish the new
+	-- water without out-earning the band a rod or slot price was balanced against.
+	-- Epic+ reuse existing auras, matched to the look (healing springs = Regeneration).
+	{
+		id = "SulfurSprat",
+		name = "Sulfur Sprat",
+		rarity = "Common",
+		biome = "Thermal",
+		baseWeight = 0.3,
+		baseGold = 4, -- band 2-5 (Freshwater 2, Saltwater 3)
+		length = 1.7,
+		description = "A tiny yellow sprat that only thrives in sulfur-rich pools.",
+		palette = { primary = rgb(232, 206, 84), secondary = rgb(252, 244, 206), accent = rgb(150, 112, 40) },
+	},
+	{
+		id = "SteamshellTerrapin",
+		name = "Steamshell Terrapin",
+		rarity = "Uncommon",
+		biome = "Thermal",
+		baseWeight = 5,
+		baseGold = 14, -- band 8-18
+		length = 2.4,
+		description = "Basks on warm stones and vents steam through the ridges of its shell.",
+		palette = { primary = rgb(186, 104, 64), secondary = rgb(238, 222, 190), accent = rgb(64, 190, 176) },
+	},
+	{
+		id = "GeyserEel",
+		name = "Geyser Eel",
+		rarity = "Rare",
+		biome = "Thermal",
+		baseWeight = 16,
+		baseGold = 52, -- band 30-65
+		length = 5.6,
+		description = "Rides each vent eruption up to snatch prey from the surface.",
+		palette = { primary = rgb(72, 84, 102), secondary = rgb(222, 232, 238), accent = rgb(255, 128, 48) },
+	},
+	{
+		id = "OpalPupfish",
+		name = "Opal Pupfish",
+		rarity = "Epic",
+		biome = "Thermal",
+		baseWeight = 0.8,
+		baseGold = 200, -- band 120-250
+		length = 2.2,
+		aura = "Regeneration",
+		description = "A pupfish with opal scales. The healing water around it lifts its neighbours.",
+		palette = { primary = rgb(150, 228, 220), secondary = rgb(246, 236, 255), accent = rgb(255, 150, 200) },
+	},
+	{
+		id = "CinderSturgeon",
+		name = "Cinder Sturgeon",
+		rarity = "Legendary",
+		biome = "Thermal",
+		baseWeight = 140,
+		baseGold = 900, -- band 500-1200
+		length = 7.0,
+		aura = "LureLight",
+		description = "An armoured giant whose scutes glow like banked coals, drawing rarer catches.",
+		palette = { primary = rgb(52, 48, 54), secondary = rgb(120, 110, 112), accent = rgb(255, 112, 36) },
+	},
+	{
+		id = "SunforgeCoelacanth",
+		name = "Sunforge Coelacanth",
+		rarity = "Mythic",
+		biome = "Thermal",
+		baseWeight = 320,
+		baseGold = 4200, -- band 2500-6000
+		length = 8.5,
+		aura = "CosmicTide",
+		description = "An ancient lobe-finned titan with a molten core. Its glow calls down Starfall.",
+		palette = { primary = rgb(120, 54, 36), secondary = rgb(236, 168, 92), accent = rgb(255, 226, 120) },
+	},
 }
 
 Creatures.List = SPECIES
@@ -221,12 +444,38 @@ for _, species in SPECIES do
 	table.insert(pools[key], species)
 end
 
+-- Seasonal species (Config/Seasons.luau) must share their pool with at least one
+-- species that never rotates out, so a roll of that tier is never empty.
+for _, rotation in Seasons.List do
+	local species = Creatures.ById[rotation.speciesId]
+	assert(species ~= nil, `Seasons: unknown species {rotation.speciesId}`)
+	local hasResident = false
+	for _, other in pools[species.biome .. "/" .. species.rarity] do
+		if not Seasons.IsRotating(other.id) then
+			hasResident = true
+		end
+	end
+	assert(hasResident, `Seasons: {species.id} needs a non-rotating species in its biome and rarity`)
+end
+
 function Creatures.Get(speciesId: string): Species?
 	return Creatures.ById[speciesId]
 end
 
+-- Every species of a biome + rarity, in season or not (the Index, odds disclosure).
 function Creatures.GetPool(biome: Biome, rarity: Rarity): { Species }
 	return pools[biome .. "/" .. rarity] or {}
+end
+
+-- The species of a biome + rarity that can be hooked at `now` (UTC epoch seconds).
+function Creatures.GetAvailablePool(biome: Biome, rarity: Rarity, now: number): { Species }
+	local available: { Species } = {}
+	for _, species in Creatures.GetPool(biome, rarity) do
+		if Seasons.IsInSeason(species.id, now) then
+			table.insert(available, species)
+		end
+	end
+	return available
 end
 
 -- Rarity ----------------------------------------------------------------------------
@@ -275,12 +524,15 @@ function Creatures.RollRarity(rng: Random, ctx: RarityRollContext): Rarity
 	return Rarities.Order[Weighted.PickIndex(rng, ordered)]
 end
 
--- Picks a species of the rolled rarity; if the biome has none at that tier,
--- steps down a tier at a time until it finds one.
-function Creatures.RollSpecies(rng: Random, biome: Biome, rarity: Rarity): Species
+-- Picks a species of the rolled rarity, uniformly among those in season at `now`
+-- (UTC epoch seconds; defaults to the server clock). If the biome has none at that
+-- tier, steps down a tier at a time until it finds one. Out-of-season species are
+-- never rolled: their tier falls back to its resident species (Config/Seasons.luau).
+function Creatures.RollSpecies(rng: Random, biome: Biome, rarity: Rarity, now: number?): Species
+	local time = now or os.time()
 	local order = Rarities.Info[rarity].order
 	for index = order, 1, -1 do
-		local pool = Creatures.GetPool(biome, Rarities.Order[index])
+		local pool = Creatures.GetAvailablePool(biome, Rarities.Order[index], time)
 		if #pool > 0 then
 			return pool[rng:NextInteger(1, #pool)]
 		end

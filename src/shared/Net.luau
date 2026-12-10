@@ -21,8 +21,15 @@ Net.Events = {
 	"PondEvent", -- (plot: number, kind: string, data: any) Starfall / Static Surge VFX
 	"Bite", -- (payload) a fish is on the line: start the reeling minigame
 	"Notify", -- (text: string, kind: string?) toast for one player
-	"Announce", -- (text: string, rarity: string?) server-wide banner
+	"Announce", -- (text: string, rarity: string?, userId: number?) server-wide banner
 	"BestCatches", -- (catches: { Types.BestCatch }) server best catches board
+	-- Phase 2.4/2.5 (SocialController): (kind: string, data: { [string]: any })
+	--   "Spectacle"     all clients: Mythic/Colossal catch { userId, rarity, colossal, radius, riders }
+	--   "StormSummoned" all clients: co-op Storm { names, biome, duration }
+	--   "OptInMoment"   one client: a good moment to offer notification opt-in { reason }
+	--   "Route"         one client: launchData route on join { destination }
+	--   "Referral"      one client: referral status / reward { role, gold?, baitId?, baitAmount?, name? }
+	"Social",
 }
 
 -- Client -> server
@@ -37,6 +44,8 @@ Net.Functions = {
 	"PondRemove",
 	"BuySlot",
 	"SellCreature",
+	"SellBulk",
+	"ToggleLock",
 	"Bless",
 	"RodPull",
 	"BuyBait",
@@ -44,6 +53,25 @@ Net.Functions = {
 	"Teleport",
 	"GetBestCatches",
 	"Hold",
+	"ClaimDailyReward",
+	"GetLeaderboards", -- () -> { ok, boards = { heaviest, richest, mythics: { LeaderboardEntry } }, updatedAt }
+	"GetFriendsLeaderboard", -- (board: "heaviest"?) -> { ok, board, entries: { LeaderboardEntry }, friendCount, updatedAt }
+	"GetMerchantStock",
+	"BuyMerchantBait",
+	"FuseRod",
+	"ClaimIndexReward",
+	"EquipBestPond",
+	"SaveSettings",
+	"NotifyOptIn", -- (action: "Shown" | "Accepted" | "Declined") -> { ok } opt-in card result (Phase 2.5)
+	-- Phase 3.1 Tide Reset (PrestigeService)
+	"TideReset", -- (confirm: true, expectedLevel: number) -> { ok, pearls, level, currency }
+	"BuyTideUpgrade", -- (upgradeId: string) -> { ok, upgradeId, level, currency }
+	-- Phase 3.3 (MonetizationService). Grants never come from these: only from receipts,
+	-- pass ownership and subscription status.
+	"GetStore", -- () -> { ok, items, paidRandomRestricted, randomOffered, skins, club, offlineDouble }
+	"PurchaseIntent", -- (key: string) -> { ok, kind, id?, subscriptionId? } validated; the client then prompts
+	"EquipRodSkin", -- (skinId: string) -> { ok, rodSkin } "" = no finish
+	"WatchOfflineAd", -- () -> { ok, result } shows a rewarded video; the reward comes from the receipt
 }
 
 -- QA-only request, created by the server only when it is running inside Studio

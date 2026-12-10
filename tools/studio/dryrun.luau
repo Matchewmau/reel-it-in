@@ -78,7 +78,58 @@ local biomes = {}
 for _, zone in map.FishingZones:GetChildren() do
 	biomes[zone:GetAttribute("Biome")] = true
 end
-check("fishing zones cover Freshwater and Saltwater", biomes.Freshwater == true and biomes.Saltwater == true)
+check(
+	"fishing zones cover Freshwater, Saltwater and Thermal",
+	biomes.Freshwater == true and biomes.Saltwater == true and biomes.Thermal == true
+)
+-- Every Biome attribute must be one FishingService understands (Config/Biomes).
+local unknownBiome = {}
+for _, zone in map.FishingZones:GetChildren() do
+	local biome = zone:GetAttribute("Biome")
+	if biome ~= "Freshwater" and biome ~= "Saltwater" and biome ~= "Thermal" then
+		table.insert(unknownBiome, zone.Name)
+	end
+end
+check("every fishing zone has a known Biome attribute", #unknownBiome == 0, table.concat(unknownBiome, ", "))
+
+-- The Thermal zone (padded as FishingService pads it) must not overlap another biome's
+-- zone, or a cast there could roll the wrong pool.
+local ZONE_PADDING = 6
+local function paddedBox(zone)
+	local p, half = zone.CFrame.Position, zone.Size / 2
+	return {
+		minX = p.X - half.X - ZONE_PADDING,
+		maxX = p.X + half.X + ZONE_PADDING,
+		minZ = p.Z - half.Z - ZONE_PADDING,
+		maxZ = p.Z + half.Z + ZONE_PADDING,
+	}
+end
+local thermalOverlaps = {}
+for _, zone in map.FishingZones:GetChildren() do
+	if zone:GetAttribute("Biome") == "Thermal" then
+		local a = paddedBox(zone)
+		for _, other in map.FishingZones:GetChildren() do
+			if other:GetAttribute("Biome") ~= "Thermal" then
+				local b = paddedBox(other)
+				if a.minX < b.maxX and b.minX < a.maxX and a.minZ < b.maxZ and b.minZ < a.maxZ then
+					table.insert(thermalOverlaps, `{zone.Name}/{other.Name}`)
+				end
+			end
+		end
+	end
+end
+check("the Thermal zone overlaps no other biome's zone", #thermalOverlaps == 0, table.concat(thermalOverlaps, ", "))
+
+local hotSprings = map:FindFirstChild("HotSprings")
+local springWater = {}
+if hotSprings then
+	for _, child in hotSprings:GetChildren() do
+		if child.Name == "Water" and not child.CanCollide and child.CanQuery then
+			table.insert(springWater, child)
+		end
+	end
+end
+check("Map.HotSprings holds fishable spring water", #springWater >= 1, tostring(#springWater))
 
 local panels = {}
 for _, descendant in map.Vendors:GetDescendants() do
@@ -88,12 +139,56 @@ for _, descendant in map.Vendors:GetDescendants() do
 end
 check("3 vendors open the Shop / Baits / Backpack panels", panels.Shop and panels.Baits and panels.Backpack)
 
+-- Instance streaming (plan 3.5): what every client must always have, and what must
+-- arrive whole.
+local Persistent = roblox.Enum.ModelStreamingMode.Persistent
+local Atomic = roblox.Enum.ModelStreamingMode.Atomic
+local persistentPonds = true
+for _, pond in ponds do
+	persistentPonds = persistentPonds and pond.ClassName == "Model" and pond.ModelStreamingMode == Persistent
+end
+check("streaming: Pond1..6 are Persistent Models", persistentPonds)
+check(
+	"streaming: FishingZones and TravelPoints are Persistent Models",
+	map.FishingZones.ClassName == "Model"
+		and map.FishingZones.ModelStreamingMode == Persistent
+		and map.TravelPoints.ClassName == "Model"
+		and map.TravelPoints.ModelStreamingMode == Persistent
+)
+local atomicVendors = #map.Vendors:GetChildren() > 0
+for _, vendor in map.Vendors:GetChildren() do
+	atomicVendors = atomicVendors and vendor.ClassName == "Model" and vendor.ModelStreamingMode == Atomic
+end
+check("streaming: every Vendors.* model is Atomic", atomicVendors)
+local persistentParts = 0
+for _, container in { map.FishingZones, map.TravelPoints, table.unpack(ponds) } do
+	for _, descendant in container:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			persistentParts += 1
+		end
+	end
+end
+check("streaming: Persistent set stays small (<= 120 parts)", persistentParts <= 120, tostring(persistentParts))
+print(`  info  Persistent parts: {persistentParts}`)
+
+-- ApplyStreaming (the Edit-mode switch for an existing place) must run cleanly on a fresh
+-- map and leave the authored modes alone.
+run("tools/studio/ApplyStreaming.luau")
+check(
+	"ApplyStreaming: streaming on, target radius 512, modes intact",
+	services.Workspace.StreamingEnabled == true
+		and services.Workspace.StreamingTargetRadius == 512
+		and map.FishingZones.ModelStreamingMode == Persistent
+		and map.Vendors:GetChildren()[1].ModelStreamingMode == Atomic
+)
+
 local points = map.TravelPoints
 check(
-	"travel points Hub / Freshwater / Saltwater exist",
+	"travel points Hub / Freshwater / Saltwater / Thermal exist",
 	points:FindFirstChild("Hub") ~= nil
 		and points:FindFirstChild("Freshwater") ~= nil
 		and points:FindFirstChild("Saltwater") ~= nil
+		and points:FindFirstChild("Thermal") ~= nil
 )
 local spawns = 0
 for _, pond in ponds do
@@ -244,6 +339,53 @@ do
 		#unreachable == 0,
 		table.concat(unreachable, ", ")
 	)
+
+	-- The Hot Springs: dry ground the hub can walk to, inside the Thermal zone (as the
+	-- server pads it), and within a short cast of spring water.
+	local function insideZone(zone, x: number, z: number): boolean
+		local localPoint = zone.CFrame:PointToObjectSpace(roblox.Vector3.new(x, zone.CFrame.Position.Y, z))
+		return math.abs(localPoint.X) <= zone.Size.X / 2 + ZONE_PADDING
+			and math.abs(localPoint.Z) <= zone.Size.Z / 2 + ZONE_PADDING
+	end
+	local castSpots = 0
+	for _, zone in map.FishingZones:GetChildren() do
+		if zone:GetAttribute("Biome") == "Thermal" then
+			for j = 1, COUNT do
+				for i = 1, COUNT do
+					if reached[j][i] then
+						local x, z = -EXTENT + (i - 0.5) * STEP, -EXTENT + (j - 0.5) * STEP
+						if insideZone(zone, x, z) then
+							for _, water in springWater do
+								local center = water.CFrame.Position
+								local radius = water.Size.Y / 2 -- discs: Y is the diameter
+								local gap = math.sqrt((x - center.X) ^ 2 + (z - center.Z) ^ 2) - radius
+								if gap <= 8 then
+									castSpots += 1
+									break
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	check(
+		"the Hot Springs have walkable casting spots inside the Thermal zone, next to the water",
+		castSpots >= 50,
+		`{castSpots} cells`
+	)
+	local thermalPoint = map.TravelPoints:FindFirstChild("Thermal")
+	local arrivesInZone = false
+	if thermalPoint then
+		local at = thermalPoint.CFrame.Position
+		for _, zone in map.FishingZones:GetChildren() do
+			if zone:GetAttribute("Biome") == "Thermal" and insideZone(zone, at.X, at.Z) then
+				arrivesInZone = true
+			end
+		end
+	end
+	check("the Thermal travel point lands inside the Thermal zone", arrivesInZone)
 
 	-- 3. Fishing spots: each zone must have fishable (non-colliding, queryable) water nearby.
 	local fishable = {}
@@ -409,7 +551,14 @@ for id, biome, lengthText in string.gmatch(configSource, 'id = "(%w+)",.-biome =
 		table.concat(problems, ", ")
 	)
 end
-check("all 12 species in Creatures.luau have an authored model", rosterCount == 12, tostring(rosterCount))
+-- Every species entry in the config was parsed above (so none slipped past the model
+-- checks); the roster size itself comes from the config, not from this file.
+local _, declared = string.gsub(configSource, '\n\t\tid = "%w+",', "")
+check(
+	`all {declared} species in Creatures.luau were checked for an authored model`,
+	rosterCount == declared and rosterCount > 0,
+	`{rosterCount} parsed`
+)
 
 print(if failures == 0 then "\nBuild scripts passed the dry run." else `\n{failures} dry-run check(s) FAILED.`)
 if failures > 0 then

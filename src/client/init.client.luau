@@ -3,18 +3,47 @@
 
 local Controllers = script.Controllers
 local ClientState = require(script.ClientState)
+local ClientSettings = require(script.ClientSettings)
+local Lod = require(script.Visual.Lod)
+
+local AudioController = require(Controllers.AudioController)
+local CameraController = require(Controllers.CameraController)
+local HUDController = require(Controllers.HUDController)
+local ReelController = require(Controllers.ReelController)
+local PondVisualController = require(Controllers.PondVisualController)
+local FishingVisualController = require(Controllers.FishingVisualController)
+local CastPoseController = require(Controllers.CastPoseController)
+local HoldVisualController = require(Controllers.HoldVisualController)
+local SidebarController = require(Controllers.SidebarController)
+local WaypointController = require(Controllers.WaypointController)
+local AmbientController = require(Controllers.AmbientController)
+local WeatherVisualController = require(Controllers.WeatherVisualController)
+local WaterfallVisualController = require(Controllers.WaterfallVisualController)
+local HubNpcController = require(Controllers.HubNpcController)
+local GachaRevealController = require(Controllers.GachaRevealController)
+local LeaderboardController = require(Controllers.LeaderboardController)
+local SocialController = require(Controllers.SocialController)
+local LiveEventController = require(Controllers.LiveEventController)
 
 local ordered: { { Init: () -> (), Start: () -> () } } = {
-	require(Controllers.HUDController),
-	require(Controllers.ReelController),
-	require(Controllers.PondVisualController),
-	require(Controllers.FishingVisualController),
-	require(Controllers.HoldVisualController),
-	require(Controllers.SidebarController),
-	require(Controllers.AmbientController),
-	require(Controllers.WeatherVisualController),
-	require(Controllers.WaterfallVisualController),
-	require(Controllers.GachaRevealController),
+	AudioController,
+	CameraController,
+	HUDController,
+	ReelController,
+	PondVisualController,
+	FishingVisualController,
+	CastPoseController,
+	HoldVisualController,
+	SidebarController,
+	WaypointController,
+	AmbientController,
+	WeatherVisualController,
+	WaterfallVisualController,
+	HubNpcController,
+	GachaRevealController,
+	LeaderboardController,
+	SocialController,
+	LiveEventController,
 }
 
 for _, controller in ordered do
@@ -23,6 +52,42 @@ end
 for _, controller in ordered do
 	controller.Start()
 end
+
+-- Wire interactive Hub NPCs to the Guide modal & vendor panels.
+HubNpcController.OnGuideRequested(function()
+	HUDController.OpenGuide(1)
+end)
+HubNpcController.OnOpenPanelRequested(function(tab: string)
+	HUDController.OpenTab(tab)
+end)
+-- Deckhand Wren (own pond) runs the current guide step's one-tap action.
+HubNpcController.OnPondGuideRequested(function(action)
+	if action then
+		HUDController.RunAction(action)
+	else
+		HUDController.OpenGuide(1)
+	end
+end)
+
+-- Guide / goal buttons in the sidebar, and the leaderboards panel.
+SidebarController.SetHandlers({
+	runAction = HUDController.RunAction,
+	openLeaderboard = LeaderboardController.Toggle,
+})
+LeaderboardController.OnOpen(HUDController.ClosePanel)
+
+-- Wire live player settings to visual/world controllers.
+ClientSettings.OnChanged(function(settings)
+	WaypointController.SetEnabled(settings.waypointBeam)
+	WaterfallVisualController.SetLowVfx(settings.lowVfx or Lod.LowVfx())
+	HubNpcController.SetReducedMotion(settings.reducedMotion)
+end)
+-- Low-end devices (phones, low saved graphics quality) get Low VFX by default
+-- (Config/Performance LowEnd.ImpliesLowVfx); Lod also fires when the setting flips.
+Lod.OnChanged(function()
+	WaterfallVisualController.SetLowVfx(Lod.LowVfx())
+end)
+WaterfallVisualController.SetLowVfx(Lod.LowVfx())
 
 -- Start listening for server state only once every controller has subscribed.
 ClientState.Start()

@@ -5,68 +5,29 @@
 --
 -- This file is tooling only: it is not under src/, so Rojo never syncs it.
 
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
-local roblox = require("@lune/roblox")
+local Loader = require("./loader")
+local serde = require("@lune/serde")
+local RandomShim = Loader.Random
+local requireNode = Loader.Require
+local shared = Loader.Shared
 
--- Minimal stand-ins for the Roblox globals the config modules touch ----------------
-
-local RandomShim = {}
-RandomShim.__index = RandomShim
-function RandomShim.new()
-	return setmetatable({}, RandomShim)
-end
-function RandomShim:NextNumber(min: number?, max: number?): number
-	local lo, hi = min or 0, max or 1
-	return lo + math.random() * (hi - lo)
-end
-function RandomShim:NextInteger(min: number, max: number): number
-	return math.random(min, max)
-end
-
--- Fake Instance tree so `require(script.Parent.X)` resolves against the filesystem.
-local function makeNode(path: string, name: string, parent: any): any
-	local node = { Name = name, Parent = parent, _path = path, _children = {} }
-	setmetatable(node, {
-		__index = function(self, key)
-			return rawget(self, "_children")[key]
-		end,
-	})
-	if fs.isDir(path) then
-		for _, entry in fs.readDir(path) do
-			local childName = string.gsub(entry, "%.luau$", "")
-			node._children[childName] = makeNode(path .. "/" .. entry, childName, node)
-		end
-	end
-	return node
-end
-
-local cache: { [any]: any } = {}
-local function requireNode(node: any): any
-	if cache[node] ~= nil then
-		return cache[node]
-	end
-	local env = {
-		script = node,
-		require = requireNode,
-		Random = RandomShim,
-		Color3 = (roblox :: any).Color3,
-		Enum = (roblox :: any).Enum,
-	}
-	local chunk = luau.load(fs.readFile(node._path), { debugName = node.Name, environment = env })
-	local result = chunk()
-	cache[node] = result
-	return result
-end
-
-local shared = makeNode("src/shared", "Shared", nil)
 local Rarities = requireNode(shared.Config.Rarities)
 local Creatures = requireNode(shared.Config.Creatures)
+local Seasons = requireNode(shared.Config.Seasons) -- fixed sim calendar: Seasons.Anchor + run time
 local Mutations = requireNode(shared.Config.Mutations)
 local Rods = requireNode(shared.Config.Rods)
 local Baits = requireNode(shared.Config.Baits)
 local PondConfig = requireNode(shared.Config.PondConfig)
 local Quests = requireNode(shared.Config.Quests)
+local DailyRewards = requireNode(shared.Config.DailyRewards)
+local IndexRewards = requireNode(shared.Config.IndexRewards)
+local MutationIndex = requireNode(shared.Config.MutationIndex)
+local Weather = requireNode(shared.Config.Weather)
+local ReelProfiles = requireNode(shared.Config.ReelProfiles)
+local ReelMastery = requireNode(shared.Config.ReelMastery)
+local Audio = requireNode(shared.Config.Audio)
+local LiveEvents = requireNode(shared.Config.LiveEvents)
+local GameEvents = requireNode(Loader.Server.Util.GameEvents)
 
 local rng = RandomShim.new()
 local failures = 0
@@ -271,23 +232,461 @@ do
 	check("★1 -> ★5 takes 2+4+8+16 = 30 duplicates", dupes == 30, tostring(dupes))
 end
 
+-- 5a. Gold prices that scale (Phase 1.4) ------------------------------------------------
+
+print("\n== Scaling Gold prices ==")
+do
+	local gacha = Rods.Gacha
+	check("the first Gold pull costs the base price", Rods.GetPullCost(0) == gacha.PullCost)
+	local monotonic, capped = true, true
+	local previous = 0
+	for n = 0, 2000 do
+		local cost = Rods.GetPullCost(n)
+		if cost < previous then
+			monotonic = false
+		end
+		if cost > gacha.PullCostCap then
+			capped = false
+		end
+		previous = cost
+	end
+	check("pull price never falls as Gold pulls are bought", monotonic)
+	check("pull price never exceeds the ceiling", capped and Rods.GetPullCost(10_000) == gacha.PullCostCap)
+
+	local multiOk = true
+	for _, n in { 0, 37, 150, 900 } do
+		local sum = 0
+		for offset = 0, gacha.MultiCount - 1 do
+			sum += Rods.GetPullCost(n + offset)
+		end
+		local multi = Rods.GetMultiCost(n)
+		-- Within rounding (3 significant figures) of the discounted sum, never above the sum.
+		if multi > sum or math.abs(multi - sum * (1 - gacha.MultiDiscount)) > sum * 0.006 then
+			multiOk = false
+		end
+	end
+	check(`a {gacha.MultiCount}-pull costs the next {gacha.MultiCount} prices less the discount`, multiOk)
+	check(
+		"only 1 and MultiCount pulls have a price",
+		Rods.GetPullBatchCost(0, 1) ~= nil
+			and Rods.GetPullBatchCost(0, gacha.MultiCount) ~= nil
+			and Rods.GetPullBatchCost(0, 2) == nil
+			and Rods.GetPullBatchCost(0, 0) == nil
+	)
+
+	-- Fusion: a shard costs more with every star and every rarity tier, and taking
+	-- every rod to max stars must outlast the slot ladder by a wide margin.
+	local fuseOrdered, fuseTotal = true, 0
+	for _, def in Rods.Defs do
+		for stars = 1, Rods.Stars.Max - 1 do
+			local cost = Rods.FuseCost(def, stars)
+			fuseTotal += cost * Rods.Stars.ShardsToNext[stars]
+			if stars > 1 and cost <= Rods.FuseCost(def, stars - 1) then
+				fuseOrdered = false
+			end
+		end
+	end
+	check("fusion shard price rises with every star", fuseOrdered)
+	local slotTotal = 0
+	for slot = PondConfig.FreeSlots + 1, PondConfig.MaxGoldSlots do
+		slotTotal += PondConfig.SlotCosts[slot]
+	end
+	print(
+		string.format(
+			"  first pull %d | pull #100 %d | ceiling %d | all slots %d | all rods to ★%d by fusion %d",
+			Rods.GetPullCost(0),
+			Rods.GetPullCost(99),
+			gacha.PullCostCap,
+			slotTotal,
+			Rods.Stars.Max,
+			fuseTotal
+		)
+	)
+	check("maxing every rod by fusion costs over 20x the whole slot ladder", fuseTotal > 20 * slotTotal)
+
+	-- Slots 4-5 keep the first-session pace: GDD price x PriceScale, no late growth.
+	check(
+		"slots 4 and 5 are unchanged (GDD x PriceScale)",
+		PondConfig.SlotCosts[4] == 500 * PondConfig.PriceScale
+			and PondConfig.SlotCosts[5] == 2_500 * PondConfig.PriceScale
+	)
+	local slotsRise = true
+	for slot = PondConfig.FreeSlots + 2, PondConfig.MaxGoldSlots do
+		if PondConfig.SlotCosts[slot] <= PondConfig.SlotCosts[slot - 1] then
+			slotsRise = false
+		end
+	end
+	check("every slot costs more than the one before", slotsRise)
+end
+
+-- 5a2. Weather chain (Phase 1.5) ---------------------------------------------------------
+
+print("\n== Weather chain ==")
+do
+	local shares = Weather.TimeShares()
+	local parts = {}
+	for _, id in Weather.Order do
+		table.insert(parts, string.format("%s %.1f%%", id, shares[id] * 100))
+	end
+	print("  long-run time share (from config): " .. table.concat(parts, " | "))
+	local eventShare = 1 - shares[Weather.Calm]
+	check(
+		"Rain + Storm are a clear minority of server time (< 40%)",
+		eventShare < 0.40,
+		string.format("(%.1f%%)", eventShare * 100)
+	)
+	check("Storm is the rarest weather", shares.Storm < shares.Rain and shares.Storm < shares[Weather.Calm])
+
+	-- Walk the chain the way WeatherService does and compare with the computed shares.
+	local seconds: { [string]: number } = {}
+	local total = 0
+	local current = Weather.Calm
+	local repeats = 0
+	for _ = 1, 40_000 do
+		local duration = Weather.RollDuration(rng, current)
+		seconds[current] = (seconds[current] or 0) + duration
+		total += duration
+		local nextId = Weather.RollNext(rng, current)
+		if nextId == current then
+			repeats += 1
+		end
+		current = nextId
+	end
+	local agree = true
+	for _, id in Weather.Order do
+		if not near((seconds[id] or 0) / total, shares[id], 0.01) then
+			agree = false
+		end
+	end
+	check("walking the chain matches the computed shares (±1 point)", agree)
+	check("the same weather never follows itself", repeats == 0, `({repeats} repeats)`)
+	local chancesOk = true
+	for _, id in Weather.Order do
+		local sum = 0
+		for _, chance in Weather.TransitionChances(id) do
+			sum += chance
+		end
+		if not near(sum, 1, 1e-9) then
+			chancesOk = false
+		end
+	end
+	check("transition chances from every weather sum to 1", chancesOk)
+end
+
+-- 5a3. Weather events + live-ops calendar (Phase 2.3) --------------------------------------
+
+print("\n== Live events: config parsing ==")
+do
+	local sat = 1_797_688_800 -- 2026-12-19 14:00 UTC, a Saturday
+	check("ISO time parses (Z)", LiveEvents.ParseTime("2026-12-19T14:00:00Z") == sat)
+	check("ISO time parses (no seconds)", LiveEvents.ParseTime("2026-12-19T14:00Z") == sat)
+	check("ISO time parses (+01:00 offset)", LiveEvents.ParseTime("2026-12-19T15:00:00+01:00") == sat)
+	check("unix seconds pass through", LiveEvents.ParseTime(sat) == sat)
+	check(
+		"bad times are rejected",
+		LiveEvents.ParseTime("2026-02-30T00:00Z") == nil
+			and LiveEvents.ParseTime("next saturday") == nil
+			and LiveEvents.ParseTime("2026-12-19T25:00Z") == nil
+			and LiveEvents.ParseTime(0 / 0) == nil
+			and LiveEvents.ParseTime(1e12) == nil
+			and LiveEvents.ParseTime({}) == nil
+	)
+	check("weekday of 2026-12-19 is Saturday", LiveEvents.Weekday(sat) == 6)
+
+	local example = serde.decode("json", LiveEvents.ExampleCalendarJson)
+	local events, problems = LiveEvents.ParseCalendar(example)
+	check(
+		"example calendar parses cleanly",
+		#events == 2 and #problems == 0,
+		`({#events} events, {#problems} problems)`
+	)
+	check(
+		"example calendar fields survive",
+		events[1].weather == "Storm"
+			and events[1].featuredSpecies == "AbyssalAngler"
+			and events[1].multipliers.luck == 1.5
+			and events[2].multipliers.gold == 2
+			and events[2].featuredBait == "StarlightRoe"
+	)
+
+	local junk, junkProblems = LiveEvents.ParseCalendar({
+		"not an object",
+		{ name = "No dates" },
+		{ start = "2026-12-20T00:00Z", ["end"] = "2026-12-20T00:01Z" }, -- too short
+		{ start = "2026-12-20T00:00Z", ["end"] = "2026-12-21T00:00Z", weather = "Snow" },
+		{
+			id = "big",
+			name = string.rep("A very long event name ", 5),
+			start = "2026-12-20T00:00Z",
+			["end"] = "2027-03-01T00:00Z",
+			luck = 99,
+			gold = -4,
+			mutation = 0 / 0,
+			featuredSpecies = "NotAFish",
+		},
+	})
+	local big = junk[1]
+	check("malformed entries are skipped with a reason", #junk == 1 and #junkProblems == 4)
+	check(
+		"event values are clamped",
+		big ~= nil
+			and big.multipliers.luck == LiveEvents.EventMax
+			and big.multipliers.gold == 1
+			and big.multipliers.mutation == 1
+			and big.endsAt - big.startsAt == LiveEvents.MaxEventSeconds
+			and utf8.len(big.name) == LiveEvents.MaxNameLength
+			and big.featuredSpecies == nil
+	)
+	local notTable = LiveEvents.ParseCalendar("oops")
+	local okError = pcall(LiveEvents.ParseCalendar, { { start = {}, ["end"] = true } })
+	check("a non-table calendar or garbage entries never error", #notTable == 0 and okError)
+
+	local schedule, scheduleProblems =
+		LiveEvents.ParseSchedule({ weekday = 9, hourUtc = -3, boostWeather = "Fog", boostMinutes = 999 })
+	check(
+		"update schedule is clamped",
+		schedule.weekday == 6
+			and schedule.hourUtc == 0
+			and schedule.boostMinutes == 180
+			and schedule.boostWeather == "Storm"
+			and #scheduleProblems == 1
+	)
+	local default = LiveEvents.ParseSchedule(nil)
+	check(
+		"default update slot is Saturday 14:00 UTC with a Storm hour",
+		default.enabled and default.weekday == 6 and default.hourUtc == 14 and default.boostWeather == "Storm"
+	)
+end
+
+print("\n== Live events: resolution ==")
+do
+	local thu = LiveEvents.ParseTime("2026-12-17T09:30:00Z") :: number
+	local sat = LiveEvents.ParseTime("2026-12-19T14:00:00Z") :: number
+	local schedule = LiveEvents.DefaultSchedule
+	check("next update from Thursday is Saturday 14:00", LiveEvents.NextUpdateAt(schedule, thu) == sat)
+	check(
+		"at the update instant the next slot is a week later",
+		LiveEvents.NextUpdateAt(schedule, sat) == sat + 7 * 86_400
+	)
+	local eve = LiveEvents.Resolve({}, schedule, sat - 1800)
+	check(
+		"the hour before an update is the Update Eve boost",
+		eve.active ~= nil
+			and eve.active.source == "UpdateBoost"
+			and eve.active.endsAt == sat
+			and eve.nextUpdateAt == sat
+	)
+	local quiet = LiveEvents.Resolve({}, schedule, thu)
+	check(
+		"no event outside the window; next event is the eve",
+		quiet.active == nil and quiet.next ~= nil and quiet.next.startsAt == sat - 3600
+	)
+	local disabled = table.clone(schedule)
+	disabled.enabled = false
+	local off = LiveEvents.Resolve({}, disabled, sat - 1800)
+	check("a disabled slot shows no countdown and no boost", off.nextUpdateAt == nil and off.active == nil)
+
+	local calendar = LiveEvents.ParseCalendar({
+		{ id = "a", start = thu - 3600, ["end"] = thu + 7200, gold = 2, luck = 1.2 },
+		{ id = "b", start = thu - 60, ["end"] = thu + 600, luck = 1.5 },
+	})
+	local both = LiveEvents.Resolve(calendar, schedule, thu)
+	check(
+		"overlapping events take the best of each stat (no stacking)",
+		both.multipliers.gold == 2 and both.multipliers.luck == 1.5 and both.activeCount == 2
+	)
+	check("the HUD names the event that ends first", both.active ~= nil and both.active.id == "b")
+	local effective = LiveEvents.Effective(
+		{ luck = 10, gold = 0.1, mutation = 1 },
+		{ luck = 3, gold = 1, mutation = 2 }
+	)
+	check(
+		"effective multipliers are clamped",
+		effective.luck == LiveEvents.EffectiveMax
+			and effective.gold == LiveEvents.EffectiveMin
+			and effective.mutation == 2
+	)
+
+	local stormy = LiveEvents.ParseCalendar({
+		{ id = "s", start = sat - 7200, ["end"] = sat - 1800, weather = "Rain" },
+	})
+	local segments = LiveEvents.WeatherSegments(stormy, schedule, thu)
+	local overlap = false
+	for index = 2, #segments do
+		if segments[index].startsAt < segments[index - 1].endsAt then
+			overlap = true
+		end
+	end
+	check(
+		"weather segments never overlap; the calendar beats the update eve",
+		not overlap and #segments >= 1 and segments[1].source == "LiveEvent" and segments[1].weather == "Rain"
+	)
+	check(
+		"Describe() reads well",
+		LiveEvents.Describe({ luck = 1.5, gold = 2, mutation = 1 }) == "2x Gold · 1.5x Luck"
+	)
+end
+
+print("\n== Weather events: scheduler ==")
+do
+	local t0 = 1_000_000
+	local function segment(key: string, weather: string, startsAt: number, endsAt: number): any
+		return {
+			key = key,
+			weather = weather,
+			startsAt = startsAt,
+			endsAt = endsAt,
+			source = "LiveEvent",
+			priority = Weather.PriorityFor("LiveEvent"),
+		}
+	end
+
+	local state = Weather.NewScheduler(rng, t0, Weather.Calm, 600)
+	check("invalid weather is refused", not Weather.StartEvent(state, rng, t0, "Snow", 60, "Summon"))
+	check(
+		"invalid durations are refused",
+		not Weather.StartEvent(state, rng, t0, "Storm", 0, "Summon")
+			and not Weather.StartEvent(state, rng, t0, "Storm", 0 / 0, "Summon")
+	)
+
+	-- A live event 100 s away cuts a 180 s summon short, and the forecast says so.
+	Weather.SetSegments(state, rng, t0, { segment("live", "Rain", t0 + 100, t0 + 3700) })
+	check(
+		"a summon before a live event is accepted but ends when it starts",
+		Weather.StartEvent(state, rng, t0, "Storm", 180, "Summon")
+			and state.endsAt == t0 + 100
+			and state.upcoming == "Rain"
+	)
+	Weather.Step(state, rng, t0 + 100)
+	check("the live event starts on time", state.current == "Rain" and state.source == "LiveEvent")
+	check("a summon cannot cut a live event short", not Weather.StartEvent(state, rng, t0 + 200, "Storm", 60, "Summon"))
+	check("Dev always wins", Weather.StartEvent(state, rng, t0 + 300, "Clear", 60, "Dev"))
+	check("the live event is forecast to resume after Dev", state.upcoming == "Rain" and state.endsAt == t0 + 360)
+	Weather.Step(state, rng, t0 + 360)
+	check(
+		"...and resumes until its end",
+		state.current == "Rain" and state.endsAt == t0 + 3700 and state.source == "LiveEvent"
+	)
+	check(
+		"summons stay blocked after the Dev command",
+		not Weather.StartEvent(state, rng, t0 + 400, "Storm", 60, "Summon")
+	)
+	Weather.SetSegments(state, rng, t0 + 500, {})
+	Weather.Step(state, rng, t0 + 500)
+	check(
+		"removing the event from the calendar ends it",
+		state.source == nil and state.priority == Weather.ChainPriority
+	)
+	check("a summon on the plain chain is accepted", Weather.StartEvent(state, rng, t0 + 600, "Storm", 120, "Summon"))
+	check("a summon can replace a summon", Weather.StartEvent(state, rng, t0 + 610, "Rain", 120, "Summon"))
+
+	-- 28 days of the real default schedule + the example calendar, with a summon
+	-- attempt every 10-30 min. The forecast must always come true unless a summon
+	-- interrupts, live windows must always show their weather, and summons must never
+	-- start inside one.
+	local start = LiveEvents.ParseTime("2026-12-11T00:00:00Z") :: number
+	local calendar = LiveEvents.ParseCalendar(serde.decode("json", LiveEvents.ExampleCalendarJson))
+	local schedule = LiveEvents.DefaultSchedule
+	local walk = Weather.NewScheduler(rng, start, Weather.Calm, Weather.OpeningCalmSeconds)
+	Weather.SetSegments(walk, rng, start, LiveEvents.WeatherSegments(calendar, schedule, start))
+	local t = start
+	local stop = start + 28 * 86_400
+	local nextSummon = t + rng:NextNumber(600, 1800)
+	local seconds: { [string]: number } = {}
+	local misses, transitions, summons, summonsInLive, liveMismatch, refused = 0, 0, 0, 0, 0, 0
+	while t < stop do
+		local nextT = math.min(walk.endsAt, nextSummon, stop)
+		for _, seg in walk.segments do
+			if seg.startsAt > t then
+				nextT = math.min(nextT, seg.startsAt)
+				break
+			end
+		end
+		seconds[walk.current] = (seconds[walk.current] or 0) + (nextT - t)
+		t = nextT
+		Weather.SetSegments(walk, rng, t, LiveEvents.WeatherSegments(calendar, schedule, t))
+		local expected = walk.upcoming
+		if Weather.Step(walk, rng, t) then
+			transitions += 1
+			if walk.current ~= expected then
+				misses += 1
+			end
+		end
+		local live = nil
+		for _, seg in walk.segments do
+			if seg.startsAt <= t and t < seg.endsAt then
+				live = seg
+			end
+		end
+		if live and walk.current ~= live.weather then
+			liveMismatch += 1
+		end
+		if t >= nextSummon then
+			nextSummon = t + rng:NextNumber(600, 1800)
+			if Weather.StartEvent(walk, rng, t, "Storm", 180, "Summon") then
+				summons += 1
+				if live then
+					summonsInLive += 1
+				end
+			elseif not live then
+				refused += 1
+			end
+		end
+	end
+	local total = stop - start
+	local parts = {}
+	for _, id in Weather.Order do
+		table.insert(parts, string.format("%s %.1f%%", id, (seconds[id] or 0) / total * 100))
+	end
+	print(`  28 days, default slot + example calendar + summons: {table.concat(parts, " | ")}`)
+	print(`  {transitions} scheduled transitions, {summons} summons started`)
+	check("every forecast came true (WeatherNext is truthful)", misses == 0, `({misses} misses)`)
+	check("live windows always show their weather", liveMismatch == 0, `({liveMismatch})`)
+	check("no summon ever started inside a live window", summonsInLive == 0)
+	check("summons outside live windows are never refused", refused == 0, `({refused})`)
+
+	-- Base chain + the weekly Storm hour (no calendar, no summons): events stay a minority.
+	local base = Weather.TimeShares()
+	local boostShare = LiveEvents.DefaultSchedule.boostMinutes * 60 / (7 * 86_400)
+	local stormWithBoost = base.Storm * (1 - boostShare) + boostShare
+	print(
+		string.format(
+			"  weekly Storm hour: Storm %.1f%% -> %.1f%% of server time",
+			base.Storm * 100,
+			stormWithBoost * 100
+		)
+	)
+	check("with the weekly Storm hour, Rain + Storm stay < 40%", 1 - base[Weather.Calm] * (1 - boostShare) < 0.40)
+end
+
 -- 5b. Quests -------------------------------------------------------------------------------
+
+print("\n== Bait Merchant featured deal ==")
+do
+	local poolOk, priceOk = true, true
+	for _, entry in Baits.Merchant.Pool do
+		local def = Baits.Defs[entry.baitId]
+		if not def or entry.basePrice <= 0 then
+			poolOk = false
+		elseif def.price and def.price ~= entry.basePrice then
+			priceOk = false
+		end
+	end
+	check("every featured-deal bait exists and has a positive price", poolOk)
+	check("featured-deal base price matches the counter price where one exists", priceOk)
+	check(
+		"featured-deal discount is a real discount (0-100%)",
+		Baits.Merchant.Discount > 0 and Baits.Merchant.Discount < 1
+	)
+end
 
 print("\n== Quest config ==")
 do
 	local rewardsOk, eventsOk = true, true
-	local known = {
-		Cast = true,
-		Catch = true,
-		PondSlotted = true,
-		Sell = true,
-		BuySlot = true,
-		Bless = true,
-		RodPull = true,
-		BuyBait = true,
-		BaitCrate = true,
-		EarnGold = true,
-	}
+	-- Quests listen to events fired through GameEvents, plus "EarnGold", which
+	-- QuestService reads from the profile's lifetime counter instead.
+	local known: { [string]: boolean } = table.clone(GameEvents.NAMES)
+	known.EarnGold = true
 	for _, list in { Quests.Guide, Quests.Daily } do
 		for _, def in list do
 			if def.rewardBait and not Baits.Defs[def.rewardBait.id] then
@@ -326,6 +725,686 @@ do
 	check("unfiltered quest matches anything", Quests.Matches(Quests.GetDaily("DailyCatch"), commonFresh))
 end
 
+-- 5c. Daily login ladder (Phase 2.6) ------------------------------------------------------
+
+print("\n== Daily login ladder ==")
+do
+	check("DailyRewards.Week has 7 days", #DailyRewards.Week == 7)
+	local daysOk, noPull = true, true
+	for index, def in DailyRewards.Week do
+		if def.day ~= index or def.flatGold <= 0 or def.incomeSeconds < 0 then
+			daysOk = false
+		end
+		for _, bait in def.baits or {} do
+			if not Baits.Defs[bait.id] or bait.amount < 1 then
+				daysOk = false
+			end
+		end
+		if (def :: any).freeRodPull then
+			noPull = false
+		end
+	end
+	check("all 7 ladder days have valid gold and baits", daysOk)
+	check("no ladder day grants a Free Rod Pull (Day 7 is a bait chest now)", noPull)
+	local day7 = DailyRewards.GetReward(7)
+	local premium = 0
+	for _, bait in day7.baits do
+		local def = Baits.Defs[bait.id]
+		if def and def.rarity ~= "Common" then
+			premium += bait.amount
+		end
+	end
+	check("Day 7 grants premium bait", premium >= 5, `({premium} premium bait)`)
+
+	-- Within a week Gold never drops from one day to the next, and every week pays at
+	-- least the week before (then levels off at MaxWeekScale).
+	local monotonic = true
+	for day = 2, 70 do
+		local a, b = DailyRewards.GetReward(day - 1), DailyRewards.GetReward(day)
+		if b.weekDay > 1 and (b.incomeSeconds < a.incomeSeconds or b.flatGold < a.flatGold) then
+			monotonic = false
+		end
+		local lastWeek = if day > 7 then DailyRewards.GetReward(day - 7) else nil
+		if lastWeek and (b.incomeSeconds < lastWeek.incomeSeconds or b.flatGold < lastWeek.flatGold) then
+			monotonic = false
+		end
+	end
+	check("Gold rises within each week and week over week", monotonic)
+	check(
+		"week scale grows gently and caps",
+		near(DailyRewards.WeekScale(2), 1 + DailyRewards.WeekGrowth, 1e-9)
+			and DailyRewards.WeekScale(100) == DailyRewards.MaxWeekScale
+			and DailyRewards.MaxWeekScale <= 1.5
+	)
+	check(
+		"ComputeGold = max(flat floor, pond income x income seconds)",
+		DailyRewards.ComputeGold(DailyRewards.GetReward(1), 0) == DailyRewards.GetReward(1).flatGold
+			and DailyRewards.ComputeGold(DailyRewards.GetReward(1), 1000)
+				== math.floor(1000 * DailyRewards.GetReward(1).incomeSeconds)
+	)
+
+	-- The streak pauses instead of resetting.
+	local daySec = DailyRewards.CooldownSeconds
+	local canFirst, daysFirst = DailyRewards.GetStatus(0, 0, daySec * 10 + 500)
+	local canSame, daysSame, nextSame = DailyRewards.GetStatus(2, daySec * 10 + 500, daySec * 10 + 3600)
+	local canNext, daysNext = DailyRewards.GetStatus(2, daySec * 10 + 500, daySec * 11 + 600)
+	local canLate, daysLate = DailyRewards.GetStatus(5, daySec * 10 + 500, daySec * 13 + 600)
+	local canYear, daysYear = DailyRewards.GetStatus(19, daySec * 10 + 500, daySec * 400)
+	check("first claim allowed at ladder day 0", canFirst and daysFirst == 0)
+	check("same-day repeat blocked until the next UTC day", not canSame and daysSame == 2 and nextSame == daySec * 11)
+	check("next-day claim continues the ladder", canNext and daysNext == 2)
+	check("a missed day pauses the ladder (no reset)", canLate and daysLate == 5)
+	check("a year away still resumes where the player left off", canYear and daysYear == 19)
+	check("day 8 is week 2, day 1", DailyRewards.GetReward(8).week == 2 and DailyRewards.GetReward(8).weekDay == 1)
+	check(
+		"v1 saves keep their streak position (0-7) on migration",
+		DailyRewards.MigrateStreak(5) == 5
+			and DailyRewards.MigrateStreak(7) == 7
+			and DailyRewards.MigrateStreak(12) == 7
+			and DailyRewards.MigrateStreak(0 / 0) == 0
+			and DailyRewards.MigrateStreak(nil) == 0
+	)
+
+	-- Share of income. Target: 28 consecutive claims pay 5-12% of the pond income a
+	-- player earns in 28 daily sessions of 25 min (GameAnalytics 2025 median session
+	-- ~17-35 min). Below 5% nobody notices the ladder; above ~12% logging in starts to
+	-- rival playing, which is the "having to" pattern the plan rules out. Pond income
+	-- only, so with catches and sales on top the true share is lower still.
+	local SESSION_SECONDS = 25 * 60
+	local ladderSeconds = 0
+	for day = 1, 28 do
+		ladderSeconds += DailyRewards.GetReward(day).incomeSeconds
+	end
+	local share = ladderSeconds / (28 * SESSION_SECONDS)
+	print(
+		string.format(
+			"  28 claims = %.0f s of pond income vs %d s played: %.1f%% (weeks 1-4 scale %.2f-%.2f)",
+			ladderSeconds,
+			28 * SESSION_SECONDS,
+			share * 100,
+			DailyRewards.WeekScale(1),
+			DailyRewards.WeekScale(4)
+		)
+	)
+	check("28-day ladder Gold is 5-12% of session pond income", share >= 0.05 and share <= 0.12)
+	local weekOneFlat = 0
+	for day = 1, 7 do
+		weekOneFlat += DailyRewards.GetReward(day).flatGold
+	end
+	local firstSlot = PondConfig.SlotCosts[PondConfig.FreeSlots + 1]
+	check(
+		"a whole week of flat floors stays below the first Gold slot",
+		weekOneFlat < firstSlot,
+		`({weekOneFlat} vs {firstSlot})`
+	)
+	-- Someone who logs in every third day climbs at a third of the pace but never
+	-- falls back: after 84 days they are on ladder day 28.
+	local days, last = 0, 0
+	for t = 1, 84 do
+		local now = t * daySec + 100
+		local canClaim, claimed = DailyRewards.GetStatus(days, last, now)
+		if t % 3 == 0 and canClaim then
+			days = claimed + 1
+			last = now
+		end
+	end
+	check("an every-third-day player reaches ladder day 28 in 84 days", days == 28, `(day {days})`)
+end
+
+-- 5d. Fish Index rewards -------------------------------------------------------------------
+
+print("\n== Fish Index rewards config ==")
+do
+	check("IndexRewards has 8 milestones (7 run-1 + Hot Springs Keeper)", #IndexRewards.Milestones == 8)
+	local milestonesOk = true
+	local totalLuck = 0
+	local seenIds: { [string]: boolean } = {}
+	for _, def in IndexRewards.Milestones do
+		if seenIds[def.id] or IndexRewards.Get(def.id) ~= def then
+			milestonesOk = false
+		end
+		seenIds[def.id] = true
+		if def.goal < 1 or def.goal > #Creatures.List or def.reward.gold <= 0 or def.reward.luckBonus < 0 then
+			milestonesOk = false
+		end
+		if def.reward.baitId and (not Baits.Defs[def.reward.baitId] or (def.reward.baitCount or 0) < 1) then
+			milestonesOk = false
+		end
+		totalLuck += def.reward.luckBonus
+	end
+	check("all index milestones have valid ids, goals, gold, and baits", milestonesOk)
+	check("total permanent index luck bonus is +25%", near(totalLuck, 0.25, 1e-6), tostring(totalLuck))
+	local completeReward = (IndexRewards.Get("CompleteAll") :: any).reward
+	check(
+		"Index Gold pays max(flat gold, pond income x incomeSeconds)",
+		IndexRewards.ComputeGold(completeReward, 0) == completeReward.gold
+			and IndexRewards.ComputeGold(completeReward, 1e6) == math.floor(1e6 * completeReward.incomeSeconds)
+	)
+
+	-- The Basin Bestiary counts the two starting waters, so a run-1 player can finish it
+	-- (the Hot Springs open after a Tide Reset and have their own milestone).
+	local all12 = IndexRewards.Get("CompleteAll")
+	local startingSpecies = 0
+	for _, species in Creatures.List do
+		if species.biome ~= "Thermal" then
+			startingSpecies += 1
+		end
+	end
+	check(
+		"CompleteAll requires every Freshwater and Saltwater species and grants Free Rod Pull",
+		all12 ~= nil
+			and all12.goal == startingSpecies
+			and IndexRewards.CountSpecies(all12) == startingSpecies
+			and all12.reward.freeRodPull == true
+	)
+	local thermal = IndexRewards.Get("ThermalMaster")
+	local thermalSpecies = #Creatures.List - startingSpecies
+	check(
+		"ThermalMaster requires every Thermal species",
+		thermal ~= nil and thermalSpecies == 6 and thermal.goal == thermalSpecies
+	)
+
+	-- Goals follow the roster (plan 3.2): nothing in IndexRewards names a species count.
+	local freshOnly: { [string]: boolean } = {}
+	local freshCount, saltCount = 0, 0
+	for _, species in Creatures.List do
+		if species.biome == "Freshwater" then
+			freshOnly[species.id] = true
+			freshCount += 1
+		elseif species.biome == "Saltwater" then
+			saltCount += 1
+		end
+	end
+	local fProg, fGoal, fDone = IndexRewards.GetProgress(IndexRewards.Get("FreshwaterMaster"), freshOnly)
+	local sProg, sGoal, sDone = IndexRewards.GetProgress(IndexRewards.Get("SaltwaterMaster"), freshOnly)
+	check(
+		`FreshwaterMaster completes with all {freshCount} Freshwater species`,
+		fProg == freshCount and fGoal == freshCount and fDone
+	)
+	check(
+		`SaltwaterMaster stays 0/{saltCount} with only Freshwater species`,
+		sProg == 0 and sGoal == saltCount and not sDone
+	)
+	local half, most = IndexRewards.Get("DiscoverHalf"), IndexRewards.Get("DiscoverMost")
+	-- Run-1 milestones count the two starting waters; Thermal opens after a Tide Reset.
+	local startingCount = freshCount + saltCount
+	check(
+		"discovery goals climb 3 < 6 < half < most < all of the starting waters",
+		half ~= nil
+			and most ~= nil
+			and half.goal == math.floor(startingCount / 2 + 0.5)
+			and 6 < half.goal
+			and half.goal < most.goal
+			and most.goal < startingCount,
+		if half and most then `({half.goal} / {most.goal} / {startingCount})` else "missing"
+	)
+end
+
+-- 5d2. Seasonal species (plan 3.2) --------------------------------------------------------
+
+print("\n== Seasonal rotation ==")
+do
+	local DAY = 86_400
+	local rotations = Seasons.List
+	check("at least one seasonal species is configured", #rotations > 0)
+	local rotationsOk, residentOk = true, true
+	for _, rotation in rotations do
+		local species = Creatures.Get(rotation.speciesId)
+		if not species or not Rarities.IsAtLeast(species.rarity, "Rare") then
+			rotationsOk = false
+		elseif #Creatures.GetPool(species.biome, species.rarity) < 2 then
+			residentOk = false
+		end
+	end
+	check("seasonal species exist and are Rare or better", rotationsOk)
+	check("every seasonal species shares its tier with a resident species", residentOk)
+
+	-- Walk 8 weeks hour by hour: the schedule must agree with the roll, every species
+	-- must be back within Seasons.MaxOffSeconds, and one seasonal is always in.
+	local longestOff: { [string]: number } = {}
+	local offSince: { [string]: number? } = {}
+	local alwaysOne, rollsAgree, statusTrue = true, true, true
+	local start = Seasons.Anchor - 3 * DAY
+	for step = 0, 8 * 7 * 24 do
+		local now = start + step * 3600
+		local inCount = 0
+		for _, rotation in rotations do
+			local id = rotation.speciesId
+			local inSeason = Seasons.IsInSeason(id, now)
+			local status = Seasons.GetStatus(id, now) :: any
+			-- The published change time is exactly when the state flips.
+			if
+				status.inSeason ~= inSeason
+				or Seasons.IsInSeason(id, status.changesAt - 1) ~= inSeason
+				or Seasons.IsInSeason(id, status.changesAt) == inSeason
+			then
+				statusTrue = false
+			end
+			if inSeason then
+				inCount += 1
+				local since = offSince[id]
+				if since then
+					longestOff[id] = math.max(longestOff[id] or 0, now - since)
+					offSince[id] = nil
+				end
+			elseif offSince[id] == nil then
+				offSince[id] = now
+			end
+			local species = Creatures.Get(id) :: any
+			local available = Creatures.GetAvailablePool(species.biome, species.rarity, now)
+			local listed = false
+			for _, other in available do
+				if other.id == id then
+					listed = true
+				end
+			end
+			if listed ~= inSeason or #available == 0 then
+				rollsAgree = false
+			end
+		end
+		if inCount == 0 then
+			alwaysOne = false
+		end
+	end
+	local worstOff = 0
+	for _, seconds in longestOff do
+		worstOff = math.max(worstOff, seconds)
+	end
+	check("the published countdown matches the moment each species flips", statusTrue)
+	check("the roll pool includes a seasonal species exactly when it is in season", rollsAgree)
+	check("one seasonal species is in the water at every hour of 8 weeks", alwaysOne)
+	check(
+		"no seasonal species is out longer than Seasons.MaxOffSeconds",
+		worstOff > 0 and worstOff <= Seasons.MaxOffSeconds,
+		string.format("(%.1f days)", worstOff / DAY)
+	)
+
+	-- RollSpecies never returns an out-of-season species.
+	local leaked = 0
+	for _, rotation in rotations do
+		local species = Creatures.Get(rotation.speciesId) :: any
+		local offTime = (Seasons.GetStatus(rotation.speciesId, Seasons.Anchor) :: any).changesAt
+		if Seasons.IsInSeason(rotation.speciesId, Seasons.Anchor) == false then
+			offTime = Seasons.Anchor
+		end
+		for _ = 1, 2_000 do
+			if Creatures.RollSpecies(rng, species.biome, species.rarity, offTime).id == rotation.speciesId then
+				leaked += 1
+			end
+		end
+	end
+	check("out-of-season species are never rolled", leaked == 0, tostring(leaked))
+	for _, rotation in rotations do
+		print(
+			string.format(
+				"  %-18s %s: %d days in, every %d days; at the anchor: %s",
+				rotation.speciesId,
+				rotation.season,
+				rotation.inSeasonSeconds // DAY,
+				rotation.periodSeconds // DAY,
+				Seasons.Describe(rotation.speciesId, Seasons.Anchor)
+			)
+		)
+	end
+end
+
+-- 5e. Mutation Index (Phase 2.1) ----------------------------------------------------------
+
+print("\n== Mutation Index: tiers, luck cap and Mythic odds ==")
+do
+	local speciesCount = #Creatures.List
+	check(
+		`the grid has a cell for every mutation ({speciesCount} x 6 = {speciesCount * 6})`,
+		MutationIndex.CellCount == 6 and MutationIndex.TotalCells == speciesCount * 6
+	)
+
+	local milestoneLuck = 0
+	for _, def in IndexRewards.Milestones do
+		milestoneLuck += def.reward.luckBonus
+	end
+	local gridLuck = MutationIndex.MaxGridLuck()
+	local cap = MutationIndex.PermanentLuckCap
+	print(
+		string.format(
+			"  max Index Luck: milestones +%.1f%% + grid +%.1f%% = +%.1f%% (cap +%.0f%%)",
+			milestoneLuck * 100,
+			gridLuck * 100,
+			(milestoneLuck + gridLuck) * 100,
+			cap * 100
+		)
+	)
+	check(
+		`the full grid pays +24% permanent Luck at any roster size (+{string.format(
+			"%.2f",
+			MutationIndex.SpeciesLuck * 100
+		)}% per species)`,
+		near(gridLuck, 0.24, 1e-9) and near(MutationIndex.GridLuck, 0.24, 1e-9),
+		tostring(gridLuck)
+	)
+	check("max total Index Luck stays within the cap", milestoneLuck + gridLuck <= cap + 1e-9)
+	check(
+		"the cap clamps Index Luck",
+		MutationIndex.TotalLuck(0.4, 0.4) == cap and near(MutationIndex.TotalLuck(0.1, 0.05), 0.15, 1e-9)
+	)
+
+	-- Empty, partial and full grids.
+	local empty = MutationIndex.Summarize({})
+	local fullStats: { [string]: any } = {}
+	local allMutations: { [string]: boolean } = {}
+	for _, cell in MutationIndex.Cells do
+		allMutations[cell.id] = true
+	end
+	for _, species in Creatures.List do
+		fullStats[species.id] = { count = 1, bestWeight = 1, mutations = allMutations, colossal = true }
+	end
+	local full = MutationIndex.Summarize(fullStats)
+	local firstTitle, nextTitle = MutationIndex.GetTitles(empty)
+	local topTitle = MutationIndex.GetTitles(full)
+	local lastTitle = MutationIndex.Titles[#MutationIndex.Titles]
+	check("an empty grid has no cells, Luck or title", empty.cells == 0 and empty.luck == 0 and firstTitle == nil)
+	check("an empty grid points at the first title", nextTitle == MutationIndex.Titles[1])
+	check(
+		`a full grid fills {MutationIndex.TotalCells} cells, {speciesCount} Golds and {speciesCount} Colossal marks`,
+		full.cells == MutationIndex.TotalCells and full.atLeast[3] == speciesCount and full.colossal == speciesCount
+	)
+	check("a full grid earns the top title", topTitle == lastTitle)
+	local partial = MutationIndex.Summarize({
+		RiverMinnow = { count = 3, bestWeight = 1, mutations = { Normal = true, Albino = true } },
+		Clownfish = {
+			count = 9,
+			bestWeight = 1,
+			mutations = { Normal = true, Albino = true, Golden = true, StormCharged = true, Bogus = true },
+		},
+	})
+	check(
+		"tiers: 2 cells = Bronze, 4 = Silver; unknown mutation keys are ignored",
+		partial.atLeast[1] == 2 and partial.atLeast[2] == 1 and partial.atLeast[3] == 0 and partial.cells == 6
+	)
+	local bronzeLuck = MutationIndex.LuckForRank(1)
+	local silverLuck = MutationIndex.LuckForRank(2)
+	check(
+		"Bronze + Silver Luck adds up per species",
+		near(partial.luck, bronzeLuck + silverLuck, 1e-9)
+			and near(silverLuck, MutationIndex.SpeciesLuck / 2, 1e-12)
+			and near(MutationIndex.LuckForRank(3), MutationIndex.SpeciesLuck, 1e-12),
+		tostring(partial.luck)
+	)
+
+	local conditionsOk, hintsOk = true, true
+	for _, species in Creatures.List do
+		-- Seasonal species get a sixth line (their published schedule) first.
+		local lines = MutationIndex.GetConditions(species.id, Seasons.Anchor)
+		local expected = if Seasons.IsRotating(species.id) then 6 else 5
+		if #lines ~= expected or (expected == 6 and lines[1].label ~= "Season") then
+			conditionsOk = false
+		end
+		for _, cell in MutationIndex.Cells do
+			if MutationIndex.GetCellHint(species.id, cell.id) == "" then
+				hintsOk = false
+			end
+		end
+	end
+	check("every species has a 5-line condition entry (6 with its season)", conditionsOk)
+	check("every grid cell has a how-to hint", hintsOk)
+	check(
+		"Freshwater Bioluminescent hints skip the Saltwater-only Squid Ink",
+		not string.find(MutationIndex.GetCellHint("RiverMinnow", "Bioluminescent"), "Squid", 1, true)
+			and string.find(MutationIndex.GetCellHint("Clownfish", "Bioluminescent"), "Squid", 1, true) ~= nil
+	)
+
+	-- Effective odds before and after the Index, by rod.
+	local function epicPlus(odds: { [string]: number }): number
+		return odds.Epic + odds.Legendary + odds.Mythic
+	end
+	for _, rod in
+		{
+			{ name = "starter rod", luck = Rods.GetStats(Rods.Starter, 1).luck },
+			{ name = "Chronos ★5", luck = Rods.GetStats("ChronosSovereignRod", Rods.Stars.Max).luck },
+		}
+	do
+		local parts = {}
+		for _, case in
+			{
+				{ label = "no Index", bonus = 0 },
+				{ label = "milestones", bonus = milestoneLuck },
+				{ label = "full Index", bonus = MutationIndex.TotalLuck(milestoneLuck, gridLuck) },
+			}
+		do
+			local odds = Creatures.GetRarityOdds({ luck = rod.luck * (1 + case.bonus) })
+			table.insert(
+				parts,
+				string.format("%s Mythic %.3f%% / Epic+ %.2f%%", case.label, odds.Mythic * 100, epicPlus(odds) * 100)
+			)
+		end
+		print(`  {rod.name}: ` .. table.concat(parts, " | "))
+	end
+	local baseMythic = Creatures.GetRarityOdds({ luck = 1 }).Mythic
+	local fullMythic = Creatures.GetRarityOdds({ luck = 1 + MutationIndex.TotalLuck(milestoneLuck, gridLuck) }).Mythic
+	local rareRodLuck = Rods.Defs.TidebreakerRod.luck
+	check(
+		`full Index Luck lifts Mythic odds less than a Rare rod does (x{rareRodLuck})`,
+		fullMythic / baseMythic < rareRodLuck,
+		string.format("(x%.2f)", fullMythic / baseMythic)
+	)
+	print(string.format("  full Index lifts Mythic odds x%.2f on any rod", fullMythic / baseMythic))
+
+	-- Catches of one species to reach each tier (starter rod, real weather shares, night
+	-- share from the clock; Gold assumes Void-Touched is unlocked, as with Starlight Roe).
+	local shares = Weather.TimeShares()
+	local nightShare = ((24 - Weather.NightStart) + Weather.NightEnd) / 24
+	local function catchesToTier(rank: number, voidUnlocked: boolean): number
+		local samples = {}
+		for _ = 1, 400 do
+			local seen: { [string]: boolean } = {}
+			local catches = 0
+			repeat
+				catches += 1
+				local roll = rng:NextNumber()
+				local weather = "Clear"
+				local acc = 0
+				for _, id in Weather.Order do
+					acc += shares[id]
+					if roll < acc then
+						weather = id
+						break
+					end
+				end
+				local mutation = Mutations.Roll(rng, {
+					mutationBonus = 0,
+					isNight = rng:NextNumber() < nightShare,
+					weather = weather,
+					unlocked = if voidUnlocked then { VoidTouched = true } else nil,
+				})
+				seen[mutation] = true
+			until MutationIndex.GetTierRank(MutationIndex.CountCells(seen)) >= rank or catches >= 100_000
+			table.insert(samples, catches)
+		end
+		table.sort(samples)
+		return samples[#samples // 2]
+	end
+	print(
+		string.format(
+			"  median catches of one species to Bronze %d, Silver %d, Gold %d (Gold with Void-Touched unlocked)",
+			catchesToTier(1, false),
+			catchesToTier(2, false),
+			catchesToTier(3, true)
+		)
+	)
+end
+
+-- 5e. Reel mastery (Phase 2.2) + catch reveal (Phase 2.7) ---------------------------------
+
+print("\n== Reel mastery config ==")
+do
+	-- Movement personalities: every species has a real profile, a profile only reshapes
+	-- the marker's motion (never the zone, the bar fill or MinReelTime), and fish speed
+	-- stays near the rarity's base so rarity is still the main difficulty axis.
+	local profilesOk, fillOk, speedOk, commonOk, motionOk = true, true, true, true, true
+	local speedByRarity: { [string]: { number } } = {}
+	for _, species in Creatures.List do
+		local profileId = ReelProfiles.BySpecies[species.id]
+		if not profileId or not ReelProfiles.Defs[profileId] then
+			profilesOk = false
+		end
+		local base = Rarities.Info[species.rarity].reel
+		for _, calm in { 0, ReelMastery.Assist.PersonalityCalm } do
+			local reel, motion = ReelProfiles.Build(species.id, species.rarity, base, calm)
+			if
+				reel.zoneSize ~= base.zoneSize
+				or reel.gainRate ~= base.gainRate
+				or reel.drainRate ~= base.drainRate
+				or reel.startProgress ~= base.startProgress
+				or Rarities.MinReelTime(reel) ~= Rarities.MinReelTime(base)
+			then
+				fillOk = false
+			end
+			local deviation = math.abs(reel.fishSpeed / base.fishSpeed - 1)
+			if deviation > ReelProfiles.MaxSpeedDeviation + 1e-9 then
+				speedOk = false
+			end
+			if species.rarity == "Common" and deviation > 0.1 then
+				commonOk = false
+			end
+			for _, chance in { motion.pauseChance, motion.edgeBias, motion.zigzag } do
+				if chance < 0 or chance > 1 then
+					motionOk = false
+				end
+			end
+			if
+				reel.dashChance < 0
+				or reel.dashChance > ReelProfiles.MaxDashChance
+				or reel.retargetMin <= 0
+				or reel.retargetMax < reel.retargetMin
+				or motion.pauseMax < motion.pauseMin
+				or motion.swayAmp < 0
+				or motion.swayAmp > 0.1
+			then
+				motionOk = false
+			end
+			if calm == 0 then
+				speedByRarity[species.rarity] = speedByRarity[species.rarity] or {}
+				table.insert(speedByRarity[species.rarity], reel.fishSpeed)
+			end
+		end
+	end
+	check("every species has a defined reel personality", profilesOk)
+	check("personalities never change zone, gain, drain, start or MinReelTime", fillOk)
+	check(`personality fish speed stays within ±{ReelProfiles.MaxSpeedDeviation * 100}% of the rarity base`, speedOk)
+	check("Common personalities stay gentle (fish speed within ±10%)", commonOk)
+	check("personality motion values are in range", motionOk)
+	local ordered, previousMean = true, 0
+	for _, rarity in Rarities.Order do
+		local list = speedByRarity[rarity]
+		if list then
+			local sum = 0
+			for _, speed in list do
+				sum += speed
+			end
+			local mean = sum / #list
+			if mean <= previousMean then
+				ordered = false
+			end
+			previousMean = mean
+		end
+	end
+	check("mean fish speed still rises with every rarity tier", ordered)
+	check(
+		"Commons keep the smallest personality share and Legendary+ the full one",
+		ReelProfiles.Strength("Common") <= ReelProfiles.Strength("Uncommon")
+			and ReelProfiles.Strength("Legendary") == 1
+			and ReelProfiles.Strength("Mythic") == 1
+	)
+
+	-- Perfect: never faster than the anti-cheat floor, a small capped reward.
+	local perfectCfg = ReelMastery.Perfect
+	check("a Perfect is never accepted faster than MinReelTime", perfectCfg.MinTimeFactor >= 1)
+	check("the Perfect late window is positive", perfectCfg.MaxLateSeconds > 0)
+	local maxBonus = ReelMastery.MaxPerfectBonus()
+	check("the biggest Perfect bonus is at most +10% weight", maxBonus > 0 and maxBonus <= 0.1, tostring(maxBonus))
+	local rises, capped = true, true
+	for combo = 2, ReelMastery.Combo.MaxCount + 2 do
+		if ReelMastery.PerfectBonus(combo, false) < ReelMastery.PerfectBonus(combo - 1, false) then
+			rises = false
+		end
+		if ReelMastery.PerfectBonus(combo, false) > maxBonus + 1e-9 then
+			capped = false
+		end
+	end
+	check("the combo bonus never falls and is capped", rises and capped)
+	check(
+		"the reel assist pays a reduced Perfect",
+		ReelMastery.PerfectBonus(1, true) < ReelMastery.PerfectBonus(1, false) and ReelMastery.PerfectBonus(1, true) > 0
+	)
+	check(
+		"the combo counter is capped",
+		ReelMastery.NextCombo(ReelMastery.Combo.MaxCount) == ReelMastery.Combo.MaxCount
+	)
+	local weight = Creatures.Weight
+	check(
+		"a Perfect never lifts a normal fish into the Colossal range",
+		ReelMastery.ApplyPerfectRatio(weight.MaxRatio, false, maxBonus) <= weight.MaxRatio
+			and weight.MaxRatio < weight.ColossalMinRatio
+	)
+	check(
+		"a Perfect Colossal stays inside the Colossal range",
+		ReelMastery.ApplyPerfectRatio(weight.ColossalMaxRatio, true, maxBonus) <= weight.ColossalMaxRatio
+	)
+	check(
+		"a Perfect still bumps a mid-range fish by the full bonus",
+		near(ReelMastery.ApplyPerfectRatio(2, false, 0.05), 2.1, 1e-9)
+	)
+
+	-- Reel assist: only ever easier, never touches the fill (so never MinReelTime).
+	local assist = ReelMastery.Assist
+	check(
+		"the reel assist only makes the reel easier",
+		assist.ZoneBonus >= 0
+			and assist.FishSpeedScale > 0
+			and assist.FishSpeedScale <= 1
+			and assist.DrainScale > 0
+			and assist.DrainScale <= 1
+			and assist.PersonalityCalm >= 0
+			and assist.PersonalityCalm <= 1
+			and assist.RewardScale > 0
+			and assist.RewardScale <= 1
+	)
+
+	-- Catch reveal (2.7): Commons land with no extra beat; each tier escalates.
+	local beatsOk, soundsOk = true, true
+	local previous: any = nil
+	for _, rarity in Rarities.Order do
+		local beat = ReelMastery.Reveal(rarity, false)
+		if previous then
+			if
+				beat.pause < previous.pause
+				or beat.flash < previous.flash
+				or beat.bursts < previous.bursts
+				or beat.confetti < previous.confetti
+				or beat.hold < previous.hold
+			then
+				beatsOk = false
+			end
+		end
+		for _, sound in { beat.buildup, beat.sting } do
+			if sound ~= nil and Audio.Get(sound) == nil then
+				soundsOk = false
+			end
+		end
+		previous = beat
+	end
+	check(
+		"Commons add no reveal pause (card at the end of the 0.8 s leap)",
+		ReelMastery.Reveal("Common", false).pause == 0
+	)
+	check("reveal beats never shrink as rarity rises", beatsOk)
+	check("every reveal sound is an existing Audio event", soundsOk)
+	check(
+		"a Colossal reveals at least like a Legendary",
+		ReelMastery.Reveal("Common", true).pause >= ReelMastery.Reveal("Legendary", false).pause
+	)
+	check("PerfectCatch is a GameEvents name", GameEvents.NAMES.PerfectCatch == true)
+end
+
 -- 6. Early-game pacing (starter rod, no gacha, no blessings) --------------------------------
 
 print("\n== New-player pacing: minutes to afford each Gold slot ==")
@@ -351,9 +1430,10 @@ do
 			if time >= nextCatch then
 				nextCatch += CAST_CYCLE
 				gold = math.max(0, gold - 5) -- one unit of basic bait
+				-- Run 1: the Hot Springs (Thermal) open after a Tide Reset, so never here.
 				local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
 				local rarity = Creatures.RollRarity(rng, { luck = 1 })
-				local species = Creatures.RollSpecies(rng, biome, rarity)
+				local species = Creatures.RollSpecies(rng, biome, rarity, Seasons.Anchor + time)
 				local ratio, colossal = Creatures.RollWeightRatio(rng, 1)
 				local caught = {
 					uid = "sim",
@@ -403,6 +1483,138 @@ do
 		string.format("  (mean income factor from weight rolls at 1.0 weight power: %.2fx base gold)", meanIncomeFactor)
 	)
 end
+
+-- 6b. Monetization policy (Phase 3.3) --------------------------------------------------------
+
+print("\n== Monetization: catalog policy and odds disclosure ==")
+do
+	local Monetization = requireNode(shared.Config.Monetization)
+
+	-- Nothing sold for Robux may grant Gold, Luck, rarity or mutation odds.
+	for _, item in Monetization.Items do
+		local reason = Monetization.AuditItem(item)
+		check(`{item.key}: grants only allowed things`, reason == nil, reason)
+		check(`{item.key}: id {item.id} is a placeholder (0) until Creator Hub setup`, item.id == 0)
+		if not item.isRandom and not item.adOnly then
+			local g = item.grants
+			check(
+				`{item.key}: deterministic, no Gold / Luck / odds`,
+				g.rodPulls == nil and g.guaranteeEpic == nil and g.offlineDouble == nil
+			)
+			check(`{item.key}: has a positive fallback price`, item.fallbackRobux > 0)
+		end
+		if item.kind == "Subscription" then
+			check(`{item.key}: subscription price >= 49 Robux`, item.fallbackRobux >= 49)
+		end
+		if item.adOnly then
+			check(
+				`{item.key}: ad reward is a non-random developer product`,
+				item.kind == "Product" and not item.isRandom
+			)
+		end
+	end
+	-- Rod finishes carry no stats: the skin table has only cosmetic fields.
+	local cosmeticFields = {
+		id = true,
+		name = true,
+		color = true,
+		material = true,
+		accent = true,
+		clubOnly = true,
+		description = true,
+	}
+	for skinId, skin in Monetization.RodSkins do
+		local extra = nil
+		for field in skin do
+			if not cosmeticFields[field] then
+				extra = field
+			end
+		end
+		check(`rod finish {skinId}: cosmetic fields only`, extra == nil, extra)
+	end
+	-- Club daily bait: everyday Common bait with no luck, rarity or mutation effect.
+	for baitId, amount in Monetization.Club.DailyBait do
+		local def = Baits.Get(baitId)
+		check(`Club bait {baitId} exists`, def ~= nil)
+		if def then
+			check(
+				`Club bait {baitId} is a starter Common bait (no luck/odds effect)`,
+				def.rarity == "Common" and Baits.Starter[baitId] ~= nil,
+				`rarity {def.rarity}`
+			)
+		end
+		check(`Club bait {baitId}: small daily amount`, amount > 0 and amount <= 20, tostring(amount))
+	end
+	check("paid random items ship disabled (SellRandomItems = false)", Monetization.SellRandomItems == false)
+
+	-- Odds disclosure: every outcome listed, chances sum to 100%, and they match the roll.
+	local function sum(list: { any }): number
+		local total = 0
+		for _, entry in list do
+			total += entry.pct
+		end
+		return total
+	end
+	for _, case in { { 0, false }, { 20, false }, { Rods.Gacha.PityThreshold - 1, false }, { 0, true } } do
+		local odds = Rods.GetPullOdds(case[1], case[2])
+		check(
+			`shrine odds sum to 100% (pity {case[1]}, guaranteed {case[2]})`,
+			near(sum(odds), 100, 1e-9),
+			tostring(sum(odds))
+		)
+	end
+	check("crate odds sum to 100%", near(sum(Baits.GetCrateOdds()), 100, 1e-9), tostring(sum(Baits.GetCrateOdds())))
+	local allRods = 0
+	for _ in Rods.Defs do
+		allRods += 1
+	end
+	check("shrine odds list every rod", #Rods.GetPullOdds(0, false) == allRods, tostring(#Rods.GetPullOdds(0, false)))
+
+	-- Monte Carlo: the disclosed per-rod odds match RollPull (unforced, at pity 0).
+	local pulls = 400_000
+	local counts: { [string]: number } = {}
+	for _ = 1, pulls do
+		local rodId = Rods.RollPull(rng, 0)
+		counts[rodId] = (counts[rodId] or 0) + 1
+	end
+	local worst = 0
+	for _, entry in Rods.GetPullOdds(0, false) do
+		local observed = (counts[entry.rodId] or 0) / pulls * 100
+		worst = math.max(worst, math.abs(observed - entry.pct))
+	end
+	check("disclosed shrine odds match RollPull (max error < 0.25 pp)", worst < 0.25, string.format("%.3f", worst))
+
+	-- Consolidated Epic+ rate (pity included) matches a long simulated run.
+	local pity, epics = 0, 0
+	local runs = 400_000
+	for _ = 1, runs do
+		local rodId, newPity = Rods.RollPull(rng, pity)
+		pity = newPity
+		if Rarities.IsAtLeast(Rods.Defs[rodId].rarity, "Epic") then
+			epics += 1
+		end
+	end
+	local observedRate = epics / runs
+	print(
+		string.format(
+			"  Epic+ per pull: %.3f%% before pity, consolidated %.3f%% (observed %.3f%%)",
+			Rods.EpicPlusChance() * 100,
+			Rods.ConsolidatedEpicRate() * 100,
+			observedRate * 100
+		)
+	)
+	check(
+		"consolidated Epic+ rate matches simulation",
+		near(observedRate, Rods.ConsolidatedEpicRate(), 0.002),
+		string.format("%.4f vs %.4f", observedRate, Rods.ConsolidatedEpicRate())
+	)
+end
+
+-- 7. Social bonuses, co-op storms, referral, notifications (Phase 2.4 / 2.5) -----------------
+failures += require("./social").Run()
+
+-- 8. Tide Reset prestige (Phase 3.1) --------------------------------------------------------
+failures += require("./prestige").Run()
 
 print(if failures == 0 then "\nAll config checks passed." else `\n{failures} config check(s) FAILED.`)
 if failures > 0 then

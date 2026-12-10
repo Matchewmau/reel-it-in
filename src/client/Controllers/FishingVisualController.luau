@@ -2,13 +2,21 @@
 -- Rod-in-hand, fishing line, bobber and water effects for EVERY player in the
 -- server, so neighbours can see who is fishing and when someone has a bite.
 --
--- The server only replicates two Player attributes ("RodId", "FishingState").
+-- The server replicates the Player attributes "RodId", "FishingState" and "RodSkin"
+-- (Phase 3.3: a cosmetic finish from Config/Monetization; nil = none).
 -- Everything drawn here is local and cosmetic, positioned each frame from the
 -- character's hand: nothing is created or simulated on the server.
 --
 -- Rods and the bobber use the authored models under ReplicatedStorage/Assets
 -- (Rods/<RodId>, Props/Bobber) when they exist, and plain blocky stand-ins
 -- when they do not, so the game never depends on art being present.
+--
+-- Performance / streaming (plan 3.5, Config/Performance.Fishing): another player's
+-- character may stream out (it keeps its last position while parented to nil), so
+-- nothing is drawn for a character that is not in the world. Other players farther
+-- than Fishing.RemoteDistance from the camera are not drawn either; their state is
+-- still followed so a cast that started out of range does not replay its flick when
+-- they come into range. The loop is tagged RII.FishingVisual in the MicroProfiler.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -16,21 +24,38 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
+local Baits = require(Shared.Config.Baits)
+local Monetization = require(Shared.Config.Monetization)
+local CastPose = require(Shared.Config.CastPose)
+local Performance = require(Shared.Config.Performance)
 local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 
 local Effects = require(script.Parent.Parent.Visual.Effects)
+local Lod = require(script.Parent.Parent.Visual.Lod)
+local AudioController = require(script.Parent.AudioController)
 
 type Visual = {
 	rodId: string,
+	skinId: string, -- "" = no finish
 	folder: Folder,
 	rod: Model, -- parented to `folder` while shown
 	handle: BasePart, -- the anchored part we position each frame
+	tip: Attachment,
 	reel: Motor6D?,
+	castTrail: Effects.TrailHandle?,
+	trailUntil: number,
 	bobber: Model,
 	bobberRoot: BasePart,
 	line: Beam,
 	alert: BillboardGui,
+	baitId: string?,
+	baitModel: Model?,
+	baitLine: Beam?,
+	baitOffset: Vector3,
+	baitVel: Vector3,
+	lastTipPos: Vector3?,
+	baitPhase: number,
 	state: string,
 	stateAt: number,
 	castFrom: Vector3?, -- rod tip when the cast began (start of the arc)
@@ -42,8 +67,13 @@ type Visual = {
 
 local CAST_DISTANCES = { 14, 20, 26, 32 } -- studs out, tried in order
 local CAST_ANGLES = { 0, 25, -25, 50, -50, 80, -80, 120, -120, 180 } -- degrees off the facing direction
-local CAST_TIME = 0.55 -- seconds for the bobber to fly out
+-- Seconds for the bobber to fly out. Shared with CastPoseController (Config/CastPose) so
+-- the arm flick, the rod whip and the bobber landing finish on the same frame.
+local CAST_TIME = CastPose.Cast.flightTime
 local CAST_ARC = 5 -- peak height of that flight, studs
+local CAST_TRAIL_DURATION = 0.45 -- seconds the cast whip trail stays enabled
+local CAST_TRAIL_LIFETIME = 0.22
+local CAST_TRAIL_DEFAULT_COLOR = Color3.fromRGB(215, 245, 255)
 local BITE_SPLASH_INTERVAL = 0.45 -- seconds between splashes while a fish is on
 local REEL_SPEED = 16 -- radians per second while a fish is on
 local RECENT_CAST_MEMORY = 3 -- seconds a finished cast's position is remembered
@@ -54,7 +84,21 @@ local CAST_BACK_TILT = math.rad(125) -- wind-up behind the shoulder at the start
 local FIGHT_TILT = math.rad(64) -- hauled back against a hooked fish
 local FIGHT_SHAKE = math.rad(4) -- shudder amplitude while it fights
 local FIGHT_SHAKE_SPEED = 30 -- radians per second
-local ARM_FOLLOW = 0.9 -- how much of the rod angle the arm takes up
+local BAIT_SCALE = 0.42 -- uniform scale for dangling equipped bait on idle rod
+local BAIT_LINE_LENGTH = 1.25 -- studs of line from rod tip to dangling bait
+local BAIT_LINE_WIDTH = 0.04
+local BAIT_SWAY_STIFFNESS = 26
+local BAIT_SWAY_DAMPING = 5.5
+local BAIT_MAX_SWAY = 0.72 -- studs max horizontal displacement from tip
+local BAIT_MAX_TIP_SPEED = 32 -- clamp sudden spikes in tip velocity
+local BAIT_SPIN_SPEED = 1.15 -- gentle ambient rotation radians/s
+local BAIT_FALLBACK_COLORS: { [string]: Color3 } = {
+	Earthworm = Color3.fromRGB(218, 126, 120),
+	KrillPaste = Color3.fromRGB(255, 146, 118),
+	GlowingFirefly = Color3.fromRGB(196, 255, 72),
+	SquidInkCapsule = Color3.fromRGB(118, 72, 186),
+	StarlightRoe = Color3.fromRGB(255, 224, 118),
+}
 
 local FishingVisualController = {}
 
@@ -125,7 +169,7 @@ local function buildRod(rodId: string): (Model, BasePart, Attachment, Motor6D?)
 	-- Stand-in: a handle and a shaft tinted by the rod's rarity.
 	local def = Rods.Get(rodId)
 	local color = if def and def.rarity ~= "Common"
-		then Rarities.Info[def.rarity].color
+		then Rarities.Get(def.rarity).color
 		else Color3.fromRGB(150, 108, 66)
 	local model = Instance.new("Model")
 	model.Name = rodId
@@ -175,13 +219,215 @@ local function buildBobber(): (Model, BasePart, Attachment)
 	return model, base, fallbackLine
 end
 
-local function build(player: Player, rodId: string): Visual
+-- Builds a scaled, non-colliding 3D dangling bait model + thin line Beam tied to `tip`.
+local function buildDanglingBait(baitId: string, tip: Attachment, handle: BasePart, folder: Folder): (Model, Beam)
+	local model: Model
+	local root: BasePart
+	local authored = assetModel("Baits", baitId)
+	if authored and authored.PrimaryPart then
+		model = authored
+		root = authored.PrimaryPart
+		for _, descendant in model:GetDescendants() do
+			if descendant:IsA("WeldConstraint") then
+				descendant:Destroy()
+			elseif descendant:IsA("BasePart") then
+				descendant.Anchored = true
+				descendant.CanCollide = false
+				descendant.CanQuery = false
+				descendant.CanTouch = false
+				descendant.CastShadow = false
+			end
+		end
+		model:ScaleTo(BAIT_SCALE)
+	else
+		if authored then
+			authored:Destroy()
+		end
+		local baitDef = Baits.Get(baitId)
+		local color = BAIT_FALLBACK_COLORS[baitId]
+			or (if baitDef then Rarities.Get(baitDef.rarity).color else Color3.fromRGB(238, 142, 118))
+		local isGlowing = baitDef ~= nil and Rarities.IsAtLeast(baitDef.rarity, "Rare")
+
+		model = Instance.new("Model")
+		model.Name = "Bait_" .. baitId
+		local capsule = localPart("RootPart", Vector3.new(0.32, 0.52, 0.32), color, true)
+		if isGlowing then
+			capsule.Material = Enum.Material.Neon
+		end
+		capsule.Parent = model
+		model.PrimaryPart = capsule
+		root = capsule
+
+		local band = localPart("Band", Vector3.new(0.36, 0.12, 0.36), Color3.fromRGB(245, 240, 220), true)
+		band.CFrame = capsule.CFrame * CFrame.new(0, 0.08, 0)
+		band.Parent = model
+	end
+
+	local topAtt = Instance.new("Attachment")
+	topAtt.Name = "HookTop"
+	topAtt.Position = Vector3.new(0, root.Size.Y * 0.5 + 0.04, 0)
+	topAtt.Parent = root
+
+	local baitLine = Instance.new("Beam")
+	baitLine.Name = "DanglingBaitLine"
+	baitLine.Attachment0 = tip
+	baitLine.Attachment1 = topAtt
+	baitLine.Width0 = BAIT_LINE_WIDTH
+	baitLine.Width1 = BAIT_LINE_WIDTH
+	baitLine.FaceCamera = true
+	baitLine.Segments = 6
+	baitLine.Color = ColorSequence.new(Color3.fromRGB(238, 242, 248))
+	baitLine.Transparency = NumberSequence.new(0.22)
+	baitLine.LightInfluence = 0
+	baitLine.Enabled = true
+	baitLine.Parent = handle
+
+	model.Parent = folder
+	return model, baitLine
+end
+
+local function clearDanglingBait(visual: Visual)
+	if visual.baitModel then
+		visual.baitModel:Destroy()
+		visual.baitModel = nil
+	end
+	if visual.baitLine then
+		visual.baitLine:Destroy()
+		visual.baitLine = nil
+	end
+	visual.baitId = nil
+	visual.baitOffset = Vector3.zero
+	visual.baitVel = Vector3.zero
+	visual.lastTipPos = nil
+end
+
+local function updateDanglingBait(
+	player: Player,
+	visual: Visual,
+	state: string,
+	now: number,
+	dt: number,
+	simulate: boolean
+)
+	local rawBait = player:GetAttribute("BaitId")
+	local baitId: string? = if type(rawBait) == "string" and rawBait ~= "" then rawBait else nil
+	if state ~= "Idle" or not baitId then
+		if visual.baitModel ~= nil or visual.baitLine ~= nil then
+			clearDanglingBait(visual)
+		end
+		return
+	end
+
+	if visual.baitId ~= baitId or visual.baitModel == nil or visual.baitLine == nil then
+		clearDanglingBait(visual)
+		local model, baitLine = buildDanglingBait(baitId, visual.tip, visual.handle, visual.folder)
+		visual.baitId = baitId
+		visual.baitModel = model
+		visual.baitLine = baitLine
+	end
+
+	local baitModel = visual.baitModel
+	if not baitModel then
+		return
+	end
+
+	local tipPos = visual.tip.WorldPosition
+	local lastTipPos = visual.lastTipPos
+	if not simulate or not lastTipPos or (tipPos - lastTipPos).Magnitude > 8 then
+		-- Far away (or the rod jumped): hang straight down, no sway simulation.
+		visual.baitOffset = Vector3.zero
+		visual.baitVel = Vector3.zero
+		visual.lastTipPos = tipPos
+	else
+		local step = math.clamp(dt, 1 / 240, 0.05)
+		local delta = tipPos - lastTipPos
+		local tipHorizVel = Vector3.new(delta.X, 0, delta.Z) / step
+		local speed = tipHorizVel.Magnitude
+		if speed > BAIT_MAX_TIP_SPEED then
+			tipHorizVel = tipHorizVel * (BAIT_MAX_TIP_SPEED / speed)
+		end
+
+		local breeze =
+			Vector3.new(math.sin(now * 2.1 + visual.baitPhase) * 0.08, 0, math.cos(now * 1.6 + visual.baitPhase) * 0.06)
+		local accel = (breeze - visual.baitOffset) * BAIT_SWAY_STIFFNESS
+			- (visual.baitVel + tipHorizVel * 0.45) * BAIT_SWAY_DAMPING
+		visual.baitVel += accel * step
+		visual.baitOffset += visual.baitVel * step
+
+		local horiz = Vector3.new(visual.baitOffset.X, 0, visual.baitOffset.Z)
+		if horiz.Magnitude > BAIT_MAX_SWAY then
+			visual.baitOffset = horiz.Unit * BAIT_MAX_SWAY
+		else
+			visual.baitOffset = horiz
+		end
+		visual.lastTipPos = tipPos
+	end
+
+	local ox, oz = visual.baitOffset.X, visual.baitOffset.Z
+	local dropY = math.sqrt(math.max(BAIT_LINE_LENGTH * BAIT_LINE_LENGTH - (ox * ox + oz * oz), 0.3))
+	local baitPos = tipPos + Vector3.new(ox, -dropY, oz)
+	local pitch = math.clamp(oz * 0.65, -0.55, 0.55)
+	local roll = math.clamp(-ox * 0.65, -0.55, 0.55)
+	local spin = now * BAIT_SPIN_SPEED + visual.baitPhase
+	baitModel:PivotTo(CFrame.new(baitPos) * CFrame.Angles(pitch, spin, roll))
+end
+
+-- Cosmetic rod finish: tint and material on every visible part, accent on Neon parts.
+local function applySkin(rod: Model, skin: Monetization.RodSkinDef)
+	for _, part in rod:GetDescendants() do
+		if part:IsA("BasePart") and part.Transparency < 1 then
+			if part.Material == Enum.Material.Neon then
+				part.Color = skin.accent
+			else
+				part.Color = skin.color
+				part.Material = skin.material
+			end
+			if part:IsA("MeshPart") then
+				part.TextureID = ""
+			end
+		end
+	end
+end
+
+local function build(player: Player, rodId: string, skinId: string): Visual
 	local folder = Instance.new("Folder")
 	folder.Name = "Fishing_" .. player.UserId
 	folder.Parent = container
 
 	local rod, handle, tip, reel = buildRod(rodId)
 	local bobber, bobberRoot, lineEnd = buildBobber()
+
+	local rodDef = Rods.Get(rodId)
+	local skin = Monetization.GetRodSkin(skinId)
+	if skin then
+		applySkin(rod, skin)
+	end
+	local trailColor = if skin
+		then skin.accent
+		elseif rodDef and rodDef.rarity ~= "Common" then Rarities.Get(rodDef.rarity).color
+		else CAST_TRAIL_DEFAULT_COLOR
+	local tipParent = tip.Parent
+	local castTrail: Effects.TrailHandle? = nil
+	if tipParent and tipParent:IsA("BasePart") then
+		castTrail = Effects.AttachTrail(
+			tipParent,
+			tip.Position + Vector3.new(0, 0.14, 0),
+			tip.Position + Vector3.new(0, -0.14, 0),
+			trailColor,
+			CAST_TRAIL_LIFETIME
+		)
+	else
+		castTrail = Effects.AttachTrail(
+			handle,
+			Vector3.new(0, 0.14, -FALLBACK_ROD_LENGTH),
+			Vector3.new(0, -0.14, -FALLBACK_ROD_LENGTH),
+			trailColor,
+			CAST_TRAIL_LIFETIME
+		)
+	end
+	if castTrail then
+		castTrail.Trail.Enabled = false
+	end
 
 	local line = Instance.new("Beam")
 	line.Attachment0 = tip
@@ -217,14 +463,25 @@ local function build(player: Player, rodId: string): Visual
 
 	return {
 		rodId = rodId,
+		skinId = skinId,
 		folder = folder,
 		rod = rod,
 		handle = handle,
+		tip = tip,
 		reel = reel,
+		castTrail = castTrail,
+		trailUntil = 0,
 		bobber = bobber,
 		bobberRoot = bobberRoot,
 		line = line,
 		alert = alert,
+		baitId = nil,
+		baitModel = nil,
+		baitLine = nil,
+		baitOffset = Vector3.zero,
+		baitVel = Vector3.zero,
+		lastTipPos = nil,
+		baitPhase = (player.UserId % 628) / 100,
 		state = "Idle",
 		stateAt = os.clock(),
 		castFrom = nil,
@@ -238,6 +495,7 @@ end
 local function destroy(player: Player)
 	local visual = visuals[player]
 	if visual then
+		clearDanglingBait(visual)
 		visual.rod:Destroy()
 		visual.bobber:Destroy()
 		visual.folder:Destroy()
@@ -280,18 +538,6 @@ local function findCastPoint(root: BasePart): Vector3
 	return fallback or (root.Position + root.CFrame.LookVector * CAST_DISTANCES[1] - Vector3.new(0, 8, 0))
 end
 
--- Lifts the rod arm with the rod while fishing, so the cast and the fight read on
--- the character and not just the rod. Runs after the Animator each frame, so it
--- only overrides this one joint and stops as soon as the line is in. Classic rigs
--- join limbs with Motor6D; newer avatars use AnimationConstraint (same Transform).
-local function poseRodArm(character: Model, tilt: number)
-	local upperArm = character:FindFirstChild("RightUpperArm")
-	local shoulder = upperArm and upperArm:FindFirstChild("RightShoulder")
-	if shoulder and (shoulder:IsA("Motor6D") or shoulder:IsA("AnimationConstraint")) then
-		(shoulder :: any).Transform = CFrame.Angles(tilt * ARM_FOLLOW, 0, 0)
-	end
-end
-
 local function getHand(character: Model): BasePart?
 	local hand = character:FindFirstChild("RightHand") or character:FindFirstChild("Right Arm")
 	if hand and hand:IsA("BasePart") then
@@ -307,17 +553,53 @@ local function show(model: Model, parent: Instance, visible: boolean)
 	end
 end
 
+local function hideAll(visual: Visual)
+	clearDanglingBait(visual)
+	show(visual.rod, visual.folder, false)
+	show(visual.bobber, visual.folder, false)
+	visual.line.Enabled = false
+	visual.alert.Enabled = false
+	if visual.castTrail then
+		visual.castTrail.Trail.Enabled = false
+	end
+end
+
+-- Out of drawing range: follow FishingState without effects or sounds, so coming
+-- into range mid-cast places the bobber directly (the "joined mid-cast" path below).
+local function followState(player: Player, visual: Visual, now: number)
+	local rawState = player:GetAttribute("FishingState")
+	local state = if type(rawState) == "string" then rawState else "Idle"
+	if state == visual.state then
+		return
+	end
+	visual.state = state
+	visual.stateAt = now
+	if state ~= "Waiting" and state ~= "Biting" then
+		local point = visual.castPoint
+		if point then
+			recentCasts[player] = { point = point, at = now }
+		end
+	end
+	visual.castPoint = nil
+	visual.landed = true
+end
+
 local function update(player: Player, visual: Visual, now: number, dt: number)
-	local character = player.Character
+	-- Lod.CharacterRoot is nil while the character is streamed out.
+	local root = Lod.CharacterRoot(player)
+	local character = if root then player.Character else nil
 	local hand = if character then getHand(character) else nil
-	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	local isLocal = player == Players.LocalPlayer
+	local cameraDistance = if root then Lod.CameraDistance(root.Position) else math.huge
+	if root and not isLocal and cameraDistance > Performance.Fishing.RemoteDistance * Lod.DistanceScale() then
+		hideAll(visual)
+		followState(player, visual, now)
+		return
+	end
 	-- A player showing off a fish has their hands full: no rod.
 	local carrying = player:GetAttribute("HeldSpecies") ~= nil
-	if not hand or not root or not root:IsA("BasePart") or carrying then
-		show(visual.rod, visual.folder, false)
-		show(visual.bobber, visual.folder, false)
-		visual.line.Enabled = false
-		visual.alert.Enabled = false
+	if not hand or not root or carrying then
+		hideAll(visual)
 		return
 	end
 	show(visual.rod, visual.folder, true)
@@ -333,13 +615,18 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 		if state == "Waiting" then
 			-- A new cast: the bobber flies from the rod tip to the water.
 			local tip = visual.line.Attachment0
-			visual.castFrom = if tip then tip.WorldPosition else hand.Position
+			local tipPos = if tip then tip.WorldPosition else hand.Position
+			visual.castFrom = tipPos
 			visual.castPoint = findCastPoint(root)
 			visual.landed = false
+			visual.trailUntil = now + CAST_TRAIL_DURATION
+			AudioController.PlayAt("CastWhoosh", tipPos)
 		elseif state == "Biting" then
+			local bobberPos = visual.castPoint or visual.bobberRoot.Position
 			if visual.castPoint then
 				Effects.Splash(visual.castPoint, 1.4)
 			end
+			AudioController.PlayAt("BiteAlert", bobberPos)
 			visual.lastSplash = now
 		elseif not fishing then
 			local point = visual.castPoint
@@ -352,6 +639,10 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 			end
 			visual.castPoint = nil
 		end
+	end
+
+	if visual.castTrail then
+		visual.castTrail.Trail.Enabled = state == "Waiting" and now < visual.trailUntil
 	end
 
 	-- Rod pose: resting low; whipped from behind the shoulder to the front on a
@@ -367,6 +658,7 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 		end
 	elseif state == "Biting" then
 		tilt = FIGHT_TILT + math.sin(now * FIGHT_SHAKE_SPEED) * FIGHT_SHAKE
+		visual.reelAngle += REEL_SPEED * dt
 	end
 	local castPoint = visual.castPoint
 	if fishing and not castPoint then
@@ -384,9 +676,17 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 		end
 	end
 	visual.handle.CFrame = handleBase * CFrame.Angles(tilt, 0, 0)
-	if fishing and character then
-		poseRodArm(character, tilt)
-	end
+	-- The body (arms, torso) is posed by CastPoseController from the same FishingState
+	-- timing; the rod only follows the hand's position here, so the two never fight.
+
+	updateDanglingBait(
+		player,
+		visual,
+		state,
+		now,
+		dt,
+		isLocal or cameraDistance <= Performance.Fishing.BaitSwayDistance * Lod.DistanceScale()
+	)
 
 	if not fishing or not castPoint then
 		show(visual.bobber, visual.folder, false)
@@ -412,6 +712,7 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 	if not visual.landed then
 		visual.landed = true
 		Effects.Splash(castPoint, 1)
+		AudioController.PlayAt("BobberPlop", castPoint)
 	end
 
 	local bob
@@ -424,7 +725,6 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 		end
 		local reel = visual.reel
 		if reel then
-			visual.reelAngle += REEL_SPEED * dt
 			reel.Transform = CFrame.Angles(visual.reelAngle, 0, 0)
 		end
 	else
@@ -452,6 +752,16 @@ function FishingVisualController.GetRecentCastPoint(player: Player, maxAge: numb
 	return nil
 end
 
+-- World position of this player's rod tip while the rod is drawn (for the
+-- line-snap effect on a lost fish), else nil.
+function FishingVisualController.GetRodTip(player: Player): Vector3?
+	local visual = visuals[player]
+	if not visual or visual.rod.Parent == nil then
+		return nil
+	end
+	return visual.tip.WorldPosition
+end
+
 function FishingVisualController.Init()
 	container = Instance.new("Folder")
 	container.Name = "FishingVisuals"
@@ -466,21 +776,25 @@ function FishingVisualController.Start()
 
 	-- PreSimulation: the step where Motor6D.Transform writes (the reel) are picked up.
 	RunService.PreSimulation:Connect(function(dt: number)
+		debug.profilebegin(Performance.ProfilerTags.FishingVisual)
 		local now = os.clock()
 		for _, player in Players:GetPlayers() do
 			local rodId = player:GetAttribute("RodId")
 			if type(rodId) == "string" then
+				local rawSkin = player:GetAttribute("RodSkin")
+				local skinId = if type(rawSkin) == "string" then rawSkin else ""
 				local existing: Visual? = visuals[player]
-				if existing and existing.rodId == rodId then
+				if existing and existing.rodId == rodId and existing.skinId == skinId then
 					update(player, existing, now, dt)
 				else
 					destroy(player)
-					local created = build(player, rodId)
+					local created = build(player, rodId, skinId)
 					visuals[player] = created
 					update(player, created, now, dt)
 				end
 			end
 		end
+		debug.profileend()
 	end)
 end
 

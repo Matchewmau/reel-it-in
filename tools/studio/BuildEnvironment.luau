@@ -77,7 +77,7 @@ local COUNTS = {
 	cliffPines = 122,
 	cliffBushes = 26,
 	cliffBoulders = 14,
-	forestPines = 48,
+	forestPines = 46, -- was 48; the Hot Springs (greybox v4) took part of the north-west meadow
 	forestBushes = 28,
 	forestBoulders = 20,
 	forestFlowers = 14,
@@ -89,6 +89,8 @@ local COUNTS = {
 	lagoonWaterReeds = 3,
 	riverLilies = 3,
 	lagoonLilies = 9,
+	riverShimmers = 4,
+	lagoonShimmers = 4,
 	steppingRocks = 5,
 }
 
@@ -126,6 +128,8 @@ local COLOR = {
 	Basalt = { rgb(58, 62, 78), rgb(44, 48, 64) },
 	Crystal = { rgb(90, 220, 255), rgb(170, 120, 255), rgb(80, 255, 200) },
 	AbyssGlow = rgb(110, 225, 255),
+	WaterShimmer = { rgb(215, 246, 255), rgb(255, 248, 220) },
+	AbyssShimmer = { rgb(95, 232, 255), rgb(178, 126, 255) },
 	BuoyRed = rgb(220, 70, 60),
 	White = rgb(244, 244, 244),
 	Terracotta = rgb(188, 104, 72),
@@ -515,6 +519,11 @@ local function lit(entry, color, range, brightness)
 	return entry
 end
 
+local function translucent(entry, transparency)
+	entry.transparency = transparency
+	return entry
+end
+
 -- Moves a list of entries by `offset` and appends them to `into`.
 local function append(into, entries, offset)
 	for _, entry in entries do
@@ -685,6 +694,25 @@ local function lilySpec(rng)
 	}
 end
 
+-- Subtle translucent Neon caustic/sunlight sheen floating right at the waterline
+-- (non-colliding and CanQuery = false so bobber raycasts still hit the fishable water beneath).
+local function waterShimmerSpec(rng, palette, animated)
+	local w = rng.range(2.6, 3.8)
+	local d = rng.range(1.1, 1.8)
+	local color = palette[rng.int(1, #palette)]
+	local attrs = nil
+	if animated then
+		attrs = { AmbientBob = 0.06, AmbientPeriod = math.floor(rng.range(3.0, 4.6) * 10) / 10 }
+	end
+	return {
+		name = "WaterShimmer",
+		occ = 2.2,
+		ghost = true,
+		parts = { translucent(box("Shimmer", w, 0.08, d, 0, 0.06, 0, color, "N"), 0.74) },
+		attrs = attrs,
+	}
+end
+
 local function steppingRockSpec(rng)
 	local w = rng.range(2.6, 3.2)
 	return {
@@ -703,6 +731,22 @@ local function lampSpec()
 			box("Post", 0.7, 9.6, 0.7, 0, 4.7, 0, COLOR.WoodDark, "s"),
 			lit(box("Lantern", 1.5, 1.5, 1.5, 0, 10.25, 0, COLOR.LampGlow, "N"), COLOR.LampLight, 26, 1.4),
 			box("Cap", 2.1, 0.4, 2.1, 0, 11.2, 0, COLOR.StoneDark, "D"),
+		},
+	}
+end
+
+-- Warm brass plaza fill lantern on the north market edge: washes the Hub plaza
+-- and spawn pad in warm amber light within the 40-light and hub-plaza budgets.
+local function hubPlazaLanternSpec()
+	local warmAmber = rgb(255, 224, 168)
+	return {
+		name = "HubPlazaLantern",
+		occ = 1.4,
+		parts = {
+			box("Base", 1.8, 0.7, 1.8, 0, 0.35, 0, COLOR.Stone, "s"),
+			box("Post", 0.65, 9.2, 0.65, 0, 5.0, 0, COLOR.WoodDark, "s"),
+			lit(box("Lantern", 1.6, 1.6, 1.6, 0, 10.3, 0, warmAmber, "N"), warmAmber, 54, 1.65),
+			box("Cap", 2.2, 0.45, 2.2, 0, 11.35, 0, COLOR.Gold, "D"),
 		},
 	}
 end
@@ -1130,6 +1174,15 @@ end
 local partCount, lightCount, animatedCount, propCount = 0, 0, 0, 0
 local skipped = {}
 
+-- Instance streaming (plan 3.5). Animated props (AmbientController moves them with
+-- PivotTo) and vendor NPCs (HubNpcController records each part's offset from the model)
+-- must arrive whole, so they are Atomic. Big rim silhouettes (cliffs, forest) get a SLIM
+-- distant representation (beta: needs a published place; ignored where unsupported) so
+-- they stay visible if a low-memory device streams them out. Everything else streams
+-- per part, which is fine for single static props.
+local ATOMIC_FOLDERS = { Npcs = true }
+local SLIM_FOLDERS = { CliffTops = true, CliffFaces = true, Forest = true }
+
 local function instantiate(folderName, spec, boundsList)
 	local single = #spec.parts == 1 and not spec.attrs
 	local model = nil
@@ -1157,6 +1210,9 @@ local function instantiate(folderName, spec, boundsList)
 		if entry.shape then
 			p.Shape = Enum.PartType[entry.shape]
 		end
+		if entry.transparency then
+			p.Transparency = entry.transparency
+		end
 		if entry.light then
 			local light = Instance.new("PointLight")
 			light.Color = entry.light.color
@@ -1175,6 +1231,13 @@ local function instantiate(folderName, spec, boundsList)
 	end
 	if model then
 		model.PrimaryPart = primary
+		if spec.attrs or ATOMIC_FOLDERS[folderName] then
+			model.ModelStreamingMode = Enum.ModelStreamingMode.Atomic
+		elseif SLIM_FOLDERS[folderName] then
+			pcall(function()
+				model.LevelOfDetail = Enum.ModelLevelOfDetail.SLIM
+			end)
+		end
 		if spec.attrs then
 			for name, value in spec.attrs do
 				model:SetAttribute(name, value)
@@ -1379,6 +1442,9 @@ do
 		return false
 	end
 
+	-- Warm fill lantern on the north market edge to eliminate the dark center plaza patch.
+	placeNear("Lights", hubPlazaLanternSpec(), 0, -19.5, "ground", { hub = true, reach = 4, step = 0.5 })
+
 	-- Plaza edge, in the gaps between the boardwalk spokes.
 	for _, degrees in { 22.5, 157.5, 202.5, 337.5, 252, 288 } do
 		lamp(polar(degrees, HUB_RADIUS + 5))
@@ -1515,6 +1581,9 @@ do
 	afloat(buoySpec(rng), 140, 33, 0)
 	afloat(buoySpec(rng), 75, 37, 0)
 	afloat(buoySpec(rng), 200, 13, 0)
+	afloat(waterShimmerSpec(rng, COLOR.AbyssShimmer, true), 55, 18, 35)
+	afloat(waterShimmerSpec(rng, COLOR.AbyssShimmer, true), 170, 24, 125)
+	afloat(waterShimmerSpec(rng, COLOR.AbyssShimmer, false), 300, 20, 70)
 end
 
 -- River and lagoon: reeds and rocks on the banks, lily pads and stones on the water --------
@@ -1627,15 +1696,27 @@ do
 	local function lily()
 		return lilySpec(rng)
 	end
+	local riverShimmerCount = 0
+	local function riverShimmer()
+		riverShimmerCount += 1
+		return waterShimmerSpec(rng, COLOR.WaterShimmer, riverShimmerCount <= 2)
+	end
+	local lagoonShimmerCount = 0
+	local function lagoonShimmer()
+		lagoonShimmerCount += 1
+		return waterShimmerSpec(rng, COLOR.WaterShimmer, lagoonShimmerCount <= 2)
+	end
 
 	strew("Riverside", banks.river, COUNTS.riverReeds, 22, "ground", reedSpec, 0.4)
 	strew("Riverside", banks.river, COUNTS.riverRocks, 30, "ground", bankRock, 0.4)
 	strew("Riverside", shallows.river, COUNTS.riverWaterReeds, 40, "water", waterReedSpec, 0)
 	strew("Riverside", calm.river, COUNTS.riverLilies, 9, "water", lily, 0.5)
+	strew("Riverside", calm.river, COUNTS.riverShimmers, 14, "water", riverShimmer, 0.4)
 	strew("Lagoon", banks.lagoon, COUNTS.lagoonReeds, 18, "ground", reedSpec, 0.4)
 	strew("Lagoon", banks.lagoon, COUNTS.lagoonRocks, 30, "ground", bankRock, 0.4)
 	strew("Lagoon", shallows.lagoon, COUNTS.lagoonWaterReeds, 24, "water", waterReedSpec, 0)
 	strew("Lagoon", calm.lagoon, COUNTS.lagoonLilies, 7, "water", lily, 0.5)
+	strew("Lagoon", calm.lagoon, COUNTS.lagoonShimmers, 12, "water", lagoonShimmer, 0.4)
 
 	-- Stepping rocks across the river in the north meadow: scan one row of the grid
 	-- for the river and space rocks along the water found there.
@@ -2045,6 +2126,10 @@ end
 decor.Parent = map
 
 -- Lighting mood. Time of day belongs to WeatherService and is not touched here. -----------
+-- Guarded with pcall because headless Lune's mock Lighting may not expose Technology.
+pcall(function()
+	Lighting.Technology = Enum.Technology.Future
+end)
 
 local function effect(className, name, properties)
 	local instance = Lighting:FindFirstChild(name)
@@ -2062,22 +2147,22 @@ local function effect(className, name, properties)
 end
 
 effect("Atmosphere", "Atmosphere", {
-	Density = 0.24, -- light haze: the far cliff wall softens, the near one stays crisp
-	Offset = 0.1,
-	Color = rgb(245, 226, 196),
-	Decay = rgb(140, 160, 180),
-	Glare = 0.1,
-	Haze = 1,
+	Density = 0.22, -- light golden haze: far cliff walls soften, foreground stays crisp
+	Offset = 0.14,
+	Color = rgb(250, 232, 200),
+	Decay = rgb(138, 162, 188),
+	Glare = 0.16,
+	Haze = 0.9,
 })
-effect("BloomEffect", "Bloom", { Enabled = true, Intensity = 0.35, Size = 22, Threshold = 1.1 })
+effect("BloomEffect", "Bloom", { Enabled = true, Intensity = 0.45, Size = 26, Threshold = 1.0 })
 effect("ColorCorrectionEffect", "ColorCorrection", {
 	Enabled = true,
-	Brightness = 0,
-	Contrast = 0.08,
-	Saturation = 0.12,
-	TintColor = rgb(255, 250, 242),
+	Brightness = 0.02,
+	Contrast = 0.11,
+	Saturation = 0.16,
+	TintColor = rgb(255, 249, 238),
 })
-effect("SunRaysEffect", "SunRays", { Enabled = true, Intensity = 0.06, Spread = 0.6 })
+effect("SunRaysEffect", "SunRays", { Enabled = true, Intensity = 0.09, Spread = 0.65 })
 
 if recording then
 	ChangeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)

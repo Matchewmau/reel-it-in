@@ -8,6 +8,10 @@
 --     owns the session and validates the reported result: the cast must exist,
 --     be in the Biting state, be reported once, and a "success" can't arrive
 --     faster than a perfect player could physically fill the bar.
+--   * A "Perfect" (the fish never left the zone, plan 2.2) is a client claim too:
+--     it is honoured only on a valid catch whose reel time fits a never-left-the-
+--     zone reel (Config/ReelMastery.Perfect), and it pays a small, capped weight
+--     bump. The combo of consecutive Perfects lives in server memory.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -23,10 +27,17 @@ local Mutations = require(Shared.Config.Mutations)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
+local ReelProfiles = require(Shared.Config.ReelProfiles)
+local ReelMastery = require(Shared.Config.ReelMastery)
+local Prestige = require(Shared.Config.Prestige)
+local Biomes = require(Shared.Config.Biomes)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
+local IndexService = require(script.Parent.IndexService)
 local WeatherService = require(script.Parent.WeatherService)
+local SocialBonusService = require(script.Parent.SocialBonusService)
+local LiveConfigService = require(script.Parent.LiveConfigService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
@@ -39,13 +50,20 @@ type Session = {
 	id: number,
 	state: "Waiting" | "Biting",
 	creature: CreatureInstance,
+	rarity: Types.Rarity, -- the hooked species' rarity, for analytics
+	rodId: string, -- the rod that cast, for analytics
+	baitId: string?, -- the bait unit spent on this cast; cleared once it is refunded
 	reel: Rarities.ReelDifficulty,
+	motion: ReelProfiles.ReelMotion, -- the species' movement personality, as sent to the client
+	assisted: boolean, -- PlayerSettings.reelAssist was on when this reel was built
 	biteAt: number, -- os.clock() when the bite fired
 	expiresAt: number,
 }
 
 local BITE_DELAY_MIN = 2.0
 local BITE_DELAY_MAX = 5.0
+local FIRST_CATCH_BITE_MIN = 2.0 -- snappy first-60s hook for brand-new players
+local FIRST_CATCH_BITE_MAX = 3.0
 local MAX_REEL_TIME = 75 -- seconds a bite stays valid
 local MIN_TIME_TOLERANCE = 0.85 -- latency allowance on the minimum reel time
 local ZONE_PADDING = 6 -- studs of slack around fishing zone volumes
@@ -54,6 +72,7 @@ local FishingService = {}
 
 local rng = Random.new()
 local sessions: { [Player]: Session } = {}
+local combos: { [Player]: number } = {} -- consecutive validated Perfects (ReelMastery.Combo)
 local nextSessionId = 0
 
 -- Replicated to every client for rod / line / bobber visuals (FishingVisualController).
@@ -61,8 +80,35 @@ local function setFishingState(player: Player, state: "Idle" | "Waiting" | "Biti
 	player:SetAttribute("FishingState", state)
 end
 
+local function syncBaitAttribute(player: Player, profile: Profile)
+	local equipped = profile.equippedBait
+	player:SetAttribute("BaitId", if (profile.baits[equipped] or 0) > 0 then equipped else "")
+end
+
 local function fail(message: string): { [string]: any }
 	return { ok = false, error = message }
+end
+
+-- Cast refusals carry a machine-readable `reason` (plus fix-it hints) so the
+-- client can offer a one-tap fix instead of a dead end.
+type CastBlockReason =
+	"RateLimited"
+	| "Loading"
+	| "LineOut"
+	| "BackpackFull"
+	| "CantFish"
+	| "NoZone"
+	| "BaitMismatch"
+	| "BiomeLocked"
+
+local function castFail(reason: CastBlockReason, message: string, extra: { [string]: any }?): { [string]: any }
+	local response: { [string]: any } = { ok = false, error = message, reason = reason }
+	if extra then
+		for key, value in extra do
+			response[key] = value
+		end
+	end
+	return response
 end
 
 -- Zones -----------------------------------------------------------------------------
@@ -84,11 +130,9 @@ local function getBiomeAt(position: Vector3): (Biome?, boolean)
 				and math.abs(localPos.Y) <= half.Y
 				and math.abs(localPos.Z) <= half.Z
 			if inside then
-				local biome = zone:GetAttribute("Biome")
-				if biome == "Freshwater" then
-					return "Freshwater", true
-				elseif biome == "Saltwater" then
-					return "Saltwater", true
+				local biome: Biome? = Biomes.FromValue(zone:GetAttribute("Biome"))
+				if biome then
+					return biome, true
 				end
 			end
 		end
@@ -97,21 +141,6 @@ local function getBiomeAt(position: Vector3): (Biome?, boolean)
 end
 
 -- Bait ------------------------------------------------------------------------------
-
--- The equipped bait if it works in this water, otherwise the cheapest owned
--- bait that does, otherwise nil (bare-hook cast at a luck penalty).
-local function chooseBait(profile: Profile, biome: Biome): string?
-	local equipped = profile.equippedBait
-	if (profile.baits[equipped] or 0) > 0 and Baits.IsCompatible(equipped, biome) then
-		return equipped
-	end
-	for _, baitId in Baits.DisplayOrder do
-		if (profile.baits[baitId] or 0) > 0 and Baits.IsCompatible(baitId, biome) then
-			return baitId
-		end
-	end
-	return nil
-end
 
 -- Rod and bait mutation affinities multiply together; unlocks are OR-ed.
 local function mergeAffinity(a: { [MutationId]: number }?, b: { [MutationId]: number }?): { [MutationId]: number }
@@ -144,33 +173,120 @@ local function mergeUnlocks(a: { [MutationId]: boolean }?, b: { [MutationId]: bo
 	return merged
 end
 
+-- True when `a` is a better suggestion than `b`: a bait made for this biome beats
+-- an any-water bait (Starlight Roe is a chase bait, not a fix-it tap), then higher
+-- rarity, then more luck.
+local function isBetterSuggestion(a: Baits.BaitDef, b: Baits.BaitDef): boolean
+	local aSpecific = a.biome ~= nil
+	local bSpecific = b.biome ~= nil
+	if aSpecific ~= bSpecific then
+		return aSpecific
+	end
+	local aOrder = Rarities.Get(a.rarity).order
+	local bOrder = Rarities.Get(b.rarity).order
+	if aOrder ~= bOrder then
+		return aOrder > bOrder
+	end
+	return a.luck > b.luck
+end
+
+-- The best owned bait that works in `biome`, or "" (bare hook) when none does.
+local function suggestBait(profile: Profile, biome: Biome): string
+	local bestId = ""
+	local bestDef: Baits.BaitDef? = nil
+	for _, baitId in Baits.DisplayOrder do
+		local def = Baits.Get(baitId)
+		if def and (profile.baits[baitId] or 0) > 0 and Baits.IsCompatible(baitId, biome) then
+			if not bestDef or isBetterSuggestion(def, bestDef) then
+				bestId = baitId
+				bestDef = def
+			end
+		end
+	end
+	return bestId
+end
+
+-- Gives back the bait unit a cast spent (at most once per session). `anyRarity`
+-- is for casts cancelled before the bite; a lost fish only refunds baits up to
+-- the Rarities.RefundsLostFishBait ceiling (see the rationale there). Returns the refunded id.
+local function refundBait(player: Player, session: Session, anyRarity: boolean): string?
+	local baitId = session.baitId
+	local def = if baitId then Baits.Get(baitId) else nil
+	if not baitId or not def then
+		return nil
+	end
+	if not anyRarity and not Rarities.RefundsLostFishBait(def.rarity) then
+		return nil
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return nil
+	end
+	session.baitId = nil
+	profile.baits[baitId] = (profile.baits[baitId] or 0) + 1
+	syncBaitAttribute(player, profile)
+	DataService.MarkDirty(player)
+	return baitId
+end
+
+-- Every bite ends in exactly one ReelResult, so reel success rates can be read per
+-- rarity and rod (Caught / Failed / Expired / Rejected / TimedOut).
+local function reportReel(player: Player, session: Session, outcome: string)
+	GameEvents.Fire(player, "ReelResult", 1, {
+		speciesId = session.creature.speciesId,
+		rarity = session.rarity,
+		rodId = session.rodId,
+		outcome = outcome,
+	})
+end
+
+-- A lost fish (Failed / Expired / TimedOut): report it and keep the bait.
+-- Rejected (an impossible reel time) is reported directly and refunds nothing.
+local function loseFish(player: Player, session: Session, outcome: "Failed" | "Expired" | "TimedOut"): string?
+	combos[player] = nil -- a lost fish breaks the Perfect combo
+	reportReel(player, session, outcome)
+	return refundBait(player, session, false)
+end
+
 -- Requests --------------------------------------------------------------------------
 
 local function handleCast(player: Player): { [string]: any }
 	if not RateLimiter.Check(player, "Cast", 0.75) then
-		return fail("Slow down!")
+		return castFail("RateLimited", "Slow down!")
 	end
 	local profile = DataService.Get(player)
 	if not profile then
-		return fail("Still loading your data...")
+		return castFail("Loading", "Still loading your data...")
 	end
 
 	local now = os.clock()
 	local existing = sessions[player]
 	if existing and now < existing.expiresAt then
-		return fail("Your line is already in the water.")
+		return castFail("LineOut", "Your line is already in the water.")
 	end
 	sessions[player] = nil
+	if existing and existing.state == "Biting" then
+		-- Its release timer can no longer see it once it is replaced; end it here.
+		loseFish(player, existing, "TimedOut")
+	end
 
-	if PondService.GetBackpackCount(player) >= PondConfig.BackpackCap then
-		return fail("Backpack full! Sell a fish or place one in your pond.")
+	-- A full backpack no longer blocks fishing: the catch auto-sells the cheapest
+	-- unprotected creature (PondService.AutoSellOverflow). Only when every creature
+	-- in it is locked would the catch have to sell itself, so that stays blocked.
+	local backpackFull = PondService.GetBackpackCount(player) >= PondConfig.BackpackCap
+	if backpackFull and not PondService.CanTakeCatch(player) then
+		GameEvents.Fire(player, "CastBlocked", 1, { reason = "BackpackFull" })
+		return castFail(
+			"BackpackFull",
+			"Backpack full and every fish in it is locked! Unlock, sell or place one to keep fishing."
+		)
 	end
 
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if not root or not root:IsA("BasePart") or not humanoid or humanoid.Health <= 0 then
-		return fail("You can't fish right now.")
+		return castFail("CantFish", "You can't fish right now.")
 	end
 
 	-- Locals holding string-literal unions are annotated explicitly: the analyzer
@@ -180,7 +296,15 @@ local function handleCast(player: Player): { [string]: any }
 	if zoneBiome then
 		biome = zoneBiome
 	elseif zonesExist then
-		return fail("Head to the river or the Abyss to cast.")
+		GameEvents.Fire(player, "CastBlocked", 1, { reason = "NoZone" })
+		-- Suggest the water the equipped bait works in (Travel ids match biome names).
+		local equipped = if (profile.baits[profile.equippedBait] or 0) > 0 then Baits.Get(profile.equippedBait) else nil
+		local travelTo: Biome = if equipped and equipped.biome then equipped.biome else "Freshwater"
+		return castFail(
+			"NoZone",
+			`No fishing water here. Your bait works in {Biomes.Get(travelTo).place}.`,
+			{ suggestedTravel = travelTo }
+		)
 	else
 		-- No map built yet: let the equipped bait pick the pool so the loop is testable.
 		local equipped = Baits.Get(profile.equippedBait)
@@ -188,6 +312,17 @@ local function handleCast(player: Player): { [string]: any }
 		if equippedBiome then
 			biome = equippedBiome
 		end
+	end
+
+	-- Phase 3.1: waters behind a Tide level (Prestige.BiomeUnlocks: the Thermal springs at
+	-- Tide 1). Checked before any bait is spent.
+	if not Prestige.IsBiomeUnlocked(Prestige.GetLevel(profile.prestige), biome) then
+		GameEvents.Fire(player, "CastBlocked", 1, { reason = "BiomeLocked" })
+		return castFail(
+			"BiomeLocked",
+			`This water opens at Tide level {Prestige.BiomeLevel(biome)}. Own all {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`,
+			{ biome = biome, tideLevel = Prestige.BiomeLevel(biome) }
+		)
 	end
 
 	-- Loadout
@@ -202,19 +337,43 @@ local function handleCast(player: Player): { [string]: any }
 	assert(rodState and rodDef, "player has no usable rod")
 	local rodStats = Rods.GetStats(rodId, rodState.stars)
 
-	local baitId = chooseBait(profile, biome)
-	local baitDef = if baitId then Baits.Get(baitId) else nil
-	if baitId and baitDef then
-		profile.baits[baitId] -= 1
-		if profile.baits[baitId] <= 0 then
-			profile.baits[baitId] = nil
+	local baitId: string? = nil
+	local baitDef: Baits.BaitDef? = nil
+	local equippedId = profile.equippedBait
+	local equippedDef = Baits.Get(equippedId)
+	if equippedDef and (profile.baits[equippedId] or 0) > 0 then
+		if not Baits.IsCompatible(equippedId, biome) then
+			-- Strict biome baits stay (see CLAUDE.md "Bait biome"); the response names
+			-- the one-tap fix: the best owned bait for this water, or "" for a bare hook.
+			local baitBiome = equippedDef.biome or "matching water"
+			local suggested = suggestBait(profile, biome)
+			GameEvents.Fire(player, "CastBlocked", 1, { reason = "BaitMismatch" })
+			local hint = if suggested == "" then ` You have no {biome} bait.` else ""
+			return castFail(
+				"BaitMismatch",
+				`{equippedDef.name} only works in {baitBiome}!{hint}`,
+				{ suggestedBait = suggested, biome = biome }
+			)
+		end
+		baitId = equippedId
+		baitDef = equippedDef
+		profile.baits[equippedId] -= 1
+		if profile.baits[equippedId] <= 0 then
+			profile.baits[equippedId] = nil
 		end
 	end
+	syncBaitAttribute(player, profile)
 
 	-- Modifiers
 	local bonuses = PondService.GetFishingBonuses(player)
-	local luck = rodStats.luck * (1 + bonuses.luckBonus) * (if baitDef then baitDef.luck else Baits.NoBaitLuck)
+	local indexLuckBonus = IndexService.GetPermanentLuckBonus(player)
+	local luck = rodStats.luck
+		* (1 + bonuses.luckBonus + indexLuckBonus)
+		* (if baitDef then baitDef.luck else Baits.NoBaitLuck)
+		* SocialBonusService.GetLuckMultiplier(player)
+		* LiveConfigService.GetLuckMultiplier()
 	local weightPower = rodStats.weight * (1 + bonuses.weightBonus)
+	local mutationBonus = (1 + rodStats.mutationBonus) * LiveConfigService.GetMutationMultiplier() - 1
 
 	-- Rolls (all server-side)
 	local rarity: Types.Rarity = Creatures.RollRarity(rng, {
@@ -222,10 +381,11 @@ local function handleCast(player: Player): { [string]: any }
 		rarityMultipliers = if baitDef then baitDef.rarityMultipliers else nil,
 		rarePlusBonus = bonuses.rarePlusBonus + WeatherService.GetRarePlusBonus(),
 	})
-	local species = Creatures.RollSpecies(rng, biome, rarity)
+	-- Seasonal species (Config/Seasons.luau) roll only in their published UTC window.
+	local species = Creatures.RollSpecies(rng, biome, rarity, os.time())
 	local ratio, colossal = Creatures.RollWeightRatio(rng, weightPower, if baitDef then baitDef.minWeightRatio else nil)
 	local mutation: MutationId = Mutations.Roll(rng, {
-		mutationBonus = rodStats.mutationBonus,
+		mutationBonus = mutationBonus,
 		isNight = WeatherService.IsNight(),
 		weather = WeatherService.GetWeather(),
 		affinity = mergeAffinity(rodDef.mutationAffinity, if baitDef then baitDef.mutationAffinity else nil),
@@ -245,17 +405,40 @@ local function handleCast(player: Player): { [string]: any }
 
 	-- Reel difficulty comes from the species' real rarity (after any pool fallback).
 	local base = Rarities.Info[species.rarity].reel
+	-- New players get a wider zone for their first catches (Rarities.BeginnerAssist);
+	-- the reel assist setting widens it again and calms the fish (ReelMastery.Assist).
+	-- Neither touches gainRate / startProgress, so MinReelTime is unchanged.
+	local assisted = profile.settings.reelAssist == true
+	local assist = ReelMastery.Assist
 	local reel = table.clone(base)
-	reel.zoneSize = math.min(Rarities.MaxZoneSize, base.zoneSize * (1 + rodStats.barSizeBonus))
+	local zoneBonus = rodStats.barSizeBonus
+		+ Rarities.BeginnerZoneBonus(profile.stats.catches)
+		+ (if assisted then assist.ZoneBonus else 0)
+		+ (Prestige.GetMultiplier(profile.prestige, "ReelZone") - 1) -- Phase 3.1 Steady Hands
+	reel.zoneSize = math.min(Rarities.MaxZoneSize, base.zoneSize * (1 + zoneBonus))
+	if assisted then
+		reel.fishSpeed *= assist.FishSpeedScale
+		reel.drainRate *= assist.DrainScale
+	end
+	-- The species' movement personality (Config/ReelProfiles), scaled by rarity.
+	local motion: ReelProfiles.ReelMotion
+	reel, motion = ReelProfiles.Build(species.id, species.rarity, reel, if assisted then assist.PersonalityCalm else 0)
 
 	nextSessionId += 1
 	local sessionId = nextSessionId
-	local biteDelay = rng:NextNumber(BITE_DELAY_MIN, BITE_DELAY_MAX) * rodStats.hookSpeed
+	local biteMin = if profile.stats.catches == 0 then FIRST_CATCH_BITE_MIN else BITE_DELAY_MIN
+	local biteMax = if profile.stats.catches == 0 then FIRST_CATCH_BITE_MAX else BITE_DELAY_MAX
+	local biteDelay = rng:NextNumber(biteMin, biteMax) * rodStats.hookSpeed
 	local session: Session = {
 		id = sessionId,
 		state = "Waiting",
 		creature = creature,
+		rarity = species.rarity,
+		rodId = rodId,
+		baitId = baitId,
 		reel = reel,
+		motion = motion,
+		assisted = assisted,
 		biteAt = 0,
 		expiresAt = now + biteDelay + MAX_REEL_TIME,
 	}
@@ -276,6 +459,9 @@ local function handleCast(player: Player): { [string]: any }
 			if sessions[player] == session then
 				sessions[player] = nil
 				setFishingState(player, "Idle")
+				if loseFish(player, session, "TimedOut") then
+					Net.Event("Notify"):FireClient(player, "The fish got away. Your bait was saved.", "info")
+				end
 			end
 		end)
 		Net.Event("Bite"):FireClient(player, {
@@ -283,6 +469,9 @@ local function handleCast(player: Player): { [string]: any }
 			speciesId = species.id,
 			rarity = species.rarity,
 			reel = reel,
+			motion = motion,
+			combo = combos[player] or 0, -- current Perfect streak, for the reel meter
+			assisted = assisted,
 		})
 	end)
 
@@ -292,6 +481,7 @@ local function handleCast(player: Player): { [string]: any }
 		biome = biome,
 		baitId = baitId,
 		biteDelay = biteDelay,
+		backpackFull = backpackFull, -- this catch will auto-sell the cheapest unlocked fish
 	}
 end
 
@@ -305,10 +495,23 @@ local function handleCancelCast(player: Player): { [string]: any }
 	end
 	sessions[player] = nil
 	setFishingState(player, "Idle")
-	return { ok = true }
+	-- Nothing has been revealed before the bite, so every bait comes back.
+	local refunded = refundBait(player, session, true)
+	return { ok = true, baitRefunded = refunded ~= nil }
 end
 
-local function handleReelFinish(player: Player, castId: any, success: any): { [string]: any }
+-- True when a claimed Perfect fits the reel time of a reel that never left the
+-- zone: progress only grows inside it, so the client reel lasts MinReelTime and the
+-- server sees that plus both network legs (ReelMastery.Perfect).
+local function isPlausiblePerfect(session: Session, elapsed: number): boolean
+	local minTime = Rarities.MinReelTime(session.reel)
+	local cfg = ReelMastery.Perfect
+	return elapsed >= minTime * cfg.MinTimeFactor and elapsed <= minTime + cfg.MaxLateSeconds
+end
+
+-- ReelFinish(castId: number, success: boolean, perfect: boolean?)
+-- -> { ok, caught, outcome?, baitRefunded?, perfect, combo, perfectBonus?, creature?, ... }
+local function handleReelFinish(player: Player, castId: any, success: any, perfect: any): { [string]: any }
 	if not RateLimiter.Check(player, "ReelFinish", 0.25) then
 		return fail("Slow down!")
 	end
@@ -316,6 +519,9 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 	local session = sessions[player]
 	if not profile or not session then
 		return fail("No fish on the line.")
+	end
+	if perfect ~= nil and type(perfect) ~= "boolean" then
+		return fail("Invalid request.")
 	end
 	if type(castId) ~= "number" or castId ~= session.id or session.state ~= "Biting" then
 		return fail("No fish on the line.")
@@ -327,24 +533,70 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 
 	local now = os.clock()
 	if success ~= true or now > session.expiresAt then
-		return { ok = true, caught = false }
+		if perfect == true and success ~= true then
+			warn(`[FishingService] {player.Name} claimed a Perfect on a lost fish`)
+		end
+		local outcome: "Failed" | "Expired" = if success ~= true then "Failed" else "Expired"
+		local refunded = loseFish(player, session, outcome)
+		return {
+			ok = true,
+			caught = false,
+			outcome = outcome,
+			baitRefunded = refunded ~= nil,
+			perfect = false,
+			combo = 0,
+		}
 	end
 
 	local elapsed = now - session.biteAt
 	if elapsed < Rarities.MinReelTime(session.reel) * MIN_TIME_TOLERANCE then
 		warn(`[FishingService] {player.Name} reported an impossible reel time ({string.format("%.2f", elapsed)}s)`)
-		return { ok = true, caught = false }
+		combos[player] = nil
+		reportReel(player, session, "Rejected")
+		return { ok = true, caught = false, outcome = "Rejected", baitRefunded = false, perfect = false, combo = 0 }
 	end
+	reportReel(player, session, "Caught")
 
 	local creature = session.creature
 	local species = Creatures.Get(creature.speciesId)
 	assert(species, "session creature has an unknown species")
+
+	-- Perfect: a plausible claim bumps the weight (capped under the Colossal range)
+	-- and extends the combo; anything else resets the combo. The catch stands either way.
+	local isPerfect = false
+	if perfect == true then
+		isPerfect = isPlausiblePerfect(session, elapsed)
+		if not isPerfect then
+			warn(`[FishingService] {player.Name} claimed an implausible Perfect ({string.format("%.2f", elapsed)}s)`)
+		end
+	end
+	local combo = 0
+	local perfectBonus = 0
+	if isPerfect then
+		combo = ReelMastery.NextCombo(combos[player] or 0)
+		local bonus = ReelMastery.PerfectBonus(combo, session.assisted)
+		local ratio = creature.weight / species.baseWeight
+		local bumped = ReelMastery.ApplyPerfectRatio(ratio, creature.colossal, bonus)
+		creature.weight = species.baseWeight * bumped
+		perfectBonus = bumped / ratio - 1
+	end
+	if combo > 0 then
+		combos[player] = combo
+	else
+		combos[player] = nil
+	end
 
 	local isNew = profile.discovered[species.id] ~= true
 	profile.creatures[creature.uid] = creature
 	profile.discovered[species.id] = true
 	profile.stats.catches += 1
 	profile.stats.heaviestKg = math.max(profile.stats.heaviestKg, creature.weight)
+	if species.rarity == "Mythic" then
+		profile.stats.mythicsCaught += 1
+	end
+	-- Over the backpack cap: sell the cheapest unprotected creature (possibly this
+	-- one) before Catch fires, so the showcase only picks up a fish that still exists.
+	local autoSold = PondService.AutoSellOverflow(player, creature.uid)
 	GameEvents.Fire(player, "Catch", 1, {
 		uid = creature.uid,
 		speciesId = species.id,
@@ -355,6 +607,13 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 		weight = creature.weight,
 		colossal = creature.colossal,
 	})
+	if isPerfect then
+		GameEvents.Fire(player, "PerfectCatch", 1, {
+			speciesId = species.id,
+			rarity = species.rarity,
+			combo = combo,
+		})
+	end
 	DataService.MarkDirty(player)
 
 	local info = Rarities.Info[species.rarity]
@@ -363,7 +622,8 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 		local sizeTag = if creature.colossal then "COLOSSAL " else ""
 		Net.Event("Announce"):FireAllClients(
 			`{player.DisplayName} reeled in a {sizeTag}{mutationName}{species.name} ({Format.Weight(creature.weight)})!`,
-			species.rarity
+			species.rarity,
+			player.UserId
 		)
 	end
 
@@ -373,6 +633,10 @@ local function handleReelFinish(player: Player, castId: any, success: any): { [s
 		creature = creature,
 		goldPerSec = Creatures.BaseIncome(creature),
 		isNew = isNew,
+		autoSold = autoSold, -- { uid, speciesId, gold } when the backpack overflowed
+		perfect = isPerfect,
+		combo = combo, -- consecutive Perfects including this one (0 = none)
+		perfectBonus = perfectBonus, -- weight fraction the Perfect added (after the cap)
 	}
 end
 
@@ -395,10 +659,13 @@ local function handleEquip(player: Player, kind: any, id: any): { [string]: any 
 		profile.equippedRod = id
 		player:SetAttribute("RodId", id)
 	elseif kind == "Bait" then
-		if not Baits.Get(id) then
+		-- "" unequips: the next cast uses a bare hook (Baits.NoBaitLuck). DataService
+		-- restores the default bait on the next load.
+		if id ~= "" and not Baits.Get(id) then
 			return fail("Unknown bait.")
 		end
 		profile.equippedBait = id
+		syncBaitAttribute(player, profile)
 	else
 		return fail("Invalid request.")
 	end
@@ -416,6 +683,7 @@ end
 function FishingService.Init()
 	DataService.OnProfileLoaded(function(player: Player, profile: Profile)
 		player:SetAttribute("RodId", profile.equippedRod)
+		syncBaitAttribute(player, profile)
 		setFishingState(player, "Idle")
 	end)
 	Net.Handle("Cast", handleCast)
@@ -427,6 +695,7 @@ end
 function FishingService.Start()
 	Players.PlayerRemoving:Connect(function(player: Player)
 		sessions[player] = nil
+		combos[player] = nil
 	end)
 end
 

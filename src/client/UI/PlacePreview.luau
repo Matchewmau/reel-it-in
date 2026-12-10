@@ -7,6 +7,7 @@ local paths: { [string]: { string } } = {
 	Hub = { "Decor", "Market", "MarketHut" },
 	Freshwater = { "Cliffs", "TheFalls" },
 	Saltwater = { "Abyss" },
+	Thermal = { "HotSprings" }, -- Map.HotSprings (BuildGreybox): the pools, rims and vents
 	Shrine = { "Vendors", "RodGachaShrine" },
 	Crate = { "Decor", "Market", "Crate" },
 	Merchant = { "Vendors", "BaitMerchant" },

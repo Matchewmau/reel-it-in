@@ -11,16 +11,86 @@
 --   Catch        1      { uid, speciesId, rarity, biome, mutation, ratio, weight, colossal }
 --   PondSlotted  count  {}            amount = creatures now slotted (absolute)
 --   Sell         1      { gold }
---   BuySlot      1      { slot }
+--   BuySlot      1      { slot, cost }
 --   Bless        1      {}
---   RodPull      pulls  {}
---   BuyBait      1      { baitId }
---   BaitCrate    crates {}
+--   RodPull      pulls  { cost?, free? }
+--   BuyBait      1      { baitId, cost? }
+--   BaitCrate    crates { cost? }
+--   DailyClaim   weekDay { gold, baitId?, ladderDay, week }   login ladder claim (1-7 within the repeating week)
+--   MerchantBuy  1      { baitId, bundles, cost }
+--   RodFuse      1      { rodId, cost, stars, starsGained }
+--   IndexClaim   1      { milestoneId, gold, baitId?, luckBonus, freeRodPull? }
+--   EquipBest    count  {}            amount = creatures slotted by EquipBestPond
+--   PondIncome   1      { gold }      passive income since the last report (batched, see
+--                                     PondConfig.IncomeReportSeconds) so analytics stays under its rate limit
+--   OfflineEarnings 1   { gold, awaySeconds }
+--   QuestReward  1      { questId, kind, gold }   kind = "Guide" | "Daily"
+--   RodRefund    1      { rodId, gold }           gold paid back for a duplicate rod past max stars
+--   ReelResult   1      { speciesId, rarity, rodId, outcome }
+--                                     outcome = "Caught" | "Failed" | "Expired" | "Rejected" | "TimedOut"
+--   CastBlocked  1      { reason }    reason = "BackpackFull" | "BaitMismatch" | "NoZone" | "BiomeLocked"
+--   AutoSell     1      { gold, speciesId }  a catch overflowed the backpack and the cheapest
+--                                     unlocked creature was sold. Deliberately not "Sell":
+--                                     quests and the FirstSell funnel step count player choices only
+--   PerfectCatch 1      { speciesId, rarity, combo }  a validated Perfect reel (the fish never left
+--                                     the zone; see Config/ReelMastery). Fires after the Catch it belongs to
+--   ReferralReward 1    { role, gold, baitId?, inviteeId?, inviterId? }   role = "Inviter" | "Invitee";
+--                                     Friend Referral System payout on the invitee's first catch (Phase 2.4)
+--   StormSummon  anglers { biome }    3+ anglers in one zone summoned a Storm (fired for each of them)
+--   RideAlong    1      { rarity, colossal, catcherId }   a nearby Mythic/Colossal catch lent Luck
+--   NotifyPrompt 1      { action }    notification opt-in card: "Shown" | "Accepted" | "Declined" (Phase 2.5)
+--   NotificationJoin 1  { route }     joined from an Experience Notification's launchData
+--   TideReset    pearls { level, lifetimeGold, goldWiped, creaturesWiped, slotsBefore }   a Tide Reset
+--                                     (Phase 3.1): amount = Tide Pearls paid, level = the new Tide level
+--   PrestigeUpgrade 1   { upgradeId, level, cost }   a Tide Pearl upgrade; cost is in Pearls, not Gold
+--   PurchasePrompt 1    { key, kind, category }  a validated PurchaseIntent: the client is about to
+--                                     show Roblox's purchase prompt (Phase 3.3)
+--   RobuxPurchase 1     { key, kind, category, robux }  a Robux purchase was granted: a product receipt
+--                                     (robux = CurrencySpent), a pass bought in this server or the Club
+--                                     starting in this server (robux = cached price, 0 if unknown)
+--   AdReward     1      { key, gold }  a rewarded video ad paid out (AdOfflineDouble: gold = the repeat
+--                                     of the last offline payout)
 
 export type Context = { [string]: any }
 export type Listener = (player: Player, name: string, amount: number, context: Context) -> ()
 
 local GameEvents = {}
+
+GameEvents.NAMES = {
+	Cast = true,
+	Catch = true,
+	PondSlotted = true,
+	Sell = true,
+	BuySlot = true,
+	Bless = true,
+	RodPull = true,
+	BuyBait = true,
+	BaitCrate = true,
+	DailyClaim = true,
+	MerchantBuy = true,
+	RodFuse = true,
+	IndexClaim = true,
+	EquipBest = true,
+	PondIncome = true,
+	OfflineEarnings = true,
+	QuestReward = true,
+	RodRefund = true,
+	ReelResult = true,
+	CastBlocked = true,
+	AutoSell = true,
+	PerfectCatch = true,
+	ReferralReward = true,
+	StormSummon = true,
+	RideAlong = true,
+	NotifyPrompt = true,
+	NotificationJoin = true,
+	TideReset = true,
+	PrestigeUpgrade = true,
+	-- Phase 3.3
+	PurchasePrompt = true,
+	RobuxPurchase = true,
+	AdReward = true,
+} :: { [string]: boolean }
 
 local listeners: { Listener } = {}
 

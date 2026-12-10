@@ -7,6 +7,9 @@
 	fishing spot. The Player Hub and market sit in the middle. Three sunken
 	ponds line each side (P1-P3 east, P4-P6 west), each joined to the hub by a
 	straight boardwalk and to its neighbours by a circulation loop.
+	North-west, between Pond 4 and The Falls, the Hot Springs (v4, plan 3.2):
+	three terraced mineral pools (the Thermal fishing water) on a travertine
+	ledge, reached by a boardwalk that leaves the circulation loop.
 
 	HOW TO RUN (edit mode, never during a playtest):
 	  * Studio MCP: pass this whole file to the `execute_luau` tool, or
@@ -28,22 +31,30 @@
 	  river is a shallow channel you can wade through or cross on bridges.
 
 	Contract with the game code (do not rename without updating the services):
-	  Workspace.Map.FishingZones.<any part>   attribute Biome = "Freshwater" | "Saltwater"
+	  Workspace.Map.FishingZones.<any part>   attribute Biome = "Freshwater" | "Saltwater" | "Thermal"
 	  Workspace.Map.Ponds.Pond<1..6>          attributes Plot, OwnerUserId, OwnerName
 	      .Water                              swim volume for PondVisualController
 	      ...OwnerLabel (TextLabel)           sign text, set by the client
 	      ...ProximityPrompt                  attribute Action = "Bless"
 	      .Spawn                              where the owner (and visitors) arrive
-	  Workspace.Map.TravelPoints.<id>         fast-travel markers: Hub, Freshwater, Saltwater
+	  Workspace.Map.TravelPoints.<id>         fast-travel markers: Hub, Freshwater, Saltwater, Thermal
+	  Workspace.Map.HotSprings                the pools (Water = fishable), vents and sign;
+	                                          the client's travel postcard (PlacePreview)
 	  Workspace.Map.Vendors.<Vendor>          ProximityPrompt attribute OpenPanel = HUD tab
 	  Fishable water is CanCollide = false and queryable (the bobber raycast
 	  relies on it); pond water, rails and barriers are CanQuery = false.
+
+	Instance streaming (plan 3.5; works with Workspace.StreamingEnabled on or off):
+	  Ponds.Pond<n>, FishingZones and TravelPoints are Persistent Models (always on
+	  every client: ~80 parts the HUD, waypoint, audio and pond visuals read from
+	  anywhere on the map); Vendors.<Vendor> are Atomic (prompt, sign and PrimaryPart
+	  arrive together). Everything else streams per part.
 ]]
 
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
 local Workspace = game:GetService("Workspace")
 
-local VERSION = 3
+local VERSION = 4 -- v3 -> v4: the Hot Springs (Thermal zone, travel point, boardwalk)
 
 -- Layout (studs). North is -Z, east is +X. Ground level is y = 0. ---------------------
 local CELL = 4 -- terrain grid size
@@ -74,6 +85,19 @@ local RIVER = {
 	{ 58, 50, 18 },
 	{ 34, 78, 16 },
 }
+-- The Hot Springs (Thermal): pools { x, z, radius } inside a travertine rim, and the
+-- loop angle its boardwalk leaves from. Clear of Pond 4's rim (x <= -82, z >= -142 is
+-- its corner), The Falls zone (x >= -33 with padding) and the cliff ledges (r < 226).
+local SPRINGS = {
+	pools = {
+		{ x = -64, z = -180, radius = 16 }, -- main pool
+		{ x = -88, z = -158, radius = 9 }, -- upper terrace
+		{ x = -50, z = -204, radius = 8 }, -- lower terrace
+	},
+	rim = 4, -- travertine ledge round each pool (walkable, like a pond rim)
+	loopAngle = 250, -- where the boardwalk leaves the circulation loop
+	waterColor = Color3.fromRGB(96, 214, 206),
+}
 local RIVER_BED_Y = -2.5
 local RIVER_SURFACE_Y = -1.2
 local RAIL_HEIGHT = 3.2
@@ -101,6 +125,10 @@ local COLOR = {
 	Foam = Color3.fromRGB(236, 248, 255),
 	Shrine = Color3.fromRGB(120, 230, 255),
 	Sign = Color3.fromRGB(28, 40, 72),
+	Travertine = Color3.fromRGB(232, 212, 172),
+	SpringBed = Color3.fromRGB(196, 150, 96),
+	Sinter = Color3.fromRGB(214, 160, 92),
+	SpringGlow = Color3.fromRGB(120, 255, 226),
 }
 
 local existing = Workspace:FindFirstChild("Map")
@@ -122,9 +150,12 @@ local function folder(name, parent)
 	return f
 end
 
-local function model(name, parent)
+local function model(name, parent, streamingMode)
 	local m = Instance.new("Model")
 	m.Name = name
+	if streamingMode then
+		m.ModelStreamingMode = streamingMode
+	end
 	m.Parent = parent
 	return m
 end
@@ -177,9 +208,19 @@ local function label(parent, name, text, face, textColor)
 	text_.BackgroundTransparency = 1
 	text_.Font = Enum.Font.GothamBlack
 	text_.TextScaled = true
+	text_.TextWrapped = true
 	text_.TextColor3 = textColor or Color3.new(1, 1, 1)
 	text_.Text = text
 	text_.Parent = gui
+	-- Derive UDim via UDim2 so headless Lune dryruns (which expose UDim2) stay compatible.
+	local pad = UDim2.fromScale(0.08, 0.1)
+	local padding = Instance.new("UIPadding")
+	padding.Name = "SignPadding"
+	padding.PaddingLeft = pad.X
+	padding.PaddingRight = pad.X
+	padding.PaddingTop = pad.Y
+	padding.PaddingBottom = pad.Y
+	padding.Parent = text_
 	return text_
 end
 
@@ -242,6 +283,29 @@ local function pondAt(x, z, half)
 	return nil
 end
 
+-- "pool" inside a hot-spring pool, "rim" on its travertine ledge, else nil.
+local function springAt(x, z)
+	local onRim = false
+	for _, pool in SPRINGS.pools do
+		local d = math.sqrt((x - pool.x) ^ 2 + (z - pool.z) ^ 2)
+		if d < pool.radius then
+			return "pool"
+		elseif d < pool.radius + SPRINGS.rim then
+			onRim = true
+		end
+	end
+	return if onRim then "rim" else nil
+end
+
+-- The springs boardwalk: from the circulation loop to the main pool's rim.
+local springsPathFrom = radial(SPRINGS.loopAngle) * LOOP_RADIUS
+local springsPathTo
+do
+	local main = SPRINGS.pools[1]
+	local center = Vector3.new(main.x, 0, main.z)
+	springsPathTo = center + (springsPathFrom - center).Unit * (main.radius + SPRINGS.rim)
+end
+
 local function abyssDistance(x, z)
 	return math.sqrt((x - ABYSS.x) ^ 2 + (z - ABYSS.z) ^ 2)
 end
@@ -265,6 +329,9 @@ local function onPath(x, z)
 			return true
 		end
 	end
+	if segmentDistance(x, z, springsPathFrom.X, springsPathFrom.Z, springsPathTo.X, springsPathTo.Z) <= half then
+		return true
+	end
 	return segmentDistance(x, z, 0, HUB_RADIUS - 4, 0, ABYSS.z - ABYSS.radius) <= half
 end
 
@@ -272,6 +339,7 @@ end
 --   "none" outside the basin   "void" the Abyss        "pond" a pond hole
 --   "rim" stone pond surround  "bridge" boardwalk over water
 --   "path" boardwalk on land   "water" river / lagoon  "sand" hub plaza   "grass"
+--   "spring" a hot-spring pool (built in Map.HotSprings)   "springrim" its ledge
 local function classify(x, z)
 	local r = math.sqrt(x * x + z * z)
 	if r > BASIN_RADIUS + CELL then
@@ -283,12 +351,19 @@ local function classify(x, z)
 	if pondAt(x, z, POND_HALF) then
 		return "pond"
 	end
+	local spring = springAt(x, z)
+	if spring == "pool" then
+		return "spring"
+	end
 	local wet = inRiver(x, z) or inLagoon(x, z)
 	if onPath(x, z) then
 		return if wet then "bridge" else "path"
 	end
 	if pondAt(x, z, POND_RIM) then
 		return "rim"
+	end
+	if spring == "rim" then
+		return "springrim"
 	end
 	if wet then
 		return "water"
@@ -375,10 +450,13 @@ local function layer(name, kinds, bottomY, topY, color, props)
 end
 
 local SOIL_BOTTOM = -18
-layer("Soil", { grass = true, sand = true, rim = true, path = true }, SOIL_BOTTOM, -1, COLOR.Dirt)
+layer("Soil", { grass = true, sand = true, rim = true, path = true, springrim = true }, SOIL_BOTTOM, -1, COLOR.Dirt)
 layer("Grass", { grass = true }, -1, 0, COLOR.Grass)
 layer("Sand", { sand = true }, -1, 0, COLOR.Sand)
 layer("PondRim", { rim = true }, -1, 0.3, COLOR.Stone)
+-- Named PondRim on purpose: the hot-spring ledge is the same kind of walkable stone
+-- surround (BuildEnvironment and the dry runs read terrain tiles by name).
+layer("PondRim", { springrim = true }, -1, 0.3, COLOR.Travertine)
 layer("Boardwalk", { path = true, bridge = true }, -1, 0.15, COLOR.Wood)
 layer("RiverBed", { water = true, bridge = true }, SOIL_BOTTOM, RIVER_BED_Y, COLOR.RiverBed)
 layer("Water", { water = true, bridge = true }, RIVER_BED_Y, RIVER_SURFACE_Y, COLOR.Fresh, {
@@ -538,6 +616,91 @@ do
 	railRing(abyssCenter, ABYSS_RAIL)
 end
 
+-- The Hot Springs (Thermal fishing) -------------------------------------------------------
+-- The pool cells are left out of the terrain layers; each pool is a mineral bed and a
+-- fishable water disc a little wider than the hole, so the stepped cell edges hide under
+-- the travertine ledge. A sinter vent glows in each pool. Everything here is a direct
+-- child of the model: the client copies them for the travel menu postcard.
+
+local springs = model("HotSprings", map)
+do
+	local VENT = { Material = Enum.Material.SmoothPlastic, CastShadow = false }
+	for index, pool in SPRINGS.pools do
+		local center = Vector3.new(pool.x, 0, pool.z)
+		local reach = pool.radius + 3
+		disc(
+			springs,
+			"Bed",
+			reach,
+			RIVER_BED_Y - SOIL_BOTTOM,
+			center + Vector3.new(0, (RIVER_BED_Y + SOIL_BOTTOM) / 2, 0),
+			COLOR.SpringBed
+		)
+		-- Fishable water: non-colliding and queryable so bobbers land on it.
+		disc(
+			springs,
+			"Water",
+			reach,
+			RIVER_SURFACE_Y - RIVER_BED_Y,
+			center + Vector3.new(0, (RIVER_SURFACE_Y + RIVER_BED_Y) / 2, 0),
+			SPRINGS.waterColor,
+			{ Transparency = 0.25, CanCollide = false, CastShadow = false }
+		)
+		-- A glow on the bed (the water's warmth), seen through the surface.
+		disc(
+			springs,
+			"Glow",
+			pool.radius * 0.45,
+			0.4,
+			center + Vector3.new(0, RIVER_BED_Y + 0.3, 0),
+			COLOR.SpringGlow,
+			{
+				Material = Enum.Material.Neon,
+				Transparency = 0.35,
+				CanCollide = false,
+				CanQuery = false,
+				CastShadow = false,
+			}
+		)
+		-- Sinter vent: a stepped mineral mound breaking the surface off-centre.
+		local ventAt = center + radial(index * 120 + 30) * (pool.radius * 0.35)
+		part(
+			springs,
+			"Vent",
+			Vector3.new(4, 2.6, 4),
+			CFrame.new(ventAt.X, RIVER_BED_Y + 1.3, ventAt.Z),
+			COLOR.Sinter,
+			VENT
+		)
+		part(
+			springs,
+			"Vent",
+			Vector3.new(2.4, 1.4, 2.4),
+			CFrame.new(ventAt.X, RIVER_BED_Y + 3.3, ventAt.Z),
+			COLOR.Travertine,
+			VENT
+		)
+	end
+
+	-- Entrance sign over the boardwalk, 30 studs short of the ledge: far enough behind the
+	-- Thermal travel point (10 short) that the arrival camera looks past it, not into it.
+	local toPool = (springsPathTo - springsPathFrom).Unit
+	local gate = springsPathTo - toPool * 30
+	local facing = CFrame.lookAt(gate, gate - toPool) -- local -Z faces back down the boardwalk
+	for _, sign in { -1, 1 } do
+		part(
+			springs,
+			"SignPost",
+			Vector3.new(1.2, 10, 1.2),
+			facing * CFrame.new(sign * (PATH_WIDTH / 2 - 1), 5, 0),
+			COLOR.WoodDark
+		)
+	end
+	local board = part(springs, "Sign", Vector3.new(PATH_WIDTH, 2.6, 0.5), facing * CFrame.new(0, 9.5, 0), COLOR.Sign)
+	label(board, "Title", "HOT SPRINGS", Enum.NormalId.Front, Color3.fromRGB(255, 200, 150))
+	label(board, "TitleBack", "HOT SPRINGS", Enum.NormalId.Back, Color3.fromRGB(255, 200, 150))
+end
+
 -- Encircling cliff walls + The Falls -----------------------------------------------------
 
 local cliffs = folder("Cliffs", map)
@@ -641,14 +804,17 @@ spawn.Size = Vector3.new(10, 1, 10)
 spawn.CFrame = CFrame.new(0, 0.5, 10)
 spawn.Anchored = true
 spawn.Neutral = true
-spawn.Color = COLOR.Stone
+spawn.Color = Color3.fromRGB(204, 186, 146)
 spawn.Material = Enum.Material.SmoothPlastic
 spawn.TopSurface = Enum.SurfaceType.Smooth
+spawn.CastShadow = false
 spawn.Parent = hub
 partCount += 1
 
 -- Fishing zones: invisible volumes the server tests the player's position against.
-local zones = folder("FishingZones", map)
+-- A Persistent Model (not a Folder) so the zones stay on every client with streaming on:
+-- the HUD cast check and the waypoint/audio fallbacks read them from anywhere.
+local zones = model("FishingZones", map, Enum.ModelStreamingMode.Persistent)
 local function zone(name, biome, size, position)
 	local z = part(zones, name, size, CFrame.new(position), COLOR.Fresh, {
 		Transparency = 1,
@@ -664,10 +830,12 @@ zone("FreshwaterFalls", "Freshwater", Vector3.new(70, 24, 110), Vector3.new(8, 8
 zone("FreshwaterRiver", "Freshwater", Vector3.new(60, 24, 150), Vector3.new(60, 8, -36))
 zone("FreshwaterLagoon", "Freshwater", Vector3.new(64, 24, 110), Vector3.new(LAGOON.x, 8, LAGOON.z))
 zone("SaltwaterAbyss", "Saltwater", Vector3.new(136, 24, 134), Vector3.new(ABYSS.x, 8, ABYSS.z + 2))
+-- x -100..-40 keeps the zone (+6 padding) off The Falls zone (x >= -27, -33 padded).
+zone("ThermalSprings", "Thermal", Vector3.new(60, 24, 68), Vector3.new(-70, 8, -180))
 
 -- Fast-travel arrival markers (TravelService). Named by Travel.luau destination id;
 -- the character arrives above the marker, facing the marker's -Z.
-local travelPoints = folder("TravelPoints", map)
+local travelPoints = model("TravelPoints", map, Enum.ModelStreamingMode.Persistent)
 local function travelPoint(id, position, lookAt)
 	local at = Vector3.new(position.X, 0.5, position.Z)
 	return part(
@@ -688,13 +856,19 @@ end
 travelPoint("Hub", Vector3.new(0, 0, 16), Vector3.new(0, 0, -30))
 travelPoint("Freshwater", Vector3.new(46, 0, 6), Vector3.new(70, 0, 6))
 travelPoint("Saltwater", Vector3.new(0, 0, ABYSS.z - ABYSS.radius - 9), abyssCenter)
+do
+	-- On the springs boardwalk, 10 studs short of the ledge, facing the main pool.
+	local main = SPRINGS.pools[1]
+	local toPool = (springsPathTo - springsPathFrom).Unit
+	travelPoint("Thermal", springsPathTo - toPool * 10, Vector3.new(main.x, 0, main.z))
+end
 
 -- Vendors: a market row along the north side of the plaza, facing the centre. --------
 
 local vendors = folder("Vendors", map)
 
 local function vendor(name, title, panel, position, build)
-	local v = model(name, vendors)
+	local v = model(name, vendors, Enum.ModelStreamingMode.Atomic)
 	-- A vendor's front (prompt side) is its local -Z; this yaw points it at the origin.
 	local origin = CFrame.new(position) * CFrame.Angles(0, math.atan2(position.X, position.Z), 0)
 	build(v, origin)
@@ -771,7 +945,9 @@ for plot, center in pondCenters do
 	local toHub = -center.Unit
 	local side = Vector3.new(-toHub.Z, 0, toHub.X)
 
-	local pond = model("Pond" .. plot, ponds)
+	-- Persistent: the swim volume, owner sign and map-wide owner markers are drawn by
+	-- every client wherever the camera is (PondVisualController).
+	local pond = model("Pond" .. plot, ponds, Enum.ModelStreamingMode.Persistent)
 	pond:SetAttribute("Plot", plot)
 	pond:SetAttribute("OwnerUserId", 0)
 	pond:SetAttribute("OwnerName", "")
@@ -873,5 +1049,5 @@ if recording then
 end
 
 print(
-	`[BuildGreybox] Built Workspace.Map v{VERSION} "The Basin": {partCount} parts, {#POND_ANGLES} sunken ponds, the Abyss, The Falls + river, 3 vendors, 4 fishing zones, 3 travel points.`
+	`[BuildGreybox] Built Workspace.Map v{VERSION} "The Basin": {partCount} parts, {#POND_ANGLES} sunken ponds, the Abyss, The Falls + river, the Hot Springs, 3 vendors, 5 fishing zones, 4 travel points.`
 )

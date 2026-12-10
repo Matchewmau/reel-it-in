@@ -64,4 +64,21 @@ function Format.Percent(fraction: number): string
 	return string.format("%.1f%%", pct)
 end
 
+-- Odds disclosure (paid-random-items policy): a percentage rounded to four decimal
+-- places below its first non-zero digit, trailing zeros trimmed.
+-- 45 -> "45%", 8.29146 -> "8.2915%", 0.3 -> "0.3%", 0.0375 -> "0.0375%".
+function Format.Odds(pct: number): string
+	if pct <= 0 then
+		return "0%"
+	end
+	local firstDigit = math.floor(math.log10(pct))
+	local decimals = math.clamp(4 - firstDigit, 0, 10)
+	local text = string.format("%." .. tostring(decimals) .. "f", pct)
+	if string.find(text, ".", 1, true) then
+		text = string.gsub(text, "0+$", "")
+		text = string.gsub(text, "%.$", "")
+	end
+	return text .. "%"
+end
+
 return Format

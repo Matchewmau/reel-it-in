@@ -45,6 +45,10 @@ Quests.DailyCount = 3
 
 -- New-player guide, in order. Guide steps are lifetime milestones: progress is
 -- the player's all-time total for the step's event, so they cannot use filters.
+-- Guide Gold was flat (rewardGold only). It now also takes rewardIncomeSeconds
+-- (Phase 1.4), like the dailies: a new player still gets the flat amount (their
+-- income is tiny), while a step finished late (e.g. the first rod pull after an hour)
+-- is no longer worth less than a second of income.
 Quests.Guide = {
 	{
 		id = "FirstCatch",
@@ -52,6 +56,7 @@ Quests.Guide = {
 		event = "Catch",
 		goal = 1,
 		rewardGold = 2_500,
+		rewardIncomeSeconds = 30, -- was flat only
 	},
 	{
 		id = "FirstPlace",
@@ -59,6 +64,7 @@ Quests.Guide = {
 		event = "PondSlotted",
 		goal = 1,
 		rewardGold = 2_500,
+		rewardIncomeSeconds = 30, -- was flat only
 	},
 	{
 		id = "CatchFive",
@@ -66,6 +72,7 @@ Quests.Guide = {
 		event = "Catch",
 		goal = 5,
 		rewardGold = 7_500,
+		rewardIncomeSeconds = 45, -- was flat only
 		rewardBait = { id = "GlowingFirefly", amount = 5 },
 	},
 	{
@@ -74,6 +81,7 @@ Quests.Guide = {
 		event = "PondSlotted",
 		goal = 3,
 		rewardGold = 7_500,
+		rewardIncomeSeconds = 45, -- was flat only
 	},
 	{
 		id = "FirstSale",
@@ -81,6 +89,7 @@ Quests.Guide = {
 		event = "Sell",
 		goal = 1,
 		rewardGold = 5_000,
+		rewardIncomeSeconds = 45, -- was flat only
 	},
 	{
 		id = "FirstWish",
@@ -88,6 +97,7 @@ Quests.Guide = {
 		event = "RodPull",
 		goal = 1,
 		rewardGold = 10_000,
+		rewardIncomeSeconds = 60, -- was flat only
 		rewardBait = { id = "SquidInkCapsule", amount = 5 },
 	},
 	{
@@ -96,6 +106,7 @@ Quests.Guide = {
 		event = "BuySlot",
 		goal = 1,
 		rewardGold = 15_000,
+		rewardIncomeSeconds = 90, -- was flat only
 		rewardBait = { id = "StarlightRoe", amount = 1 },
 	},
 } :: { QuestDef }

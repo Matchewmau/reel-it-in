@@ -7,6 +7,14 @@
 --
 -- Used by playtests driven through Studio MCP, e.g. from the client datamodel:
 --   Net.Invoke("DevCommand", "GrantCreature", { speciesId = "AbyssalAngler", ratio = 1.5, mutation = "VoidTouched", slot = 2 })
+--   Net.Invoke("DevCommand", "SetTide", { level = 1, pearls = 50 })   -- Phase 3.1: Tide level and/or Pearls
+-- Phase 3.3 monetization QA (real ids are 0 until Creator Hub setup, so these stand in):
+--   Net.Invoke("DevCommand", "SetPolicy", { restricted = true })        -- PolicyService answer
+--   Net.Invoke("DevCommand", "SetEntitlement", { key = "MasterAquarium", owned = true })
+--   Net.Invoke("DevCommand", "SetEntitlement", { key = "AnglersClub", owned = true })
+--   Net.Invoke("DevCommand", "Receipt", { key = "GuaranteedEpicPull", purchaseId = "qa-1" })  -- twice = idempotency
+--   Net.Invoke("DevCommand", "SetOffline", { gold = 5000 }) then
+--   Net.Invoke("DevCommand", "Receipt", { key = "AdOfflineDouble", purchaseId = "qa-ad", viaAd = true })
 
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,6 +29,8 @@ local PondConfig = require(Shared.Config.PondConfig)
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
 local WeatherService = require(script.Parent.WeatherService)
+local PrestigeService = require(script.Parent.PrestigeService)
+local MonetizationService = require(script.Parent.MonetizationService)
 
 type MutationId = Types.MutationId
 type WeatherId = Types.WeatherId
@@ -135,12 +145,50 @@ local function handle(player: Player, command: any, args: any): { [string]: any 
 			if type(options.duration) == "number" then math.clamp(options.duration, 5, 3600) else 120
 		)
 		return { ok = true }
+	elseif command == "SetTide" then
+		local level = options.level
+		local pearls = options.pearls
+		if level ~= nil and (type(level) ~= "number" or level < 0 or level > 1000) then
+			return fail("level must be a number from 0 to 1000.")
+		end
+		if pearls ~= nil and (type(pearls) ~= "number" or pearls < 0 or pearls > 1e6) then
+			return fail("pearls must be a number from 0 to 1e6.")
+		end
+		PrestigeService.DevSet(player, level, pearls)
+		PondService.Recompute(player)
+		return { ok = true, level = profile.prestige.level, pearls = profile.prestige.currency }
 	elseif command == "SetClock" then
 		local hours = options.hours
 		if type(hours) ~= "number" then
 			return fail("hours must be a number.")
 		end
 		Lighting.ClockTime = hours % 24
+		return { ok = true }
+	elseif command == "SetPolicy" then
+		MonetizationService.DevSetPolicy(player, options.restricted == true)
+		return { ok = true }
+	elseif command == "SetEntitlement" then
+		if type(options.key) ~= "string" then
+			return fail("key must be a string.")
+		end
+		if not MonetizationService.DevSetEntitlement(player, options.key, options.owned ~= false) then
+			return fail("Unknown pass or subscription key.")
+		end
+		return { ok = true }
+	elseif command == "Receipt" then
+		if type(options.key) ~= "string" or type(options.purchaseId) ~= "string" then
+			return fail("key and purchaseId must be strings.")
+		end
+		local decision =
+			MonetizationService.DevReceipt(player, options.key, "dev-" .. options.purchaseId, options.viaAd == true)
+		return { ok = true, decision = decision, gold = profile.gold }
+	elseif command == "SetOffline" then
+		local gold = options.gold
+		if type(gold) ~= "number" or gold < 0 or gold > 1e12 then
+			return fail("gold must be a non-negative number.")
+		end
+		profile.lastOffline = { gold = math.floor(gold), at = os.time(), doubled = false }
+		DataService.MarkDirty(player)
 		return { ok = true }
 	end
 

@@ -76,6 +76,35 @@ Baits.Defs = {
 		bundle = 5,
 		description = "Saltwater only. 2x Bioluminescent odds, even in daylight.",
 	},
+	-- Thermal (the Hot Springs, plan 3.2). Counter-only: they are not in the crate or the
+	-- Merchant rotation, which every player sees, because the Hot Springs open only after
+	-- a Tide Reset and a run-1 player would be rolling or offered bait they cannot use.
+	VentShrimp = {
+		id = "VentShrimp",
+		name = "Vent Shrimp",
+		rarity = "Common",
+		biome = "Thermal",
+		luck = 1,
+		-- Same price as the other Common baits, so the new water is never priced
+		-- against a freshly reset Gold balance (and Common bait is refunded on a lost fish).
+		price = 50,
+		bundle = 10,
+		description = "Balanced Thermal pool.",
+	},
+	MineralGeode = {
+		id = "MineralGeode",
+		name = "Mineral Geode",
+		rarity = "Rare",
+		biome = "Thermal",
+		luck = 1,
+		-- The springs' minerals: 2x Golden (3% -> 6% of catches) plus a weight floor. Golden
+		-- is the one "Always" mutation no bait boosted yet, and 2x keeps it under Albino's 8%.
+		mutationAffinity = { Golden = 2 },
+		minWeightRatio = 1.25,
+		price = 15_000, -- same as the other Rare baits
+		bundle = 5,
+		description = "Thermal only. 2x Golden odds and at least 1.25x weight.",
+	},
 	StarlightRoe = {
 		id = "StarlightRoe",
 		name = "Starlight Roe",
@@ -89,9 +118,17 @@ Baits.Defs = {
 	},
 } :: { [string]: BaitDef }
 
-Baits.DisplayOrder = { "Earthworm", "KrillPaste", "GlowingFirefly", "SquidInkCapsule", "StarlightRoe" }
+Baits.DisplayOrder = {
+	"Earthworm",
+	"KrillPaste",
+	"VentShrimp",
+	"GlowingFirefly",
+	"SquidInkCapsule",
+	"MineralGeode",
+	"StarlightRoe",
+}
 
--- New players can fish both biomes immediately.
+-- New players can fish both starting biomes immediately (the Hot Springs open later).
 Baits.Starter = { Earthworm = 25, KrillPaste = 25 } :: { [string]: number }
 Baits.DefaultEquipped = "Earthworm"
 
@@ -111,6 +148,26 @@ Baits.Crate = {
 	} :: { CrateEntry },
 }
 
+-- Featured deal at the Bait Merchant: one non-starter bait at a discount, on a
+-- deterministic rotation every player sees at the same time. Gold only (no Robux).
+Baits.Merchant = {
+	RotationSeconds = 15 * 60,
+	Discount = 0.20,
+	MaxBundles = 3, -- per player per rotation
+	-- Regular price per bundle of each featured bait. Baits sold at the counter use
+	-- their counter price (the sim checks they match); Starlight Roe has no counter
+	-- price (crate or featured deal only), so its price is set here.
+	Pool = {
+		{ baitId = "GlowingFirefly", basePrice = 15_000 },
+		{ baitId = "SquidInkCapsule", basePrice = 15_000 },
+		{ baitId = "StarlightRoe", basePrice = 50_000 },
+	} :: { { baitId: string, basePrice: number } },
+}
+
+function Baits.MerchantSalePrice(basePrice: number): number
+	return math.floor(basePrice * (1 - Baits.Merchant.Discount) + 0.5)
+end
+
 function Baits.Get(baitId: string): BaitDef?
 	return Baits.Defs[baitId]
 end
@@ -118,6 +175,19 @@ end
 function Baits.IsCompatible(baitId: string, biome: Biome): boolean
 	local def = Baits.Defs[baitId]
 	return def ~= nil and (def.biome == nil or def.biome == biome)
+end
+
+-- Crate odds as percentages (summing to 100), from the same entries RollCrate uses.
+function Baits.GetCrateOdds(): { { baitId: string, amount: number, pct: number } }
+	local total = 0
+	for _, entry in Baits.Crate.Entries do
+		total += entry.weight
+	end
+	local odds: { { baitId: string, amount: number, pct: number } } = {}
+	for _, entry in Baits.Crate.Entries do
+		table.insert(odds, { baitId = entry.baitId, amount = entry.amount, pct = entry.weight / total * 100 })
+	end
+	return odds
 end
 
 function Baits.RollCrate(rng: Random): CrateEntry
