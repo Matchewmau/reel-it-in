@@ -210,6 +210,99 @@ function PondService.GetFishingBonuses(player: Player): FishingBonuses
 	}
 end
 
+-- Backpack overflow (used by FishingService) ------------------------------------------
+-- A full backpack never blocks fishing (improvement plan 1.7): when a catch takes
+-- the backpack past PondConfig.BackpackCap, the cheapest creature the player has
+-- not protected is sold for them at the Appraiser's price. Protected = locked
+-- (ToggleLock), slotted in the pond, or currently held / shown off.
+
+export type AutoSale = {
+	uid: string,
+	speciesId: string,
+	gold: number,
+}
+
+local function slottedSet(profile: Profile): { [string]: boolean }
+	local set: { [string]: boolean } = {}
+	for _, uid in profile.pond do
+		set[uid] = true
+	end
+	return set
+end
+
+-- False only when the backpack is full and every unslotted creature in it is
+-- locked: then a catch could only ever sell itself, so the cast stays blocked.
+function PondService.CanTakeCatch(player: Player): boolean
+	local profile = DataService.Get(player)
+	if not profile then
+		return false
+	end
+	if countBackpack(profile) < PondConfig.BackpackCap then
+		return true
+	end
+	local slotted = slottedSet(profile)
+	for uid, creature in profile.creatures do
+		if not slotted[uid] and creature.locked ~= true then
+			return true
+		end
+	end
+	return false
+end
+
+-- Call right after a catch (`newUid`) is added to the profile. If the backpack is
+-- now over the cap, sells one creature (the fresh catch included) and returns what
+-- was sold; nil when nothing needed selling. One sale per catch at most, so a
+-- backpack that was already over the cap never loses several fish at once.
+function PondService.AutoSellOverflow(player: Player, newUid: string): AutoSale?
+	local profile = DataService.Get(player)
+	if not profile or countBackpack(profile) <= PondConfig.BackpackCap then
+		return nil
+	end
+
+	local slotted = slottedSet(profile)
+	local heldUid = player:GetAttribute("HeldUid")
+	local pick: CreatureInstance? = nil
+	local pickValue = 0
+	for uid, creature in profile.creatures do
+		if slotted[uid] or creature.locked == true or uid == heldUid then
+			continue
+		end
+		local value = PondConfig.SellValue(creature)
+		local better = false
+		if not pick then
+			better = true
+		elseif value ~= pickValue then
+			better = value < pickValue
+		elseif (uid == newUid) ~= (pick.uid == newUid) then
+			-- On a tie, keep the fish that was just caught.
+			better = pick.uid == newUid
+		elseif creature.caughtAt ~= pick.caughtAt then
+			better = creature.caughtAt < pick.caughtAt
+		else
+			better = uid < pick.uid
+		end
+		if better then
+			pick = creature
+			pickValue = value
+		end
+	end
+	if not pick then
+		return nil
+	end
+
+	profile.creatures[pick.uid] = nil
+	DataService.AddGold(player, pickValue)
+	DataService.MarkDirty(player)
+	GameEvents.Fire(player, "AutoSell", 1, { gold = pickValue, speciesId = pick.speciesId })
+
+	local species = Creatures.Get(pick.speciesId)
+	local mutationName = if pick.mutation ~= "Normal" then Mutations.Get(pick.mutation).name .. " " else ""
+	local name = mutationName .. (if species then species.name else "fish")
+	Net.Event("Notify"):FireClient(player, `Backpack full: sold {name} for {Format.Number(pickValue)} Gold`, "info")
+
+	return { uid = pick.uid, speciesId = pick.speciesId, gold = pickValue }
+end
+
 -- Aura ticks ----------------------------------------------------------------------
 
 local function tickAuras(player: Player, state: State, profile: Profile, now: number)

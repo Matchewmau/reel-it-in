@@ -115,6 +115,16 @@ Audio.Events = {
 		group = "SFX",
 		looped = true,
 	},
+	-- A lost fish (improvement plan 1.2). Re-uses the verified cast-whoosh asset,
+	-- pitched well up so it reads as a sharp line "twang" rather than a swing; when a
+	-- dedicated snap sample is sourced, only this soundId changes.
+	LineSnap = {
+		soundId = "rbxassetid://9126283592",
+		volume = 0.6,
+		pitchMin = 1.7,
+		pitchMax = 1.9,
+		group = "SFX",
+	},
 	CatchCommon = {
 		soundId = "rbxassetid://90618709727045",
 		volume = 0.60,

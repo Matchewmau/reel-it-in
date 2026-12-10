@@ -24,12 +24,15 @@ local Rarities = require(Shared.Config.Rarities)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
+local Baits = require(Shared.Config.Baits)
 
 local AudioController = require(script.Parent.AudioController)
 local CameraController = require(script.Parent.CameraController)
+local FishingVisualController = require(script.Parent.FishingVisualController)
 local HUDController = require(script.Parent.HUDController)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
+local Effects = require(script.Parent.Parent.Visual.Effects)
 
 type ReelDifficulty = Rarities.ReelDifficulty
 type BitePayload = {
@@ -50,6 +53,11 @@ local RESULT_TIME = 8 -- Unattended catches are kept. Casting again keeps one im
 local CATCH_CARD_DELAY = 0.80 -- Lets the 0.75s parabolic fish leap into raised hands finish cleanly.
 local CARD_SLIDE_TWEEN = TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local SINK_ACTION = "ReelItInReelSink"
+local CAST_HELP_TIME = 8 -- seconds a blocked-cast fix-it prompt stays up
+local CAST_RETRY_GAP = 0.85 -- FishingService rate-limits Cast to one per 0.75 s; plus latency slack
+local SNAP_STAMP_TIME = 0.75 -- seconds the "SNAP!" stamp is on screen
+local SNAP_TRAUMA = 0.3 -- camera shake when the line breaks
+local SNAP_RECENT_CAST = 3 -- seconds back to look for the bobber position
 
 local HOLD_KEYS: { [Enum.KeyCode]: boolean } = {
 	[Enum.KeyCode.Space] = true,
@@ -136,8 +144,23 @@ local cardPreview: Frame
 local keepButton: TextButton
 local sellButton: TextButton
 local saleLabel: TextLabel
+local keepCaption: TextLabel
+
+-- Line snap stamp + blocked-cast fix-it prompt refs
+local snapLabel: TextLabel
+local snapScale: UIScale
+local castHelp: Frame
+local castHelpScale: UIScale
+local castHelpText: TextLabel
+local castHelpButton: TextButton
+local castHelpCaption: TextLabel
+local castHelpAction: (() -> ())? = nil
+local castHelpSeq = 0
+local lastCastAttempt = -math.huge
+local autoSellNoticeShown = false
 
 local catchUid: string? = nil
+local catchAutoSold = false -- the shown catch was sold to make backpack room
 local catchRevealSeq = 0
 local cardSlideTween: Tween? = nil
 local cardScaleTween: Tween? = nil
@@ -222,6 +245,7 @@ local function dismissCatch()
 	end
 	previousSelection = nil
 	catchUid = nil
+	catchAutoSold = false
 	card.Visible = false
 	cardPreview:ClearAllChildren()
 	state = "Idle"
@@ -230,6 +254,10 @@ end
 local function sellCatch()
 	local uid = catchUid
 	if selling or not uid then
+		return
+	end
+	if catchAutoSold then
+		dismissCatch()
 		return
 	end
 	selling = true
@@ -317,6 +345,13 @@ local function showCatch(response: { [string]: any })
 	cardDetail.Text = table.concat(details, "  •  ")
 	cardIncome.Text = `{Format.Rate(response.goldPerSec :: number)} in your pond`
 
+	-- A full backpack sold this very fish (everything else was worth more or locked):
+	-- still celebrate it, but the card reports the sale instead of offering one.
+	local autoSold = response.autoSold
+	catchAutoSold = type(autoSold) == "table" and autoSold.uid == creature.uid
+	keepCaption.Text = if catchAutoSold then "NICE!" else "KEEP"
+	sellButton.Interactable = not catchAutoSold
+	sellButton.AutoButtonColor = not catchAutoSold
 	previewGlow.BackgroundColor3 = info.color
 	previewOuterStroke.Color = if creature.colossal then Theme.Gold else info.color
 	previewStroke.Color = info.color:Lerp(Color3.new(1, 1, 1), 0.45)
@@ -325,7 +360,12 @@ local function showCatch(response: { [string]: any })
 		ColorSequenceKeypoint.new(0.55, Color3.fromRGB(48, 56, 72)),
 		ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 30, 42)),
 	})
-	saleLabel.Text = `SELL FOR {Format.Number(PondConfig.SellValue(creature))}g`
+	if catchAutoSold then
+		saleLabel.Text = `AUTO-SOLD +{Format.Number(autoSold.gold :: number)}g`
+		cardIncome.Text = "Backpack full: sold for space"
+	else
+		saleLabel.Text = `SELL FOR {Format.Number(PondConfig.SellValue(creature))}g`
+	end
 
 	-- Spinning 3D model of the catch, in its mutation colours.
 	cardPreview:ClearAllChildren()
@@ -405,6 +445,47 @@ end
 
 -- Minigame ----------------------------------------------------------------------------
 
+-- The lost-fish moment: the line visibly breaks between rod tip and bobber, a
+-- sharp twang, a small camera jolt and a short "SNAP!" stamp. Kept brief so the
+-- next cast is one tap away.
+local function playLineSnap()
+	local rodTip = FishingVisualController.GetRodTip(player)
+	local water = FishingVisualController.GetRecentCastPoint(player, SNAP_RECENT_CAST)
+	if water and rodTip then
+		Effects.LineSnap(rodTip, water)
+	elseif water then
+		Effects.LineSnap(water + Vector3.new(0, 5, 0), water)
+	end
+	AudioController.Play("LineSnap")
+	CameraController.AddTrauma(SNAP_TRAUMA)
+
+	snapLabel.Visible = true
+	snapLabel.TextTransparency = 0
+	snapLabel.Rotation = rng:NextNumber(-8, 8)
+	snapScale.Scale = 0.6
+	TweenService:Create(snapScale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Scale = 1.1,
+	}):Play()
+	local fade = TweenService:Create(
+		snapLabel,
+		TweenInfo.new(
+			SNAP_STAMP_TIME * 0.5,
+			Enum.EasingStyle.Quad,
+			Enum.EasingDirection.In,
+			0,
+			false,
+			SNAP_STAMP_TIME * 0.5
+		),
+		{ TextTransparency = 1 }
+	)
+	fade.Completed:Once(function(playbackState: Enum.PlaybackState)
+		if playbackState == Enum.PlaybackState.Completed then
+			snapLabel.Visible = false
+		end
+	end)
+	fade:Play()
+end
+
 local function finishReel(success: boolean)
 	if state ~= "Reeling" then
 		return
@@ -420,11 +501,22 @@ local function finishReel(success: boolean)
 	end
 	reelFrame.Visible = false
 
+	-- A lost reel snaps right away (the bobber is still drawn); a "win" the server
+	-- refuses snaps once the answer arrives.
+	if not success then
+		playLineSnap()
+	end
 	local response = Net.Invoke("ReelFinish", castId, success)
 	if response.ok and response.caught then
 		showCatch(response)
 	else
-		HUDController.Toast(if success then "The line snapped!" else "It got away...", "bad")
+		if success then
+			playLineSnap()
+		end
+		HUDController.Toast(
+			if response.baitRefunded == true then "The fish got away. Your bait was saved." else "The fish got away.",
+			"info"
+		)
 		task.wait(0.6)
 		state = "Idle"
 	end
@@ -583,11 +675,99 @@ local function cancelCast()
 	AudioController.StopLoop("reel")
 	CameraController.SetTargetFOV(nil)
 	setStatus(nil)
-	Net.Invoke("CancelCast")
-	HUDController.Toast("Line reeled in.", "info")
+	local response = Net.Invoke("CancelCast")
+	HUDController.Toast(
+		if response.ok and response.baitRefunded == true
+			then "Line reeled in. Your bait was saved."
+			else "Line reeled in.",
+		"info"
+	)
 end
 
-local function tryCast()
+-- Blocked-cast fix-it prompt ------------------------------------------------------------
+-- A refused cast shows its reason with one button that fixes it (equip a bait that
+-- works here, go to the water, open the backpack) instead of a dead-end toast.
+
+local tryCast: () -> ()
+
+local function hideCastHelp()
+	castHelpSeq += 1
+	castHelpAction = nil
+	if GuiService.SelectedObject == castHelpButton then
+		GuiService.SelectedObject = nil
+	end
+	castHelp.Visible = false
+end
+
+local function showCastHelp(message: string, buttonText: string, action: () -> ())
+	castHelpSeq += 1
+	local seq = castHelpSeq
+	castHelpText.Text = message
+	castHelpCaption.Text = buttonText
+	castHelpAction = action
+	castHelpScale.Scale = 0.9
+	castHelp.Visible = true
+	TweenService:Create(castHelpScale, HOVER_TWEEN, { Scale = 1 }):Play()
+	if string.find(UserInputService:GetLastInputType().Name, "Gamepad") then
+		GuiService.SelectedObject = castHelpButton
+	end
+	task.delay(CAST_HELP_TIME, function()
+		if castHelpSeq == seq then
+			hideCastHelp()
+		end
+	end)
+end
+
+local function equipAndCast(baitId: string)
+	local response = Net.Invoke("Equip", "Bait", baitId)
+	if not response.ok then
+		HUDController.Toast(tostring(response.error or "Couldn't switch bait."), "bad")
+		return
+	end
+	-- Wait out the server's Cast rate limit (the refused cast counted).
+	local wait = CAST_RETRY_GAP - (os.clock() - lastCastAttempt)
+	if wait > 0 then
+		task.wait(wait)
+	end
+	tryCast()
+end
+
+local function travelTo(destination: string)
+	local response = Net.Invoke("Teleport", destination)
+	if response.ok then
+		HUDController.Toast(`Welcome to {tostring(response.name)}! Walk to the water and cast.`, "good")
+	else
+		HUDController.Toast(tostring(response.error or "You can't travel right now."), "bad")
+	end
+end
+
+local function showCastBlocked(response: { [string]: any })
+	local message = tostring(response.error or "You can't cast right now.")
+	local reason = response.reason
+	if reason == "BaitMismatch" and type(response.suggestedBait) == "string" then
+		local baitId: string = response.suggestedBait
+		local def = Baits.Get(baitId)
+		local label = if def then `Equip {def.name}` else "Fish with bare hook"
+		showCastHelp(message, label, function()
+			equipAndCast(if def then baitId else "")
+		end)
+	elseif reason == "NoZone" then
+		local destination = if type(response.suggestedTravel) == "string"
+			then response.suggestedTravel
+			else "Freshwater"
+		showCastHelp(message, "Go fish", function()
+			travelTo(destination)
+		end)
+	elseif reason == "BackpackFull" then
+		showCastHelp(message, "Open Backpack", function()
+			HUDController.OpenTab("Backpack")
+		end)
+	else
+		HUDController.Toast(message, "bad")
+	end
+end
+
+tryCast = function()
 	if state == "Waiting" then
 		cancelCast()
 		return
@@ -598,16 +778,18 @@ local function tryCast()
 	if state ~= "Idle" then
 		return
 	end
+	hideCastHelp()
 	state = "Casting"
 	setMovementLocked(true)
 	setStatus("Casting...")
 
+	lastCastAttempt = os.clock()
 	local response = Net.Invoke("Cast")
 	if not response.ok then
-		HUDController.Toast(tostring(response.error or "You can't cast right now."), "bad")
 		setMovementLocked(false)
 		setStatus(nil)
 		state = "Idle"
+		showCastBlocked(response)
 		return
 	end
 
@@ -616,6 +798,10 @@ local function tryCast()
 	setStatus(`Line's in the {string.lower(tostring(response.biome))}... Press [E] to cancel`)
 	if response.baitId == nil then
 		HUDController.Toast("No matching bait: casting a bare hook (less luck).", "info")
+	end
+	if response.backpackFull == true and not autoSellNoticeShown then
+		autoSellNoticeShown = true
+		HUDController.Toast("Backpack full: each catch sells your cheapest unlocked fish.", "info")
 	end
 
 	-- Safety net: if the bite never arrives, don't strand the player in Waiting.
@@ -1298,7 +1484,7 @@ local function build()
 		action("Keep", 0.27, Color3.fromRGB(98, 214, 88), Color3.fromRGB(30, 118, 52), Color3.fromRGB(34, 72, 34))
 	sellButton = action("Sell", 0.73, Color3.fromRGB(255, 200, 78), Color3.fromRGB(172, 98, 24), darkWood)
 
-	local keepCaption = centeredText(
+	keepCaption = centeredText(
 		keepButton,
 		"Caption",
 		"KEEP",
@@ -1324,6 +1510,91 @@ local function build()
 	keepButton.Activated:Connect(dismissCatch)
 	sellButton.Activated:Connect(sellCatch)
 
+	-- "SNAP!" stamp for a lost fish (above the reel meter's spot, clear of the avatar).
+	snapLabel = centeredText(
+		gui,
+		"SnapStamp",
+		"SNAP!",
+		UDim2.fromScale(0.5, 0.64),
+		UDim2.fromOffset(if compact then 180 else 240, if compact then 44 else 56),
+		if compact then 34 else 44,
+		2.5
+	)
+	snapLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+	snapLabel.TextColor3 = Color3.fromRGB(255, 186, 104)
+	snapLabel.Visible = false
+	snapLabel.ZIndex = 8
+	snapScale = Instance.new("UIScale")
+	snapScale.Parent = snapLabel
+
+	-- Blocked-cast fix-it prompt: bottom-centre (where the line status sits), so it
+	-- stays clear of the thumbstick and jump corners on phones.
+	castHelp = Kit.Frame({
+		Name = "CastHelp",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -bottom),
+		Size = UDim2.fromOffset(if compact then 332 else 400, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = dark,
+		BackgroundTransparency = 0.04,
+		Visible = false,
+		ZIndex = 6,
+		Parent = gui,
+	})
+	Kit.Corner(castHelp, 12)
+	Kit.Stroke(castHelp, Color3.fromRGB(235, 162, 42), 2)
+	Kit.Padding(castHelp, 12, 10)
+	local helpLayout = Kit.List(castHelp, Enum.FillDirection.Vertical, 8)
+	helpLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	castHelpScale = Instance.new("UIScale")
+	castHelpScale.Parent = castHelp
+
+	castHelpText = Kit.Label({
+		Name = "Message",
+		Text = "",
+		TextSize = if compact then 14 else 16,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextColor3 = Color3.fromRGB(255, 232, 186),
+		Size = UDim2.fromScale(1, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = 1,
+		ZIndex = 7,
+		Parent = castHelp,
+	})
+
+	castHelpButton = Kit.Button({
+		Name = "Fix",
+		Text = "",
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Size = UDim2.new(1, 0, 0, Kit.Compact.ButtonHeight),
+		LayoutOrder = 2,
+		ZIndex = 7,
+		Parent = castHelp,
+	})
+	Kit.Corner(castHelpButton, 10)
+	Kit.Gradient(castHelpButton, Color3.fromRGB(98, 214, 88), Color3.fromRGB(30, 118, 52))
+	Kit.Stroke(castHelpButton, Color3.fromRGB(34, 72, 34), 2)
+	attachHoverScale(castHelpButton)
+	-- Caption is a child label: the button's gradient would tint its own text.
+	castHelpCaption = centeredText(
+		castHelpButton,
+		"Caption",
+		"",
+		UDim2.fromOffset(0, 0),
+		UDim2.fromScale(1, 1),
+		if compact then 17 else 19,
+		1.4
+	)
+	castHelpCaption.ZIndex = 8
+	castHelpButton.Activated:Connect(function()
+		local fix = castHelpAction
+		if not fix then
+			return
+		end
+		hideCastHelp()
+		task.spawn(fix)
+	end)
+
 	gui.Parent = player:WaitForChild("PlayerGui")
 end
 
@@ -1346,6 +1617,7 @@ function ReelController.Start()
 	hud:GetAttributeChangedSignal("ActiveTab"):Connect(function()
 		if hud:GetAttribute("ActiveTab") then
 			dismissCatch()
+			hideCastHelp()
 		end
 	end)
 	Net.Event("Bite").OnClientEvent:Connect(function(payload: BitePayload)

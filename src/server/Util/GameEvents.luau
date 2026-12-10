@@ -29,6 +29,9 @@
 --   ReelResult   1      { speciesId, rarity, rodId, outcome }
 --                                     outcome = "Caught" | "Failed" | "Expired" | "Rejected" | "TimedOut"
 --   CastBlocked  1      { reason }    reason = "BackpackFull" | "BaitMismatch" | "NoZone"
+--   AutoSell     1      { gold, speciesId }  a catch overflowed the backpack and the cheapest
+--                                     unlocked creature was sold. Deliberately not "Sell":
+--                                     quests and the FirstSell funnel step count player choices only
 
 export type Context = { [string]: any }
 export type Listener = (player: Player, name: string, amount: number, context: Context) -> ()
@@ -56,6 +59,7 @@ GameEvents.NAMES = {
 	RodRefund = true,
 	ReelResult = true,
 	CastBlocked = true,
+	AutoSell = true,
 } :: { [string]: boolean }
 
 local listeners: { Listener } = {}
