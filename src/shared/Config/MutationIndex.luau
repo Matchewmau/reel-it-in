@@ -31,6 +31,7 @@ local Baits = require(script.Parent.Baits)
 local Rods = require(script.Parent.Rods)
 local Rarities = require(script.Parent.Rarities)
 local Seasons = require(script.Parent.Seasons)
+local Biomes = require(script.Parent.Biomes)
 
 type MutationId = Types.MutationId
 type Rarity = Types.Rarity
@@ -102,7 +103,7 @@ MutationIndex.Tiers = {
 	{ id = "Gold", name = "Gold", rank = 3, cells = 6, share = 0.5, color = Color3.fromRGB(255, 208, 68) },
 } :: { TierDef }
 
--- Ceiling on all permanent Index Luck (milestones + grid). The configured total is +44%;
+-- Ceiling on all permanent Index Luck (milestones + grid). The configured total is +49%;
 -- the cap keeps a later tuning pass from letting the Index outgrow a rod tier.
 MutationIndex.PermanentLuckCap = 0.5
 
@@ -434,11 +435,10 @@ function MutationIndex.GetConditions(speciesId: string, now: number?): { Conditi
 		})
 	end
 
+	local water = Biomes.Get(species.biome)
 	table.insert(lines, {
 		label = "Water",
-		text = if species.biome == "Freshwater"
-			then "The River, Falls and Lagoon (Freshwater)"
-			else "The Abyss (Saltwater)",
+		text = `{string.upper(string.sub(water.place, 1, 1))}{string.sub(water.place, 2)} ({water.name})`,
 	})
 
 	local works: { string } = {}

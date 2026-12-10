@@ -318,8 +318,8 @@ local propsFolder = assets and assets:FindFirstChild("Props")
 
 print("\nPlace")
 check(
-	"config parse: 6 rod ids in Rods.luau and 5 bait ids in Baits.luau",
-	#rodDefs == 6 and #baitDefs == 5,
+	"config parse: 6 rod ids in Rods.luau and 7 bait ids in Baits.luau",
+	#rodDefs == 6 and #baitDefs == 7,
 	`{#rodDefs} rods, {#baitDefs} baits`
 )
 check(
@@ -336,7 +336,7 @@ if not (rodsFolder and baitsFolder and propsFolder) then
 	process.exit(1)
 end
 check(
-	"after two runs: exactly one model per id (6 rods, 5 baits, 1 Bobber)",
+	"after two runs: exactly one model per id (6 rods, 7 baits, 1 Bobber)",
 	#rodsFolder:GetChildren() == #rodDefs
 		and #baitsFolder:GetChildren() == #baitDefs
 		and #propsFolder:GetChildren() == 1,

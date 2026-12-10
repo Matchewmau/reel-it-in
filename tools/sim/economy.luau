@@ -855,7 +855,7 @@ end
 
 print("\n== Fish Index rewards config ==")
 do
-	check("IndexRewards has 7 milestones", #IndexRewards.Milestones == 7)
+	check("IndexRewards has 8 milestones (7 run-1 + Hot Springs Keeper)", #IndexRewards.Milestones == 8)
 	local milestonesOk = true
 	local totalLuck = 0
 	local seenIds: { [string]: boolean } = {}
@@ -873,7 +873,7 @@ do
 		totalLuck += def.reward.luckBonus
 	end
 	check("all index milestones have valid ids, goals, gold, and baits", milestonesOk)
-	check("total permanent index luck bonus is +20%", near(totalLuck, 0.20, 1e-6), tostring(totalLuck))
+	check("total permanent index luck bonus is +25%", near(totalLuck, 0.25, 1e-6), tostring(totalLuck))
 	local completeReward = (IndexRewards.Get("CompleteAll") :: any).reward
 	check(
 		"Index Gold pays max(flat gold, pond income x incomeSeconds)",
@@ -881,10 +881,27 @@ do
 			and IndexRewards.ComputeGold(completeReward, 1e6) == math.floor(1e6 * completeReward.incomeSeconds)
 	)
 
-	local completeAll = IndexRewards.Get("CompleteAll")
+	-- The Basin Bestiary counts the two starting waters, so a run-1 player can finish it
+	-- (the Hot Springs open after a Tide Reset and have their own milestone).
+	local all12 = IndexRewards.Get("CompleteAll")
+	local startingSpecies = 0
+	for _, species in Creatures.List do
+		if species.biome ~= "Thermal" then
+			startingSpecies += 1
+		end
+	end
 	check(
-		"CompleteAll requires all species and grants Free Rod Pull",
-		completeAll ~= nil and completeAll.goal == #Creatures.List and completeAll.reward.freeRodPull == true
+		"CompleteAll requires every Freshwater and Saltwater species and grants Free Rod Pull",
+		all12 ~= nil
+			and all12.goal == startingSpecies
+			and IndexRewards.CountSpecies(all12) == startingSpecies
+			and all12.reward.freeRodPull == true
+	)
+	local thermal = IndexRewards.Get("ThermalMaster")
+	local thermalSpecies = #Creatures.List - startingSpecies
+	check(
+		"ThermalMaster requires every Thermal species",
+		thermal ~= nil and thermalSpecies == 6 and thermal.goal == thermalSpecies
 	)
 
 	-- Goals follow the roster (plan 3.2): nothing in IndexRewards names a species count.
@@ -909,15 +926,17 @@ do
 		sProg == 0 and sGoal == saltCount and not sDone
 	)
 	local half, most = IndexRewards.Get("DiscoverHalf"), IndexRewards.Get("DiscoverMost")
+	-- Run-1 milestones count the two starting waters; Thermal opens after a Tide Reset.
+	local startingCount = freshCount + saltCount
 	check(
-		"discovery goals climb 3 < 6 < half < most < all of the roster",
+		"discovery goals climb 3 < 6 < half < most < all of the starting waters",
 		half ~= nil
 			and most ~= nil
-			and half.goal == math.floor(#Creatures.List / 2 + 0.5)
+			and half.goal == math.floor(startingCount / 2 + 0.5)
 			and 6 < half.goal
 			and half.goal < most.goal
-			and most.goal < #Creatures.List,
-		if half and most then `({half.goal} / {most.goal} / {#Creatures.List})` else "missing"
+			and most.goal < startingCount,
+		if half and most then `({half.goal} / {most.goal} / {startingCount})` else "missing"
 	)
 end
 
@@ -1411,6 +1430,7 @@ do
 			if time >= nextCatch then
 				nextCatch += CAST_CYCLE
 				gold = math.max(0, gold - 5) -- one unit of basic bait
+				-- Run 1: the Hot Springs (Thermal) open after a Tide Reset, so never here.
 				local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
 				local rarity = Creatures.RollRarity(rng, { luck = 1 })
 				local species = Creatures.RollSpecies(rng, biome, rarity, Seasons.Anchor + time)

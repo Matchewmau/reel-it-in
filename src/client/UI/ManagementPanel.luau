@@ -28,7 +28,7 @@ export type Action = {
 export type Pill = { text: string, color: Color3 }
 export type Progress = { current: number, max: number, label: string?, color: Color3? }
 export type SortMode = "Income" | "Sell" | "Weight" | "Rarity" | "Mutation"
-export type FilterMode = "All" | "Mutated" | "Freshwater" | "Saltwater" | "EpicPlus"
+export type FilterMode = "All" | "Mutated" | "Freshwater" | "Saltwater" | "Thermal" | "EpicPlus"
 export type BackpackHandlers = {
 	onSortChanged: (SortMode) -> (),
 	onFilterChanged: (FilterMode) -> (),
@@ -177,6 +177,7 @@ local FILTER_OPTIONS: { { id: FilterMode, label: string } } = {
 	{ id = "Mutated", label = "Mutated" },
 	{ id = "Freshwater", label = "Freshwater" },
 	{ id = "Saltwater", label = "Saltwater" },
+	{ id = "Thermal", label = "Thermal" },
 	{ id = "EpicPlus", label = "Epic+" },
 }
 
@@ -1287,6 +1288,7 @@ local GLYPHS: { [string]: string } = {
 	Hub = "H",
 	Freshwater = "~",
 	Saltwater = "O",
+	Thermal = "^",
 	Shrine = "★",
 	Crate = "#",
 	Merchant = "M",

@@ -118,7 +118,15 @@ end
 table.sort(rodIds, function(a, b)
 	return Rarities.Info[Rods.Defs[a].rarity].order < Rarities.Info[Rods.Defs[b].rarity].order
 end)
-local speciesCount = #Creatures.List
+-- Run 1 fishes the two starting waters only: the Hot Springs (Thermal, plan 3.2) open
+-- after a Tide Reset, so this sim never casts there and "all species" means these.
+local RUN1_BIOMES = { "Freshwater", "Saltwater" }
+local speciesCount = 0
+for _, species in Creatures.List do
+	if table.find(RUN1_BIOMES, species.biome) then
+		speciesCount += 1
+	end
+end
 
 -- One run --------------------------------------------------------------------------
 
@@ -280,7 +288,7 @@ local function runOnce(): RunResult
 				local stats = Rods.GetStats(bestRod, owned[bestRod].stars)
 				local rodDef = Rods.Defs[bestRod]
 				local weatherDef = Weather.Get(weather)
-				local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
+				local biome = RUN1_BIOMES[if rng:NextNumber() < 0.5 then 1 else 2] -- same draw as before Thermal
 				local rarity = Creatures.RollRarity(
 					rng,
 					{ luck = stats.luck * (1 + indexLuck), rarePlusBonus = weatherDef.rarePlusBonus }

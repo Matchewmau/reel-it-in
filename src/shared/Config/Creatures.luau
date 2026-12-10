@@ -347,6 +347,81 @@ local SPECIES: { Species } = {
 		description = "Crimson terror of the deep, guarding a hoard of sunken luck.",
 		palette = { primary = rgb(150, 30, 48), secondary = rgb(240, 170, 150), accent = rgb(90, 255, 220) },
 	},
+
+	-- Thermal (the Hot Springs, plan 3.2) ----------------------------------------------
+	-- The third biome, opened by a Tide Reset, so these are run-2+ catches. baseGold sits
+	-- in the upper half of each rarity band (never above it): a reason to fish the new
+	-- water without out-earning the band a rod or slot price was balanced against.
+	-- Epic+ reuse existing auras, matched to the look (healing springs = Regeneration).
+	{
+		id = "SulfurSprat",
+		name = "Sulfur Sprat",
+		rarity = "Common",
+		biome = "Thermal",
+		baseWeight = 0.3,
+		baseGold = 4, -- band 2-5 (Freshwater 2, Saltwater 3)
+		length = 1.7,
+		description = "A tiny yellow sprat that only thrives in sulfur-rich pools.",
+		palette = { primary = rgb(232, 206, 84), secondary = rgb(252, 244, 206), accent = rgb(150, 112, 40) },
+	},
+	{
+		id = "SteamshellTerrapin",
+		name = "Steamshell Terrapin",
+		rarity = "Uncommon",
+		biome = "Thermal",
+		baseWeight = 5,
+		baseGold = 14, -- band 8-18
+		length = 2.4,
+		description = "Basks on warm stones and vents steam through the ridges of its shell.",
+		palette = { primary = rgb(186, 104, 64), secondary = rgb(238, 222, 190), accent = rgb(64, 190, 176) },
+	},
+	{
+		id = "GeyserEel",
+		name = "Geyser Eel",
+		rarity = "Rare",
+		biome = "Thermal",
+		baseWeight = 16,
+		baseGold = 52, -- band 30-65
+		length = 5.6,
+		description = "Rides each vent eruption up to snatch prey from the surface.",
+		palette = { primary = rgb(72, 84, 102), secondary = rgb(222, 232, 238), accent = rgb(255, 128, 48) },
+	},
+	{
+		id = "OpalPupfish",
+		name = "Opal Pupfish",
+		rarity = "Epic",
+		biome = "Thermal",
+		baseWeight = 0.8,
+		baseGold = 200, -- band 120-250
+		length = 2.2,
+		aura = "Regeneration",
+		description = "A pupfish with opal scales. The healing water around it lifts its neighbours.",
+		palette = { primary = rgb(150, 228, 220), secondary = rgb(246, 236, 255), accent = rgb(255, 150, 200) },
+	},
+	{
+		id = "CinderSturgeon",
+		name = "Cinder Sturgeon",
+		rarity = "Legendary",
+		biome = "Thermal",
+		baseWeight = 140,
+		baseGold = 900, -- band 500-1200
+		length = 7.0,
+		aura = "LureLight",
+		description = "An armoured giant whose scutes glow like banked coals, drawing rarer catches.",
+		palette = { primary = rgb(52, 48, 54), secondary = rgb(120, 110, 112), accent = rgb(255, 112, 36) },
+	},
+	{
+		id = "SunforgeCoelacanth",
+		name = "Sunforge Coelacanth",
+		rarity = "Mythic",
+		biome = "Thermal",
+		baseWeight = 320,
+		baseGold = 4200, -- band 2500-6000
+		length = 8.5,
+		aura = "CosmicTide",
+		description = "An ancient lobe-finned titan with a molten core. Its glow calls down Starfall.",
+		palette = { primary = rgb(120, 54, 36), secondary = rgb(236, 168, 92), accent = rgb(255, 226, 120) },
+	},
 }
 
 Creatures.List = SPECIES

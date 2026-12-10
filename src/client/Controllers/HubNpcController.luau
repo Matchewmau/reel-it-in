@@ -150,6 +150,7 @@ local VENDOR_SPECS: { [string]: VendorSpec } = {
 		tips = {
 			"Freshwater worms won't work in the Abyss!",
 			"Squid Ink Capsule unlocks Bioluminescent catches by day.",
+			"Mineral Geodes pull Golden catches from the Hot Springs.",
 			"Starlight Roe works in any water with 4x Mythic odds!",
 		},
 	},

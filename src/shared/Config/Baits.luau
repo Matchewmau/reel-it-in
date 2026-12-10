@@ -76,6 +76,35 @@ Baits.Defs = {
 		bundle = 5,
 		description = "Saltwater only. 2x Bioluminescent odds, even in daylight.",
 	},
+	-- Thermal (the Hot Springs, plan 3.2). Counter-only: they are not in the crate or the
+	-- Merchant rotation, which every player sees, because the Hot Springs open only after
+	-- a Tide Reset and a run-1 player would be rolling or offered bait they cannot use.
+	VentShrimp = {
+		id = "VentShrimp",
+		name = "Vent Shrimp",
+		rarity = "Common",
+		biome = "Thermal",
+		luck = 1,
+		-- Same price as the other Common baits, so the new water is never priced
+		-- against a freshly reset Gold balance (and Common bait is refunded on a lost fish).
+		price = 50,
+		bundle = 10,
+		description = "Balanced Thermal pool.",
+	},
+	MineralGeode = {
+		id = "MineralGeode",
+		name = "Mineral Geode",
+		rarity = "Rare",
+		biome = "Thermal",
+		luck = 1,
+		-- The springs' minerals: 2x Golden (3% -> 6% of catches) plus a weight floor. Golden
+		-- is the one "Always" mutation no bait boosted yet, and 2x keeps it under Albino's 8%.
+		mutationAffinity = { Golden = 2 },
+		minWeightRatio = 1.25,
+		price = 15_000, -- same as the other Rare baits
+		bundle = 5,
+		description = "Thermal only. 2x Golden odds and at least 1.25x weight.",
+	},
 	StarlightRoe = {
 		id = "StarlightRoe",
 		name = "Starlight Roe",
@@ -89,9 +118,17 @@ Baits.Defs = {
 	},
 } :: { [string]: BaitDef }
 
-Baits.DisplayOrder = { "Earthworm", "KrillPaste", "GlowingFirefly", "SquidInkCapsule", "StarlightRoe" }
+Baits.DisplayOrder = {
+	"Earthworm",
+	"KrillPaste",
+	"VentShrimp",
+	"GlowingFirefly",
+	"SquidInkCapsule",
+	"MineralGeode",
+	"StarlightRoe",
+}
 
--- New players can fish both biomes immediately.
+-- New players can fish both starting biomes immediately (the Hot Springs open later).
 Baits.Starter = { Earthworm = 25, KrillPaste = 25 } :: { [string]: number }
 Baits.DefaultEquipped = "Earthworm"
 

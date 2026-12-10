@@ -30,6 +30,7 @@ local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local Prestige = require(Shared.Config.Prestige)
 local Baits = require(Shared.Config.Baits)
+local Biomes = require(Shared.Config.Biomes)
 local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
 
@@ -979,7 +980,9 @@ tryCast = function()
 
 	castId = response.castId
 	state = "Waiting"
-	setStatus(`Line's in the {string.lower(tostring(response.biome))}... Press [E] to cancel`)
+	local castBiome: Types.Biome? = Biomes.FromValue(response.biome)
+	local waterName = if castBiome then Biomes.Get(castBiome).waterName else "water"
+	setStatus(`Line's in the {waterName}... Press [E] to cancel`)
 	if response.baitId == nil then
 		HUDController.Toast("No matching bait: casting a bare hook (less luck).", "info")
 	end

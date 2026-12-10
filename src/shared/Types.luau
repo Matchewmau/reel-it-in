@@ -2,7 +2,8 @@
 -- Shared type definitions. No runtime logic lives here.
 
 export type Rarity = "Common" | "Uncommon" | "Rare" | "Epic" | "Legendary" | "Mythic"
-export type Biome = "Freshwater" | "Saltwater"
+-- "Thermal" is the Hot Springs, the third biome (plan 3.2), opened by a Tide Reset (3.1).
+export type Biome = "Freshwater" | "Saltwater" | "Thermal"
 export type MutationId = "Normal" | "Albino" | "Golden" | "Bioluminescent" | "StormCharged" | "VoidTouched"
 export type WeatherId = "Clear" | "Rain" | "Storm"
 
