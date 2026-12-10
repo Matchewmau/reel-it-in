@@ -50,6 +50,84 @@ Audio.WeatherRainVolumes = {
 
 Audio.WeatherCrossfadeTime = 2.0 -- seconds for crossfading weather ambience
 
+-- Music (improvement plan 2.7) -------------------------------------------------------
+-- Three moods, chosen from Workspace.Weather and Weather.IsNight(Lighting.ClockTime):
+-- Clear by day -> Calm, Clear by night -> Night, Rain or Storm -> Storm (any hour).
+-- Played through the Audio API (AudioPlayer -> AudioFader "MusicBus" ->
+-- AudioDeviceOutput), not `Sound`: new audio per Roblox's current guidance. The bus
+-- volume follows the "Music & Ambience" slider (ambienceVolume) times Master, like the
+-- Music SoundGroup did. An empty `tracks` list silences that mood; all empty = off.
+--
+-- Licensing: every track below is published in the Creator Store by APMOfficial, the
+-- account Roblox uses for its licensed APM Music library ("Courtesy of APM Music"),
+-- which Roblox documents as free to use in any experience (create.roblox.com/docs/
+-- audio/assets). Found with Studio MCP search_asset on 2026-12-11; not yet heard in a
+-- playtest, so swap any that do not fit the mood (alternatives listed per mood).
+export type MusicMood = "Calm" | "Night" | "Storm"
+
+export type MusicTrack = {
+	asset: string, -- rbxassetid
+	title: string,
+	source: string, -- where the licence comes from
+}
+
+export type MusicMoodDef = {
+	volume: number, -- AudioPlayer volume when this mood is fully faded in
+	tracks: { MusicTrack }, -- played in order; a single track loops
+}
+
+export type MusicConfig = {
+	crossfadeTime: number,
+	startDelay: number,
+	moods: { [MusicMood]: MusicMoodDef },
+	weatherMoods: { [string]: MusicMood },
+}
+
+local Music: MusicConfig = {
+	crossfadeTime = 4.0, -- seconds; long enough that weather changes feel like a swell, not a cut
+	startDelay = 2.0, -- seconds after join before the first track fades in (lets the HUD settle)
+	moods = {
+		Calm = {
+			volume = 0.35,
+			tracks = {
+				-- "Calm and laid-back, peaceful guitar bed" (Juice Music, GUITAR HEART), 102 s.
+				{ asset = "rbxassetid://1839919231", title = "Lonely Promises", source = "APMOfficial / APM Music" },
+			},
+			-- Alternative: 9045759510 "Chase the Sun Away" (dreamy reverb guitar, 158 s).
+		},
+		Night = {
+			volume = 0.3,
+			tracks = {
+				-- "Minimal, warm cue ... calm, thoughtful reflection ... violin harmonics" (KPM), 180 s.
+				{ asset = "rbxassetid://9042151938", title = "Peaceful Grace (b)", source = "APMOfficial / APM Music" },
+			},
+			-- Alternative: 104736247807569 "Night Falls Underscore Ambient + Melody".
+		},
+		Storm = {
+			volume = 0.3,
+			tracks = {
+				-- "Indistinct wailing guitar textures echo aimlessly" (KPM, atmospheres), 212 s.
+				{
+					asset = "rbxassetid://9038563228",
+					title = "Here Comes the Rain (c)",
+					source = "APMOfficial / APM Music",
+				},
+			},
+			-- Alternative: 9038328823 "She Was a Great Leader (B)" (tension drones, no hits).
+		},
+	},
+	-- Weather id -> mood; anything not listed (Clear) uses Calm by day and Night by night.
+	weatherMoods = {
+		Rain = "Storm",
+		Storm = "Storm",
+	},
+}
+Audio.Music = Music
+
+function Audio.GetMusicMood(mood: MusicMood): MusicMoodDef
+	return Audio.Music.moods[mood]
+end
+
 -- Catch rarity to SFX event mapping.
 Audio.CatchRarityMap = {
 	Common = "CatchCommon",

@@ -2,7 +2,14 @@
 -- Centralized audio controller for Reel It In.
 -- Manages SoundGroup mixing buses, 2D and spatial 3D one-shot playback with pitch
 -- randomization, voice budget caps, persistent dynamic loops, and world ambience.
+--
+-- Music (plan 2.7) is the one part built on the Audio API (AudioPlayer -> Wire ->
+-- AudioFader "MusicBus" -> AudioDeviceOutput), which Roblox now recommends for new
+-- audio; the working `Sound` code above it is kept as is. One AudioPlayer per mood
+-- (Calm / Night / Storm, Config/Audio.luau `Music`) crossfades on Workspace `Weather`
+-- and on day/night (Weather.IsNight(Lighting.ClockTime), as AmbientController does).
 
+local Lighting = game:GetService("Lighting")
 local SoundService = game:GetService("SoundService")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
@@ -10,9 +17,19 @@ local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Audio = require(Shared.Config.Audio)
+local Weather = require(Shared.Config.Weather)
 
 type SoundDef = Audio.SoundDef
 type SoundGroupName = Audio.SoundGroupName
+type MusicMood = Audio.MusicMood
+
+type MusicChannel = {
+	mood: MusicMood,
+	player: AudioPlayer,
+	def: Audio.MusicMoodDef,
+	index: number, -- current track in the mood's playlist
+	tween: Tween?,
+}
 
 type OneShotRecord = {
 	sound: Sound,
@@ -37,6 +54,13 @@ local weatherConnection: RBXScriptConnection? = nil
 local mapAddedConnection: RBXScriptConnection? = nil
 local mapRemovedConnection: RBXScriptConnection? = nil
 local initialized = false
+
+local musicBus: AudioFader? = nil
+local musicChannels: { [MusicMood]: MusicChannel } = {}
+local currentMood: MusicMood? = nil
+local musicStarted = false
+local masterLevel = 1.0 -- Master slider (0 when muted), mirrored onto the music bus
+local musicLevel = 1.0 -- "Music & Ambience" slider
 
 -- Hierarchy & Group Helpers -------------------------------------------------------------
 
@@ -228,6 +252,156 @@ local function setupSpatialAmbience(map: Instance)
 	end
 end
 
+-- Music ---------------------------------------------------------------------------------
+
+-- The Audio API does not route through SoundGroups, so the bus mirrors Master x Music.
+local function refreshMusicGain()
+	local bus = musicBus
+	if bus then
+		bus.Volume = masterLevel * Audio.GetGroup("Music").volume * musicLevel
+	end
+end
+
+local function musicMoodNow(): MusicMood
+	local weather = Workspace:GetAttribute("Weather")
+	if type(weather) == "string" then
+		local mapped: MusicMood? = Audio.Music.weatherMoods[weather]
+		if mapped then
+			return mapped
+		end
+	end
+	local timeOfDay: MusicMood = if Weather.IsNight(Lighting.ClockTime) then "Night" else "Calm"
+	return timeOfDay
+end
+
+local function fadeChannel(channel: MusicChannel, target: number, onDone: (() -> ())?)
+	local previous = channel.tween
+	if previous then
+		previous:Cancel()
+	end
+	local tween = TweenService:Create(
+		channel.player,
+		TweenInfo.new(Audio.Music.crossfadeTime, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+		{ Volume = target }
+	)
+	channel.tween = tween
+	if onDone then
+		tween.Completed:Once(function(state: Enum.PlaybackState)
+			if state == Enum.PlaybackState.Completed then
+				onDone()
+			end
+		end)
+	end
+	tween:Play()
+end
+
+local function setMusicMood(mood: MusicMood)
+	if mood == currentMood then
+		return
+	end
+	currentMood = mood
+	-- A mood with no tracks has no channel: everything fades out to silence.
+	for channelMood, channel in musicChannels do
+		if channelMood == mood then
+			if not channel.player.IsPlaying then
+				pcall(function()
+					channel.player:Play()
+				end)
+			end
+			fadeChannel(channel, channel.def.volume)
+		else
+			fadeChannel(channel, 0, function()
+				if currentMood ~= channelMood then
+					channel.player:Stop()
+				end
+			end)
+		end
+	end
+end
+
+local function buildMusic()
+	local hasTracks = false
+	for _, def in Audio.Music.moods do
+		if #def.tracks > 0 then
+			hasTracks = true
+		end
+	end
+	if not hasTracks then
+		return -- no licensed tracks configured: music stays off
+	end
+
+	local folder = Instance.new("Folder")
+	folder.Name = "Music"
+	folder.Parent = SoundService
+
+	local output = Instance.new("AudioDeviceOutput")
+	output.Name = "MusicOutput"
+	output.Parent = folder
+
+	local bus = Instance.new("AudioFader")
+	bus.Name = "MusicBus"
+	bus.Parent = folder
+	musicBus = bus
+	refreshMusicGain()
+
+	local busWire = Instance.new("Wire")
+	busWire.SourceInstance = bus
+	busWire.TargetInstance = output
+	busWire.Parent = bus
+
+	for mood: MusicMood, def in Audio.Music.moods do
+		if #def.tracks == 0 then
+			continue
+		end
+		local player = Instance.new("AudioPlayer")
+		player.Name = "Music_" .. mood
+		player.Asset = def.tracks[1].asset
+		player.Looping = #def.tracks == 1
+		player.Volume = 0
+		player.Parent = folder
+
+		local wire = Instance.new("Wire")
+		wire.SourceInstance = player
+		wire.TargetInstance = bus
+		wire.Parent = player
+
+		local channel: MusicChannel = { mood = mood, player = player, def = def, index = 1, tween = nil }
+		musicChannels[mood] = channel
+
+		if #def.tracks > 1 then
+			-- Playlist: on each track's end, move to the next and keep going if still current.
+			player.Ended:Connect(function()
+				channel.index = channel.index % #def.tracks + 1
+				player.Asset = def.tracks[channel.index].asset
+				if currentMood == mood then
+					pcall(function()
+						player:Play()
+					end)
+				end
+			end)
+		end
+	end
+end
+
+local function startMusic()
+	buildMusic()
+	if next(musicChannels) == nil then
+		return
+	end
+	local function refresh()
+		if musicStarted then
+			setMusicMood(musicMoodNow())
+		end
+	end
+	Workspace:GetAttributeChangedSignal("Weather"):Connect(refresh)
+	-- ClockTime steps once a second from WeatherService; the mood check is cheap.
+	Lighting:GetPropertyChangedSignal("ClockTime"):Connect(refresh)
+	task.delay(Audio.Music.startDelay, function()
+		musicStarted = true
+		refresh()
+	end)
+end
+
 -- Lifecycle -----------------------------------------------------------------------------
 
 function AudioController.Init()
@@ -297,6 +471,8 @@ function AudioController.Start()
 			clearSpatialAmbience()
 		end
 	end)
+
+	startMusic()
 end
 
 -- Voice Budget & One-Shot Playback ------------------------------------------------------
@@ -487,6 +663,8 @@ function AudioController.SetMuted(muted: boolean)
 	if master then
 		master.Volume = if muted then 0 else (Audio.GetGroup("Master").volume or 1.0)
 	end
+	masterLevel = if muted then 0 else Audio.GetGroup("Master").volume
+	refreshMusicGain()
 end
 
 function AudioController.IsMuted(): boolean
@@ -535,6 +713,10 @@ function AudioController.ApplySettings(settings: {
 	if music then
 		music.Volume = Audio.GetGroup("Music").volume * ambVol
 	end
+	-- The Audio API music bus follows the same two sliders.
+	masterLevel = masterVol
+	musicLevel = ambVol
+	refreshMusicGain()
 end
 
 -- Convenience Helpers -------------------------------------------------------------------

@@ -17,6 +17,7 @@ local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Baits = require(Shared.Config.Baits)
+local CastPose = require(Shared.Config.CastPose)
 local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 
@@ -50,12 +51,13 @@ type Visual = {
 	landed: boolean,
 	lastSplash: number,
 	reelAngle: number,
-	poseActive: boolean,
 }
 
 local CAST_DISTANCES = { 14, 20, 26, 32 } -- studs out, tried in order
 local CAST_ANGLES = { 0, 25, -25, 50, -50, 80, -80, 120, -120, 180 } -- degrees off the facing direction
-local CAST_TIME = 0.55 -- seconds for the bobber to fly out
+-- Seconds for the bobber to fly out. Shared with CastPoseController (Config/CastPose) so
+-- the arm flick, the rod whip and the bobber landing finish on the same frame.
+local CAST_TIME = CastPose.Cast.flightTime
 local CAST_ARC = 5 -- peak height of that flight, studs
 local CAST_TRAIL_DURATION = 0.45 -- seconds the cast whip trail stays enabled
 local CAST_TRAIL_LIFETIME = 0.22
@@ -70,7 +72,6 @@ local CAST_BACK_TILT = math.rad(125) -- wind-up behind the shoulder at the start
 local FIGHT_TILT = math.rad(64) -- hauled back against a hooked fish
 local FIGHT_SHAKE = math.rad(4) -- shudder amplitude while it fights
 local FIGHT_SHAKE_SPEED = 30 -- radians per second
-local ARM_FOLLOW = 0.9 -- how much of the rod angle the arm takes up
 local BAIT_SCALE = 0.42 -- uniform scale for dangling equipped bait on idle rod
 local BAIT_LINE_LENGTH = 1.25 -- studs of line from rod tip to dangling bait
 local BAIT_LINE_WIDTH = 0.04
@@ -445,7 +446,6 @@ local function build(player: Player, rodId: string): Visual
 		landed = false,
 		lastSplash = 0,
 		reelAngle = 0,
-		poseActive = false,
 	}
 end
 
@@ -495,118 +495,6 @@ local function findCastPoint(root: BasePart): Vector3
 	return fallback or (root.Position + root.CFrame.LookVector * CAST_DISTANCES[1] - Vector3.new(0, 8, 0))
 end
 
--- Procedural upper-body & arm posing for fishing states. Runs in PreSimulation
--- after the Animator, supports both Motor6D and AnimationConstraint joints across
--- R15 and R6 avatars, and restores neutral transforms when returning to Idle.
-local function setJointTransform(joint: Instance?, transform: CFrame)
-	if joint and (joint:IsA("Motor6D") or joint:IsA("AnimationConstraint")) then
-		(joint :: any).Transform = transform
-	end
-end
-
-local function findRigJoints(character: Model): (boolean, Instance?, Instance?, Instance?, Instance?, Instance?)
-	local rightUpper = character:FindFirstChild("RightUpperArm")
-	local leftUpper = character:FindFirstChild("LeftUpperArm")
-	local rightLower = character:FindFirstChild("RightLowerArm")
-	local leftLower = character:FindFirstChild("LeftLowerArm")
-	local upperTorso = character:FindFirstChild("UpperTorso")
-	local r15Right = rightUpper and rightUpper:FindFirstChild("RightShoulder")
-	local r15Left = leftUpper and leftUpper:FindFirstChild("LeftShoulder")
-	if r15Right or r15Left then
-		local rightElbow = rightLower and rightLower:FindFirstChild("RightElbow")
-		local leftElbow = leftLower and leftLower:FindFirstChild("LeftElbow")
-		local waist = upperTorso and upperTorso:FindFirstChild("Waist")
-		return false, r15Right, r15Left, rightElbow, leftElbow, waist
-	end
-
-	local torso = character:FindFirstChild("Torso")
-	if torso then
-		local r6Right = torso:FindFirstChild("Right Shoulder") or torso:FindFirstChild("RightShoulder")
-		local r6Left = torso:FindFirstChild("Left Shoulder") or torso:FindFirstChild("LeftShoulder")
-		local waist = torso:FindFirstChild("Waist")
-		return true, r6Right, r6Left, nil, nil, waist
-	end
-
-	return false, nil, nil, nil, nil, nil
-end
-
-local function resetCharacterPose(character: Model, resetArms: boolean)
-	local _, rightShoulder, leftShoulder, rightElbow, leftElbow, waist = findRigJoints(character)
-	setJointTransform(waist, CFrame.identity)
-	if resetArms then
-		setJointTransform(rightShoulder, CFrame.identity)
-		setJointTransform(leftShoulder, CFrame.identity)
-		setJointTransform(rightElbow, CFrame.identity)
-		setJointTransform(leftElbow, CFrame.identity)
-	end
-end
-
-local function poseFishingCharacter(
-	character: Model,
-	state: string,
-	sinceChange: number,
-	tilt: number,
-	reelAngle: number,
-	now: number
-)
-	local isR6, rightShoulder, leftShoulder, rightElbow, leftElbow, waist = findRigJoints(character)
-	if state == "Waiting" and sinceChange < CAST_TIME then
-		-- Cast whip: right arm raises behind shoulder & whips forward with torso follow-through.
-		local t = math.clamp(sinceChange / CAST_TIME, 0, 1)
-		local rightPitch = tilt * ARM_FOLLOW
-		local leftPitch = math.rad(-14) + math.rad(44) * t
-		if isR6 then
-			setJointTransform(rightShoulder, CFrame.Angles(0, 0, rightPitch))
-			setJointTransform(leftShoulder, CFrame.Angles(0, 0, -leftPitch))
-		else
-			setJointTransform(rightShoulder, CFrame.Angles(rightPitch, 0, math.rad(10) * (1 - t)))
-			setJointTransform(rightElbow, CFrame.Angles(math.rad(38) * (1 - t) + math.rad(16) * t, 0, 0))
-			setJointTransform(leftShoulder, CFrame.Angles(leftPitch, 0, math.rad(12) * t))
-			setJointTransform(leftElbow, CFrame.Angles(math.rad(24) + math.rad(20) * t, 0, 0))
-			local waistTwist = math.rad(-14) * (1 - t) + math.rad(6) * t
-			local waistLean = math.rad(-8) * (1 - t) + math.rad(6) * t
-			setJointTransform(waist, CFrame.Angles(waistLean, waistTwist, 0))
-		end
-	elseif state == "Biting" then
-		-- Reeling fight: right arm braces back against the rod while left arm cranks in circles.
-		local shake = math.sin(now * FIGHT_SHAKE_SPEED) * math.rad(3)
-		local rightPitch = tilt * ARM_FOLLOW
-		local leftPitch = math.rad(48) + math.sin(reelAngle) * math.rad(16)
-		if isR6 then
-			setJointTransform(rightShoulder, CFrame.Angles(0, 0, rightPitch))
-			setJointTransform(leftShoulder, CFrame.Angles(0, 0, -leftPitch))
-		else
-			setJointTransform(rightShoulder, CFrame.Angles(rightPitch, 0, math.rad(-6)))
-			setJointTransform(rightElbow, CFrame.Angles(math.rad(36) + shake, 0, 0))
-			setJointTransform(
-				leftShoulder,
-				CFrame.Angles(
-					leftPitch,
-					math.cos(reelAngle) * math.rad(8),
-					math.rad(20) + math.cos(reelAngle) * math.rad(10)
-				)
-			)
-			setJointTransform(leftElbow, CFrame.Angles(math.rad(68) + math.cos(reelAngle) * math.rad(22), 0, 0))
-			setJointTransform(waist, CFrame.Angles(math.rad(-10) + math.sin(now * 8) * math.rad(2.5), math.rad(10), 0))
-		end
-	else
-		-- Waiting: relaxed braced rod-holding stance with gentle breathing sway.
-		local breath = math.sin(now * 1.8) * math.rad(2.2)
-		local rightPitch = tilt * ARM_FOLLOW + breath
-		local leftPitch = math.rad(34) + breath * 0.5
-		if isR6 then
-			setJointTransform(rightShoulder, CFrame.Angles(0, 0, rightPitch))
-			setJointTransform(leftShoulder, CFrame.Angles(0, 0, -leftPitch))
-		else
-			setJointTransform(rightShoulder, CFrame.Angles(rightPitch, 0, math.rad(-8)))
-			setJointTransform(rightElbow, CFrame.Angles(math.rad(22), 0, 0))
-			setJointTransform(leftShoulder, CFrame.Angles(leftPitch, 0, math.rad(18)))
-			setJointTransform(leftElbow, CFrame.Angles(math.rad(52), 0, 0))
-			setJointTransform(waist, CFrame.Angles(math.rad(-3), math.rad(5), 0))
-		end
-	end
-end
-
 local function getHand(character: Model): BasePart?
 	local hand = character:FindFirstChild("RightHand") or character:FindFirstChild("Right Arm")
 	if hand and hand:IsA("BasePart") then
@@ -636,10 +524,6 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 		visual.alert.Enabled = false
 		if visual.castTrail then
 			visual.castTrail.Trail.Enabled = false
-		end
-		if visual.poseActive and character then
-			resetCharacterPose(character, not carrying)
-			visual.poseActive = false
 		end
 		return
 	end
@@ -717,13 +601,8 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 		end
 	end
 	visual.handle.CFrame = handleBase * CFrame.Angles(tilt, 0, 0)
-	if fishing and character then
-		poseFishingCharacter(character, state, sinceChange, tilt, visual.reelAngle, now)
-		visual.poseActive = true
-	elseif visual.poseActive and character then
-		resetCharacterPose(character, true)
-		visual.poseActive = false
-	end
+	-- The body (arms, torso) is posed by CastPoseController from the same FishingState
+	-- timing; the rod only follows the hand's position here, so the two never fight.
 
 	updateDanglingBait(player, visual, state, now, dt)
 

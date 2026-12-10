@@ -11,6 +11,7 @@ local HUDController = require(Controllers.HUDController)
 local ReelController = require(Controllers.ReelController)
 local PondVisualController = require(Controllers.PondVisualController)
 local FishingVisualController = require(Controllers.FishingVisualController)
+local CastPoseController = require(Controllers.CastPoseController)
 local HoldVisualController = require(Controllers.HoldVisualController)
 local SidebarController = require(Controllers.SidebarController)
 local WaypointController = require(Controllers.WaypointController)
@@ -28,6 +29,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	ReelController,
 	PondVisualController,
 	FishingVisualController,
+	CastPoseController,
 	HoldVisualController,
 	SidebarController,
 	WaypointController,
