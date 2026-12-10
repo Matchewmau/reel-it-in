@@ -186,6 +186,17 @@ export type Snapshot = {
 	index: IndexView?,
 }
 
+-- All-time leaderboards (LeaderboardService). `value` is in display units:
+-- kg for "heaviest", Gold for "richest", a count for "mythics".
+export type LeaderboardBoardKey = "heaviest" | "richest" | "mythics"
+
+export type LeaderboardEntry = {
+	rank: number,
+	userId: number,
+	name: string,
+	value: number,
+}
+
 export type PondFish = {
 	slot: number,
 	uid: string,

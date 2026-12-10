@@ -19,6 +19,7 @@ local WeatherVisualController = require(Controllers.WeatherVisualController)
 local WaterfallVisualController = require(Controllers.WaterfallVisualController)
 local HubNpcController = require(Controllers.HubNpcController)
 local GachaRevealController = require(Controllers.GachaRevealController)
+local LeaderboardController = require(Controllers.LeaderboardController)
 
 local ordered: { { Init: () -> (), Start: () -> () } } = {
 	AudioController,
@@ -35,6 +36,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	WaterfallVisualController,
 	HubNpcController,
 	GachaRevealController,
+	LeaderboardController,
 }
 
 for _, controller in ordered do
@@ -51,6 +53,21 @@ end)
 HubNpcController.OnOpenPanelRequested(function(tab: string)
 	HUDController.OpenTab(tab)
 end)
+-- Deckhand Wren (own pond) runs the current guide step's one-tap action.
+HubNpcController.OnPondGuideRequested(function(action)
+	if action then
+		HUDController.RunAction(action)
+	else
+		HUDController.OpenGuide(1)
+	end
+end)
+
+-- Guide / goal buttons in the sidebar, and the leaderboards panel.
+SidebarController.SetHandlers({
+	runAction = HUDController.RunAction,
+	openLeaderboard = LeaderboardController.Toggle,
+})
+LeaderboardController.OnOpen(HUDController.ClosePanel)
 
 -- Wire live player settings to visual/world controllers.
 ClientSettings.OnChanged(function(settings)
