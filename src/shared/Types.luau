@@ -175,6 +175,29 @@ export type NotifyState = {
 	promptedAt: number, -- os.time() the opt-in card was last shown; 0 = never
 }
 
+-- Phase 3.1: "Tide Reset" prestige (Config/Prestige.luau, PrestigeService).
+export type PrestigeState = {
+	level: number, -- Tide level = resets done
+	currency: number, -- unspent Tide Pearls
+	lifetimeSinceReset: number, -- Gold earned (every source) since the last reset; prices the next one
+	upgrades: { [string]: number }, -- Prestige.Upgrades id -> level bought
+	totalCurrencyEarned: number, -- every Pearl ever awarded (spent or not)
+	lastResetAt: number, -- os.time() of the last reset; 0 = never
+}
+
+-- What the owning client receives as `snapshot.prestige` (state + derived values).
+export type PrestigeView = {
+	level: number,
+	currency: number,
+	lifetimeSinceReset: number,
+	upgrades: { [string]: number },
+	totalCurrencyEarned: number,
+	pending: number, -- Pearls a reset would pay right now
+	canReset: boolean, -- the requirement is met (the server re-checks on the request)
+	requirement: string, -- plain-words requirement
+	nextPearlAt: number, -- lifetimeSinceReset at which `pending` goes up by one
+}
+
 -- Persisted player data (DataStore). Slot maps use string keys because
 -- DataStores and remotes both mangle sparse numeric keys.
 export type Profile = {
@@ -207,6 +230,8 @@ export type Profile = {
 	-- Phase 2.4/2.5
 	referral: ReferralState,
 	notify: NotifyState,
+	-- Phase 3.1
+	prestige: PrestigeState,
 }
 
 -- What the owning client receives over StateSync (profile + derived values).
@@ -240,6 +265,8 @@ export type Snapshot = {
 	daily: DailyView?,
 	-- Added by IndexService
 	index: IndexView?,
+	-- Added by PrestigeService (Phase 3.1)
+	prestige: PrestigeView?,
 }
 
 -- All-time leaderboards (LeaderboardService). `value` is in display units:

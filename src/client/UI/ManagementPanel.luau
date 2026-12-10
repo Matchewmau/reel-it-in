@@ -160,6 +160,7 @@ local QUICK_TABS: { { id: string, label: string } } = {
 	{ id = "Pond", label = "Pond" },
 	{ id = "Index", label = "Index" },
 	{ id = "Shop", label = "Shop" },
+	{ id = "Tide", label = "Tide" }, -- Phase 3.1 Tide Reset (UI/TidePage)
 }
 
 local SORT_OPTIONS: { { id: SortMode, label: string } } = {

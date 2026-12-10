@@ -29,6 +29,7 @@ local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
 local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
+local Prestige = require(Shared.Config.Prestige)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -89,7 +90,15 @@ end
 
 -- Cast refusals carry a machine-readable `reason` (plus fix-it hints) so the
 -- client can offer a one-tap fix instead of a dead end.
-type CastBlockReason = "RateLimited" | "Loading" | "LineOut" | "BackpackFull" | "CantFish" | "NoZone" | "BaitMismatch"
+type CastBlockReason =
+	"RateLimited"
+	| "Loading"
+	| "LineOut"
+	| "BackpackFull"
+	| "CantFish"
+	| "NoZone"
+	| "BaitMismatch"
+	| "BiomeLocked"
 
 local function castFail(reason: CastBlockReason, message: string, extra: { [string]: any }?): { [string]: any }
 	local response: { [string]: any } = { ok = false, error = message, reason = reason }
@@ -302,6 +311,17 @@ local function handleCast(player: Player): { [string]: any }
 		end
 	end
 
+	-- Phase 3.1: waters behind a Tide level (Prestige.BiomeUnlocks: the Thermal springs at
+	-- Tide 1). Checked before any bait is spent.
+	if not Prestige.IsBiomeUnlocked(Prestige.GetLevel(profile.prestige), biome) then
+		GameEvents.Fire(player, "CastBlocked", 1, { reason = "BiomeLocked" })
+		return castFail(
+			"BiomeLocked",
+			`This water opens at Tide level {Prestige.BiomeLevel(biome)}. Own all {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`,
+			{ biome = biome, tideLevel = Prestige.BiomeLevel(biome) }
+		)
+	end
+
 	-- Loadout
 	local rodId = profile.equippedRod
 	local rodState = profile.rods[rodId]
@@ -390,6 +410,7 @@ local function handleCast(player: Player): { [string]: any }
 	local zoneBonus = rodStats.barSizeBonus
 		+ Rarities.BeginnerZoneBonus(profile.stats.catches)
 		+ (if assisted then assist.ZoneBonus else 0)
+		+ (Prestige.GetMultiplier(profile.prestige, "ReelZone") - 1) -- Phase 3.1 Steady Hands
 	reel.zoneSize = math.min(Rarities.MaxZoneSize, base.zoneSize * (1 + zoneBonus))
 	if assisted then
 		reel.fishSpeed *= assist.FishSpeedScale

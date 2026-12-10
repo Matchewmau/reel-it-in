@@ -25,6 +25,7 @@ local Mutations = require(Shared.Config.Mutations)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
+local Prestige = require(Shared.Config.Prestige)
 local IndexRewards = require(Shared.Config.IndexRewards)
 local Travel = require(Shared.Config.Travel)
 local WeatherConfig = require(Shared.Config.Weather)
@@ -38,6 +39,7 @@ local Kit = require(script.Parent.Parent.UI.Kit)
 local ManagementPanel = require(script.Parent.Parent.UI.ManagementPanel)
 local SettingsModal = require(script.Parent.Parent.UI.SettingsModal)
 local SpectacleBanner = require(script.Parent.Parent.UI.SpectacleBanner)
+local TidePage = require(script.Parent.Parent.UI.TidePage)
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local FloatingText = require(script.Parent.Parent.Visual.FloatingText)
 local AudioController = require(script.Parent.AudioController)
@@ -516,7 +518,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 	for _, creature in list do
 		local title, color, quality = creatureTitle(creature)
 		local uid = creature.uid
-		local sellValue = PondConfig.SellValue(creature)
+		local sellValue = Prestige.SellValue(snapshot.prestige, creature) -- Phase 3.1 Appraiser's Favour
 		local fishIncome = Creatures.BaseIncome(creature)
 		local holding = player:GetAttribute("HeldUid") == uid
 		local locked = isCreatureLocked(creature)
@@ -1446,6 +1448,17 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 	return rows, `{discoveredCount}/{totalSpecies} species discovered · Complete milestones for permanent Luck!`
 end
 
+-- Phase 3.1: the Tide Reset page builds its rows in UI/TidePage.
+local tideContext: TidePage.Context = {
+	request = request,
+	refresh = function()
+		refreshPanel()
+	end,
+	toast = function(text: string, kind: string?)
+		HUDController.Toast(text, kind)
+	end,
+}
+
 local TABS: { [string]: { title: string, build: (Snapshot) -> ({ Row }, string) } } = {
 	Backpack = { title = "BACKPACK", build = backpackRows },
 	Rods = { title = "RODS", build = rodRows },
@@ -1454,8 +1467,14 @@ local TABS: { [string]: { title: string, build: (Snapshot) -> ({ Row }, string) 
 	Index = { title = "FISH INDEX", build = indexRows },
 	Shop = { title = "SHOP", build = shopRows },
 	Travel = { title = "TRAVEL", build = travelRows },
+	Tide = {
+		title = "TIDE RESET",
+		build = function(snapshot: Snapshot): ({ Row }, string)
+			return TidePage.Rows(snapshot, tideContext)
+		end,
+	},
 }
-local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop" }
+local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop", "Tide" }
 
 -- Panel rendering -----------------------------------------------------------------------
 

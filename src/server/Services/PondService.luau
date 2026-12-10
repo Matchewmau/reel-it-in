@@ -16,6 +16,7 @@ local Format = require(Shared.Util.Format)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
+local Prestige = require(Shared.Config.Prestige)
 
 local DataService = require(script.Parent.DataService)
 local SocialBonusService = require(script.Parent.SocialBonusService)
@@ -169,7 +170,12 @@ function PondService.Recompute(player: Player)
 
 	state.auraCounts = PondConfig.GetActiveAuras(pond)
 	state.fishing = PondConfig.GetFishingModifiers(pond)
-	state.income = PondConfig.ComputeIncome(pond, { starfall = state.starfallUntil > now })
+	state.income = PondConfig.ComputeIncome(pond, {
+		starfall = state.starfallUntil > now,
+		-- Phase 3.1: Rising Tide. Scales the displayed rate, passive pay, offline pay and
+		-- every reward paid in "seconds of income" alike.
+		incomeMultiplier = Prestige.GetMultiplier(profile.prestige, "PondIncome"),
+	})
 
 	-- Aura timers start when the aura first appears. They are not reset by
 	-- re-slotting, so swapping a fish in and out can't fast-forward them.
@@ -291,9 +297,9 @@ function PondService.AutoSellOverflow(player: Player, newUid: string): AutoSale?
 	end
 
 	profile.creatures[pick.uid] = nil
-	-- The cheapest fish is picked on its base price; the payout takes the live Gold
-	-- multiplier like every other sale.
-	local paid = LiveConfigService.ScaleGold(pickValue)
+	-- The cheapest fish is picked on its base price; the payout takes the Tide Reset sell
+	-- upgrade and the live Gold multiplier like every other sale.
+	local paid = LiveConfigService.ScaleGold(Prestige.SellValue(profile.prestige, pick))
 	DataService.AddGold(player, paid)
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "AutoSell", 1, { gold = paid, speciesId = pick.speciesId })
@@ -510,7 +516,7 @@ local function handleSell(player: Player, uid: any): { [string]: any }
 		return fail("Remove it from your pond before selling.")
 	end
 
-	local value = LiveConfigService.ScaleGold(PondConfig.SellValue(creature))
+	local value = LiveConfigService.ScaleGold(Prestige.SellValue(profile.prestige, creature))
 	profile.creatures[uid] = nil
 	DataService.AddGold(player, value)
 	DataService.MarkDirty(player)
@@ -579,7 +585,7 @@ local function handleSellBulk(player: Player, uids: any): { [string]: any }
 			skippedLocked += 1
 			continue
 		end
-		totalGold += PondConfig.SellValue(creature)
+		totalGold += Prestige.SellValue(profile.prestige, creature)
 		table.insert(soldUids, rawUid)
 	end
 
@@ -721,8 +727,11 @@ local function grantOfflineEarnings(player: Player, profile: Profile, state: Sta
 	if away < cfg.MinSeconds then
 		return
 	end
-	local earned =
-		LiveConfigService.ScaleGold(math.floor(state.income.total * math.min(away, cfg.MaxSeconds) * cfg.Rate))
+	-- Phase 3.1: Still Waters raises the rate and the cap (Config/Prestige.luau keeps the
+	-- maxed rate at half of active income, so idling never beats playing).
+	local maxSeconds = cfg.MaxSeconds * Prestige.GetMultiplier(profile.prestige, "OfflineCap")
+	local rate = cfg.Rate * Prestige.GetMultiplier(profile.prestige, "OfflineRate")
+	local earned = LiveConfigService.ScaleGold(math.floor(state.income.total * math.min(away, maxSeconds) * rate))
 	if earned > 0 then
 		DataService.AddGold(player, earned)
 		GameEvents.Fire(player, "OfflineEarnings", 1, { gold = earned, awaySeconds = away })

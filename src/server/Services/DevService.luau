@@ -7,6 +7,7 @@
 --
 -- Used by playtests driven through Studio MCP, e.g. from the client datamodel:
 --   Net.Invoke("DevCommand", "GrantCreature", { speciesId = "AbyssalAngler", ratio = 1.5, mutation = "VoidTouched", slot = 2 })
+--   Net.Invoke("DevCommand", "SetTide", { level = 1, pearls = 50 })   -- Phase 3.1: Tide level and/or Pearls
 
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,6 +22,7 @@ local PondConfig = require(Shared.Config.PondConfig)
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
 local WeatherService = require(script.Parent.WeatherService)
+local PrestigeService = require(script.Parent.PrestigeService)
 
 type MutationId = Types.MutationId
 type WeatherId = Types.WeatherId
@@ -135,6 +137,18 @@ local function handle(player: Player, command: any, args: any): { [string]: any 
 			if type(options.duration) == "number" then math.clamp(options.duration, 5, 3600) else 120
 		)
 		return { ok = true }
+	elseif command == "SetTide" then
+		local level = options.level
+		local pearls = options.pearls
+		if level ~= nil and (type(level) ~= "number" or level < 0 or level > 1000) then
+			return fail("level must be a number from 0 to 1000.")
+		end
+		if pearls ~= nil and (type(pearls) ~= "number" or pearls < 0 or pearls > 1e6) then
+			return fail("pearls must be a number from 0 to 1e6.")
+		end
+		PrestigeService.DevSet(player, level, pearls)
+		PondService.Recompute(player)
+		return { ok = true, level = profile.prestige.level, pearls = profile.prestige.currency }
 	elseif command == "SetClock" then
 		local hours = options.hours
 		if type(hours) ~= "number" then

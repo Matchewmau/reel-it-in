@@ -14,6 +14,11 @@
 --     fields rarity / species); Phase 2.4/2.5 ReferralReward (role), StormSummon,
 --     RideAlong, NotifyPrompt (opt-in card action) and NotificationJoin (launchData
 --     route). Referral Gold is an economy source too.
+--   * Phase 3.1 Tide Reset: Tide Pearls are logged as a second economy currency
+--     ("TidePearls": source = a reset, sinks = upgrades), so the Economy dashboard shows
+--     how many are earned and where they go, the same way as Gold. A reset's wiped Gold is
+--     a Gold sink (SKU "TideReset") so Gold balances stay consistent. Custom events
+--     TideReset (value = new Tide level) and PrestigeUpgrade (value = level, field = id).
 --
 -- AnalyticsService allows 120 + 20 x CCU calls per minute per server, 3 custom
 -- fields per event and 100 item SKUs per currency, so SKUs and fields here are
@@ -64,6 +69,7 @@ local TX_SHOP = "Shop"
 local TX_GAMEPLAY = "Gameplay"
 local TX_TIMED = "TimedReward"
 local TX_ONBOARDING = "Onboarding"
+local PEARL_CURRENCY = "TidePearls" -- Phase 3.1 (Config/Prestige.luau)
 
 local AnalyticsBridgeService = {}
 
@@ -93,7 +99,8 @@ local function logEconomy(
 	amount: number,
 	endingBalance: number,
 	transactionType: string,
-	itemSku: string
+	itemSku: string,
+	currency: string?
 )
 	if not analyticsService or amount <= 0 then
 		return
@@ -104,7 +111,7 @@ local function logEconomy(
 		analyticsService:LogEconomyEvent(
 			player,
 			flowType,
-			"Gold",
+			currency or "Gold",
 			math.floor(amount),
 			math.floor(endingBalance),
 			transactionType,
@@ -213,6 +220,24 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 		end
 	end
 
+	-- 2b. Phase 3.1 Tide Reset: wiped Gold, and the Tide Pearl currency
+	if name == "TideReset" then
+		local wiped = if type(context.goldWiped) == "number" then context.goldWiped else 0
+		logEconomy(player, false, wiped, profile.gold, TX_GAMEPLAY, "TideReset")
+		logEconomy(player, true, amount, profile.prestige.currency, TX_GAMEPLAY, "TideReset", PEARL_CURRENCY)
+	elseif name == "PrestigeUpgrade" then
+		local cost = if type(context.cost) == "number" then context.cost else 0
+		logEconomy(
+			player,
+			false,
+			cost,
+			profile.prestige.currency,
+			TX_SHOP,
+			"TideUpgrade_" .. tostring(context.upgradeId or "Unknown"),
+			PEARL_CURRENCY
+		)
+	end
+
 	-- 3. Custom events
 	if name == "ReelResult" then
 		logCustom(player, "ReelResult", 1, {
@@ -252,6 +277,16 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 		logCustom(player, "NotifyPrompt", 1, { tostring(context.action or "Unknown") })
 	elseif name == "NotificationJoin" then
 		logCustom(player, "NotificationJoin", 1, { tostring(context.route or "Unknown") })
+	-- Phase 3.1
+	elseif name == "TideReset" then
+		logCustom(player, "TideReset", if type(context.level) == "number" then context.level else 1)
+	elseif name == "PrestigeUpgrade" then
+		logCustom(
+			player,
+			"PrestigeUpgrade",
+			if type(context.level) == "number" then context.level else 1,
+			{ tostring(context.upgradeId or "Unknown") }
+		)
 	end
 end
 

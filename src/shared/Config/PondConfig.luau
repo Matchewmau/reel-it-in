@@ -29,6 +29,9 @@ export type AuraDef = {
 
 export type IncomeModifiers = {
 	starfall: boolean?,
+	-- Phase 3.1: permanent Tide Reset multiplier (Prestige.GetMultiplier(state, "PondIncome")).
+	-- Scales perSlot and total only; pondMultiplier stays the aura multiplier.
+	incomeMultiplier: number?,
 }
 
 export type IncomeBreakdown = {
@@ -266,10 +269,14 @@ function PondConfig.ComputeIncome(pond: { [number]: CreatureInstance }, modifier
 		pondMultiplier *= PondConfig.Auras.CosmicTide.starfallMultiplier :: number
 	end
 
+	local prestigeMultiplier = if modifiers and modifiers.incomeMultiplier then modifiers.incomeMultiplier else 1
 	local perSlot: { [number]: number } = {}
 	local total = 0
 	for slot, creature in pond do
-		local income = Creatures.BaseIncome(creature) * (1 + (adjacency[slot] or 0)) * pondMultiplier
+		local income = Creatures.BaseIncome(creature)
+			* (1 + (adjacency[slot] or 0))
+			* pondMultiplier
+			* prestigeMultiplier
 		perSlot[slot] = income
 		total += income
 	end

@@ -63,6 +63,9 @@ Net.Functions = {
 	"EquipBestPond",
 	"SaveSettings",
 	"NotifyOptIn", -- (action: "Shown" | "Accepted" | "Declined") -> { ok } opt-in card result (Phase 2.5)
+	-- Phase 3.1 Tide Reset (PrestigeService)
+	"TideReset", -- (confirm: true, expectedLevel: number) -> { ok, pearls, level, currency }
+	"BuyTideUpgrade", -- (upgradeId: string) -> { ok, upgradeId, level, currency }
 }
 
 -- QA-only request, created by the server only when it is running inside Studio

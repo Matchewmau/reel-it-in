@@ -28,7 +28,7 @@
 --   RodRefund    1      { rodId, gold }           gold paid back for a duplicate rod past max stars
 --   ReelResult   1      { speciesId, rarity, rodId, outcome }
 --                                     outcome = "Caught" | "Failed" | "Expired" | "Rejected" | "TimedOut"
---   CastBlocked  1      { reason }    reason = "BackpackFull" | "BaitMismatch" | "NoZone"
+--   CastBlocked  1      { reason }    reason = "BackpackFull" | "BaitMismatch" | "NoZone" | "BiomeLocked"
 --   AutoSell     1      { gold, speciesId }  a catch overflowed the backpack and the cheapest
 --                                     unlocked creature was sold. Deliberately not "Sell":
 --                                     quests and the FirstSell funnel step count player choices only
@@ -40,6 +40,9 @@
 --   RideAlong    1      { rarity, colossal, catcherId }   a nearby Mythic/Colossal catch lent Luck
 --   NotifyPrompt 1      { action }    notification opt-in card: "Shown" | "Accepted" | "Declined" (Phase 2.5)
 --   NotificationJoin 1  { route }     joined from an Experience Notification's launchData
+--   TideReset    pearls { level, lifetimeGold, goldWiped, creaturesWiped, slotsBefore }   a Tide Reset
+--                                     (Phase 3.1): amount = Tide Pearls paid, level = the new Tide level
+--   PrestigeUpgrade 1   { upgradeId, level, cost }   a Tide Pearl upgrade; cost is in Pearls, not Gold
 
 export type Context = { [string]: any }
 export type Listener = (player: Player, name: string, amount: number, context: Context) -> ()
@@ -74,6 +77,8 @@ GameEvents.NAMES = {
 	RideAlong = true,
 	NotifyPrompt = true,
 	NotificationJoin = true,
+	TideReset = true,
+	PrestigeUpgrade = true,
 } :: { [string]: boolean }
 
 local listeners: { Listener } = {}

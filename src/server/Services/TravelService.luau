@@ -14,6 +14,7 @@ local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
 local PondConfig = require(Shared.Config.PondConfig)
 local Travel = require(Shared.Config.Travel)
+local Prestige = require(Shared.Config.Prestige)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -102,11 +103,20 @@ function TravelService.SendHome(player: Player): boolean
 end
 
 local function handleTeleport(player: Player, kind: any, plot: any): { [string]: any }
-	if not DataService.Get(player) then
+	local profile = DataService.Get(player)
+	if not profile then
 		return fail("Still loading your data...")
 	end
 	if type(kind) ~= "string" then
 		return fail("Invalid request.")
+	end
+	-- Phase 3.1: destinations behind a Tide level (Prestige.BiomeUnlocks; ids match biomes).
+	if not Prestige.IsBiomeUnlocked(Prestige.GetLevel(profile.prestige), kind) then
+		return {
+			ok = false,
+			error = `That water opens at Tide level {Prestige.BiomeLevel(kind)}. Own all {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`,
+			reason = "BiomeLocked",
+		}
 	end
 	local now = os.clock()
 	local remaining = Travel.Cooldown - (now - (lastTravel[player] or -math.huge))

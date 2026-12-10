@@ -28,12 +28,13 @@ local Format = require(Shared.Util.Format)
 local Rarities = require(Shared.Config.Rarities)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
-local PondConfig = require(Shared.Config.PondConfig)
+local Prestige = require(Shared.Config.Prestige)
 local Baits = require(Shared.Config.Baits)
 local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
 
 local ClientSettings = require(script.Parent.Parent.ClientSettings)
+local ClientState = require(script.Parent.Parent.ClientState)
 local AudioController = require(script.Parent.AudioController)
 local CameraController = require(script.Parent.CameraController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
@@ -454,7 +455,9 @@ local function showCatch(response: { [string]: any })
 		saleLabel.Text = `AUTO-SOLD +{Format.Number(autoSold.gold :: number)}g`
 		cardIncome.Text = "Backpack full: sold for space"
 	else
-		saleLabel.Text = `SELL FOR {Format.Number(PondConfig.SellValue(creature))}g`
+		local snapshot = ClientState.Snapshot
+		local prestige = if snapshot then snapshot.prestige else nil
+		saleLabel.Text = `SELL FOR {Format.Number(Prestige.SellValue(prestige, creature))}g`
 	end
 
 	-- Spinning 3D model of the catch, in its mutation colours.

@@ -24,6 +24,7 @@ local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
 local DailyRewards = require(Shared.Config.DailyRewards) -- Phase 2.6
+local Prestige = require(Shared.Config.Prestige) -- Phase 3.1
 
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 
@@ -123,6 +124,8 @@ local function defaultProfile(): Profile
 		-- Phase 2.4/2.5: referral (ReferralService) and notification opt-in (NotificationService)
 		referral = { referredBy = 0, inviteeRewarded = false, inviterRewards = 0, credited = {} },
 		notify = { promptedAt = 0 },
+		-- Phase 3.1: Tide Reset prestige (PrestigeService)
+		prestige = Prestige.Default(),
 	}
 end
 
@@ -147,6 +150,14 @@ local function reconcile(profile: Profile)
 	if type(target.daily) == "table" and target.daily.ladderVersion ~= DailyRewards.LadderVersion then
 		target.daily.streak = DailyRewards.MigrateStreak(target.daily.streak)
 		target.daily.ladderVersion = DailyRewards.LadderVersion
+	end
+	-- Phase 3.1: saves from before Tide Reset have no `prestige`. Their whole lifetime Gold
+	-- was earned before any reset, so it all counts toward the first one. Runs before the
+	-- template loop below, which would otherwise drop in a blank default.
+	do
+		local stats: any = target.stats
+		local earned = if type(stats) == "table" and type(stats.goldEarned) == "number" then stats.goldEarned else 0
+		target.prestige = Prestige.Sanitize(target.prestige, earned)
 	end
 	for key, value in template do
 		if target[key] == nil then
@@ -522,6 +533,7 @@ function DataService.AddGold(player: Player, amount: number)
 	local profile = session.profile
 	profile.gold += amount
 	profile.stats.goldEarned += amount
+	profile.prestige.lifetimeSinceReset += amount -- Phase 3.1: prices the next Tide Reset
 	-- Gold replicates as an attribute so the HUD ticks without a full StateSync.
 	player:SetAttribute("Gold", math.floor(profile.gold))
 end

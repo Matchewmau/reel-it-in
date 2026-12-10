@@ -36,6 +36,7 @@ local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
 local Rarities = require(Shared.Config.Rarities)
 local PondConfig = require(Shared.Config.PondConfig)
+local Prestige = require(Shared.Config.Prestige)
 local Social = require(Shared.Config.Social)
 
 local DataService = require(script.Parent.DataService)
@@ -208,12 +209,17 @@ local function queueVault(player: Player)
 		return
 	end
 	local offline = PondConfig.Offline
-	local gold = math.floor(income * offline.MaxSeconds * offline.Rate)
-	local sendAt = os.time() + offline.MaxSeconds
+	-- Phase 3.1: the vault fills at the player's own offline rate and cap (Still Waters).
+	local profile = DataService.Get(player)
+	local prestige = if profile then profile.prestige else nil
+	local maxSeconds = math.floor(offline.MaxSeconds * Prestige.GetMultiplier(prestige, "OfflineCap"))
+	local rate = offline.Rate * Prestige.GetMultiplier(prestige, "OfflineRate")
+	local gold = math.floor(income * maxSeconds * rate)
+	local sendAt = os.time() + maxSeconds
 	local userId = player.UserId
 	task.spawn(function()
 		pcall(function()
-			queue:SetAsync(tostring(userId), { gold = gold }, offline.MaxSeconds + QUEUE_EXPIRY_SLACK, sendAt)
+			queue:SetAsync(tostring(userId), { gold = gold }, maxSeconds + QUEUE_EXPIRY_SLACK, sendAt)
 		end)
 	end)
 end

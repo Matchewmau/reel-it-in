@@ -20,6 +20,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	require(Services.PondService),
 	require(Services.IndexService),
 	require(Services.FishingService),
+	require(Services.PrestigeService), -- Phase 3.1 Tide Reset
 	require(Services.GachaService),
 	require(Services.TravelService),
 	require(Services.QuestService),
