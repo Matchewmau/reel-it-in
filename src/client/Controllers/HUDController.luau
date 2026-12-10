@@ -137,7 +137,6 @@ local stackGap = 10
 local rightStackTopY = 124
 local ZONE_PADDING = 6 -- Mirrors FishingService.ZONE_PADDING
 
-local FUSE_BASE_COST = 10_000 -- Mirrors GachaService.FUSE_BASE_COST
 local FRESHWATER_COLOR = Color3.fromRGB(56, 186, 248)
 local SALTWATER_COLOR = Color3.fromRGB(122, 108, 255)
 local MUTATION_BADGE_COLORS: { [MutationId]: Color3 } = {
@@ -655,7 +654,7 @@ local function rodRows(snapshot: Snapshot): ({ Row }, string)
 		local rarityInfo = Rarities.Get(def.rarity)
 		local maxed = state.stars >= Rods.Stars.Max
 		local needed = if maxed then 1 else (Rods.Stars.ShardsToNext[state.stars] or 1)
-		local fuseCost = FUSE_BASE_COST * state.stars * rarityInfo.order
+		local fuseCost = Rods.FuseCost(def, state.stars)
 		local barText = if stats.barSizeBonus > 0
 			then string.format(" · +%d%% Catch Bar", math.floor(stats.barSizeBonus * 100 + 0.5))
 			else ""
@@ -1726,10 +1725,8 @@ local function refreshWeather()
 	weatherInteriorGradient.Color = ColorSequence.new(palette.top, palette.bottom)
 
 	local isAlert = weatherId == "Storm" or weatherId == "Rain"
-	local noteText = if weatherId == "Storm"
-		then "(RARE+ & 2X MUTATIONS!)"
-		elseif weather.hudNote then `({string.upper(weather.hudNote)})`
-		else ""
+	-- The note comes from Config/Weather so the banner always matches the real buff.
+	local noteText = if weather.hudNote then `({string.upper(weather.hudNote)})` else ""
 	weatherNote.Text = noteText
 	weatherNote.Visible = noteText ~= ""
 	weatherLabel.Position = UDim2.fromOffset(42, if noteText ~= "" then 1 else 10)

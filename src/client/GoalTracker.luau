@@ -151,11 +151,10 @@ function GoalTracker.LookupPrice(item: PriceItem, args: PriceArgs): number?
 	return nil
 end
 
--- Pulls made so far, if the server publishes it (see PriceArgs.rodPullsMade).
+-- Gold pulls bought so far; the server prices the next pull from this
+-- (Rods.GetPullCost, Phase 1.4).
 local function rodPullsMade(snapshot: Snapshot): number?
-	local stats = (snapshot :: any).stats
-	local value = if type(stats) == "table" then stats.rodPulls else nil
-	return if type(value) == "number" then value else nil
+	return snapshot.rodPullsBought
 end
 
 -- Formatting -------------------------------------------------------------------------

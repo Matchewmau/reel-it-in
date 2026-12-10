@@ -231,7 +231,8 @@ local function reconcile(profile: Profile)
 	if not profile.rods[profile.equippedRod] then
 		profile.equippedRod = Rods.Starter
 	end
-	if not Baits.Get(profile.equippedBait) then
+	-- "" is a deliberate bare hook (Equip("Bait", "")); only unknown ids reset.
+	if profile.equippedBait ~= "" and not Baits.Get(profile.equippedBait) then
 		profile.equippedBait = Baits.DefaultEquipped
 	end
 	profile.slotsUnlocked = math.clamp(profile.slotsUnlocked, PondConfig.FreeSlots, PondConfig.MaxGoldSlots)

@@ -136,13 +136,14 @@ local function clearList()
 	end
 end
 
+-- A UIGradient also tints the button's text, so it stays a light shade (white to grey)
+-- and the colour lives in BackgroundColor3; a dark gradient would turn white labels black.
+local TOGGLE_SHADE = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(196, 196, 196))
+local TOGGLE_ACTIVE = Color3.fromRGB(240, 186, 64)
+local TOGGLE_IDLE = Color3.fromRGB(52, 64, 84)
+
 local function styleToggle(button: TextButton, active: boolean)
-	local gradient = button:FindFirstChildOfClass("UIGradient")
-	if gradient then
-		gradient.Color = if active
-			then ColorSequence.new(Color3.fromRGB(255, 214, 92), Color3.fromRGB(176, 118, 30))
-			else ColorSequence.new(Color3.fromRGB(78, 94, 118), Color3.fromRGB(34, 44, 62))
-	end
+	button.BackgroundColor3 = if active then TOGGLE_ACTIVE else TOGGLE_IDLE
 	button.TextColor3 = if active then Color3.fromRGB(40, 26, 8) else Color3.new(1, 1, 1)
 end
 
@@ -336,13 +337,16 @@ local function makeToggle(parent: Instance, text: string, order: number, height:
 		Text = text,
 		Font = Kit.FontHeavy,
 		TextSize = 13,
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		Size = UDim2.fromOffset(0, height),
 		AutomaticSize = Enum.AutomaticSize.X,
 		LayoutOrder = order,
 		Parent = parent,
 	})
-	Kit.Gradient(button, Color3.fromRGB(78, 94, 118), Color3.fromRGB(34, 44, 62))
+	local shade = Instance.new("UIGradient")
+	shade.Rotation = 90
+	shade.Color = TOGGLE_SHADE
+	shade.Parent = button
+	styleToggle(button, false)
 	Kit.Stroke(button, Theme.Brass, 1.3)
 	Kit.Padding(button, 12, 0)
 	Kit.HoverScale(button, 1.04)
