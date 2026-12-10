@@ -25,11 +25,13 @@ local Mutations = require(Shared.Config.Mutations)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
+local IndexRewards = require(Shared.Config.IndexRewards)
 local Travel = require(Shared.Config.Travel)
 local WeatherConfig = require(Shared.Config.Weather)
 
 local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local ClientState = require(script.Parent.Parent.ClientState)
+local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local DockArt = require(script.Parent.Parent.UI.DockArt)
 local GuideModal = require(script.Parent.Parent.UI.GuideModal)
 local Kit = require(script.Parent.Parent.UI.Kit)
@@ -90,6 +92,7 @@ local weatherLabel: TextLabel
 local weatherIcon: TextLabel
 local weatherNote: TextLabel
 local weatherTimer: TextLabel
+local weatherForecast: TextLabel
 local weatherInteriorGradient: UIGradient
 local weatherLeftWing: Frame
 local weatherRightWing: Frame
@@ -156,6 +159,24 @@ local WEATHER_PALETTES: { [WeatherId]: { top: Color3, bottom: Color3 } } = {
 	Rain = { top = Color3.fromRGB(54, 82, 118), bottom = Color3.fromRGB(26, 40, 64) },
 	Storm = { top = Color3.fromRGB(36, 48, 72), bottom = Color3.fromRGB(16, 23, 38) },
 }
+
+local WEATHER_ICONS: { [WeatherId]: string } = {
+	Clear = "☀️",
+	Rain = "🌧️",
+	Storm = "⛈️",
+}
+
+-- Handbook (GuideModal) page that explains each panel, auto-shown the first time
+-- a player who has not used that system yet opens it (see handbookStillNew).
+-- Pages: 1 Casting, 2 Bait rules, 3 Reeling, 4 Pond & Auras, 5 Weather, 6 Rods/Fusion/Index.
+local HANDBOOK_PAGE_FOR_TAB: { [string]: number } = {
+	Pond = 4,
+	Baits = 2,
+	Shop = 6,
+	Rods = 6,
+	Index = 6,
+}
+local handbookShown: { [number]: boolean } = {}
 
 local TRAVEL_COLORS: { [string]: Color3 } = {
 	Hub = Color3.fromRGB(196, 144, 72),
@@ -1458,6 +1479,53 @@ refreshPanel = function()
 	ManagementPanel.Render(panel, tabName, tab.title, rows, footer, count, snapshot.backpackCap)
 end
 
+-- "Has this player not used the system yet?", read from server state so the
+-- handbook page shows once per player without a new save field: once they act
+-- (place a fish, buy bait, pull a rod, discover species) it never auto-opens again.
+-- Within a session each page auto-opens at most once.
+local function handbookStillNew(tabName: string, snapshot: Snapshot): boolean
+	if tabName == "Pond" then
+		return next(snapshot.pond) == nil
+	elseif tabName == "Baits" then
+		for baitId, count in snapshot.baits do
+			if count > 0 and Baits.Starter[baitId] == nil then
+				return false
+			end
+		end
+		return true
+	elseif tabName == "Shop" or tabName == "Rods" then
+		local owned = 0
+		for _ in snapshot.rods do
+			owned += 1
+		end
+		return owned <= 1 and snapshot.pity.rod == 0
+	elseif tabName == "Index" then
+		local discovered = 0
+		for _, isDiscovered in snapshot.discovered do
+			if isDiscovered then
+				discovered += 1
+			end
+		end
+		local first = IndexRewards.Milestones[1]
+		return first ~= nil and discovered < first.goal
+	end
+	return false
+end
+
+-- Opens the handbook page over the panel (the panel stays open underneath).
+local function maybeShowHandbook(tabName: string)
+	local page = HANDBOOK_PAGE_FOR_TAB[tabName]
+	local snapshot = ClientState.Snapshot
+	if not page or not snapshot or handbookShown[page] or not guideModal then
+		return
+	end
+	if not handbookStillNew(tabName, snapshot) then
+		return
+	end
+	handbookShown[page] = true
+	guideModal.Open(page)
+end
+
 function HUDController.OpenTab(tabName: string)
 	if player:GetAttribute("FishingState") == "Biting" then
 		return
@@ -1478,6 +1546,7 @@ function HUDController.OpenTab(tabName: string)
 		fetchMerchantStock()
 	end
 	refreshPanel()
+	maybeShowHandbook(tabName)
 end
 
 function HUDController.ClosePanel()
@@ -1515,6 +1584,33 @@ end
 
 function HUDController.IsPanelOpen(): boolean
 	return currentTab ~= nil
+end
+
+-- How to start fishing on this device (UserInputService.PreferredInput).
+local function castHint(): string
+	local input = Kit.PreferredInput()
+	if input == "Touch" then
+		return "Walk to the water's edge and tap CAST."
+	elseif input == "Gamepad" then
+		return "Walk to the water's edge and press CAST."
+	end
+	return "Walk to the water's edge and press E (or click CAST)."
+end
+
+-- Runs a one-tap guide / goal action (sidebar buttons, Deckhand Wren).
+function HUDController.RunAction(action: GoalTracker.Action)
+	if action.kind == "Travel" then
+		local target = GoalTracker.ResolveTravelTarget(ClientState.Snapshot, action.target)
+		request("Teleport", function(response: { [string]: any })
+			HUDController.ClosePanel()
+			HUDController.Toast(`Arrived at {tostring(response.name)}.`, "good")
+			if target == "Freshwater" or target == "Saltwater" then
+				HUDController.Toast(castHint(), "info")
+			end
+		end, target)
+	else
+		HUDController.OpenTab(action.target)
+	end
 end
 
 -- Status widgets ------------------------------------------------------------------------
@@ -1587,13 +1683,42 @@ local function refreshWeatherTimer()
 	end
 end
 
+-- Forecast chip under the weather banner. Reads the server's own schedule
+-- (Workspace attributes WeatherNext + WeatherEndsAt), so it is always truthful;
+-- hidden when the server publishes no forecast. Plain wording, no purchase link.
+local function refreshWeatherForecast()
+	if not weatherForecast then
+		return
+	end
+	local nextId = Workspace:GetAttribute("WeatherNext")
+	local endsAt = Workspace:GetAttribute("WeatherEndsAt")
+	local nextDef = if type(nextId) == "string" then WeatherConfig.Defs[nextId :: WeatherId] else nil
+	local remaining = if type(endsAt) == "number" then endsAt - Workspace:GetServerTimeNow() else 0
+	if not nextDef or remaining <= 0 then
+		weatherForecast.Visible = false
+		return
+	end
+	local currentId = Workspace:GetAttribute("Weather")
+	local currentIsClear = currentId == nil or currentId == "Clear"
+	local when = GoalTracker.ApproxDuration(remaining)
+	local icon = WEATHER_ICONS[nextDef.id] or ""
+	if nextDef.id ~= "Clear" then
+		weatherForecast.Text = `{icon} {nextDef.name} in {when}`
+	elseif currentIsClear then
+		weatherForecast.Text = `{icon} Clear skies for at least {when}`
+	else
+		weatherForecast.Text = `{icon} Clear skies in {when}`
+	end
+	weatherForecast.Visible = true
+end
+
 local function refreshWeather()
 	local id = Workspace:GetAttribute("Weather")
 	local def = if type(id) == "string" then WeatherConfig.Defs[id :: WeatherId] else nil
 	local weather = def or WeatherConfig.Get("Clear")
 	local weatherId: WeatherId = weather.id
 
-	weatherIcon.Text = if weatherId == "Storm" then "⛈️" elseif weatherId == "Rain" then "🌧️" else "☀️"
+	weatherIcon.Text = WEATHER_ICONS[weatherId] or ""
 	weatherLabel.Text = "WEATHER: " .. string.upper(weather.name)
 
 	local palette = WEATHER_PALETTES[weatherId] or CLEAR_PALETTE
@@ -1620,6 +1745,7 @@ local function refreshWeather()
 	end
 
 	refreshWeatherTimer()
+	refreshWeatherForecast()
 end
 
 local function updateRightStackLayout()
@@ -2467,6 +2593,27 @@ local function build()
 	Kit.Corner(weatherTimer, 5)
 	Kit.Stroke(weatherTimer, Color3.fromRGB(96, 114, 138), 1)
 
+	-- Forecast chip ("Storm in ~4 min") just under the weather banner.
+	weatherForecast = Kit.Label({
+		Name = "WeatherForecast",
+		Text = "",
+		Font = Kit.Font,
+		TextSize = if compact then 12 else 13,
+		TextColor3 = Color3.fromRGB(232, 240, 250),
+		BackgroundColor3 = Theme.PanelDark,
+		BackgroundTransparency = 0.2,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, topMargin + 60),
+		Size = UDim2.fromOffset(centerWidth - 24, 22),
+		Visible = false,
+		Parent = gui,
+	})
+	Kit.Corner(weatherForecast, 6)
+	Kit.Stroke(weatherForecast, Color3.fromRGB(96, 114, 138), 1)
+
 	toastHolder = Kit.Frame({
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0),
@@ -2892,7 +3039,11 @@ function HUDController.Start()
 	player:GetAttributeChangedSignal("GoldPerSec"):Connect(refreshGold)
 	player:GetAttributeChangedSignal("FriendBonusPct"):Connect(refreshBuffs)
 	Workspace:GetAttributeChangedSignal("Weather"):Connect(refreshWeather)
-	Workspace:GetAttributeChangedSignal("WeatherEndsAt"):Connect(refreshWeatherTimer)
+	Workspace:GetAttributeChangedSignal("WeatherEndsAt"):Connect(function()
+		refreshWeatherTimer()
+		refreshWeatherForecast()
+	end)
+	Workspace:GetAttributeChangedSignal("WeatherNext"):Connect(refreshWeatherForecast)
 	ClientState.OnState(refreshFromState)
 	player:GetAttributeChangedSignal("HeldUid"):Connect(function()
 		if currentTab == "Backpack" then
@@ -2964,6 +3115,7 @@ function HUDController.Start()
 			task.wait(1)
 			refreshBuffs()
 			refreshWeatherTimer()
+			refreshWeatherForecast()
 			if currentTab == "Baits" and merchantStock then
 				if os.time() >= merchantStock.resetsAt then
 					fetchMerchantStock()

@@ -6,6 +6,10 @@
 --      spawn pad to teach new anglers the ropes.
 --   3. Idle breathing, proximity look-at, overhead role titles, approach speech
 --      bubbles, and direct talk prompts for all Hub vendor NPCs.
+--   4. "Deckhand Wren", Reed's deckhand, standing beside the local player's OWN
+--      pond Spawn while the guide chain is unfinished. Players spawn at their
+--      pond, so this is the first face they see: the bubble says the current
+--      guide step's hint and the prompt runs its one-tap action ("Go Fish").
 --
 -- Purely local and cosmetic: never mutates server state or Workspace.Map.Decor
 -- hierarchy (all added prompts, billboards and Captain Reed live in
@@ -18,7 +22,11 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
+local Types = require(Shared.Types)
 local Weather = require(Shared.Config.Weather)
+
+local ClientState = require(script.Parent.Parent.ClientState)
+local GoalTracker = require(script.Parent.Parent.GoalTracker)
 
 type NpcPartInfo = {
 	part: BasePart,
@@ -44,6 +52,12 @@ type NpcEntry = {
 	speechAlpha: number,
 	promptAnchor: BasePart,
 	isOwned: boolean, -- true for Captain Reed (destroyed on clear), false for Map.Decor NPCs
+}
+
+type GuidePalette = {
+	jacket: Color3,
+	jacketDark: Color3,
+	hatBand: Color3,
 }
 
 type VendorSpec = {
@@ -74,6 +88,27 @@ local COMPASS_RING_RADIUS = 6.2
 
 local GUIDE_POSITION = Vector3.new(10, 0, 4)
 local GUIDE_LOOK_TARGET = Vector3.new(0, 0, 10)
+
+-- Pond guide: placed in front of and beside the player's pond Spawn (the player
+-- arrives facing the water), turned to face the Spawn.
+local POND_GUIDE_FORWARD = 5 -- studs from the Spawn toward the pond water
+local POND_GUIDE_SIDE = 4 -- studs to the right of the Spawn
+local POND_GUIDE_PROMPT_DISTANCE = 14
+local POND_GUIDE_DEFAULT_ACTION = "Talk"
+local POND_GUIDE_TITLE = "Deckhand Wren"
+local POND_GUIDE_SUBTITLE = "[Your Guide]"
+local POND_GUIDE_ACCENT = Color3.fromRGB(255, 150, 96)
+
+local REED_PALETTE: GuidePalette = {
+	jacket = Color3.fromRGB(36, 134, 144),
+	jacketDark = Color3.fromRGB(26, 102, 114),
+	hatBand = Color3.fromRGB(36, 134, 144),
+}
+local WREN_PALETTE: GuidePalette = {
+	jacket = Color3.fromRGB(214, 98, 58),
+	jacketDark = Color3.fromRGB(160, 68, 40),
+	hatBand = Color3.fromRGB(214, 98, 58),
+}
 
 local ANIMATE_DISTANCE = 130 -- studs from Hub center before freezing NPC motion
 local APPROACH_RADIUS = 16 -- studs for look-at turn + speech bubble
@@ -142,11 +177,15 @@ local HubNpcController = {}
 
 local guideListeners: { () -> () } = {}
 local panelListeners: { (string) -> () } = {}
+local pondGuideListeners: { (GoalTracker.Action?) -> () } = {}
 
 local visualsFolder: Folder? = nil
 local plazaFillLight: PointLight? = nil
 local compassFolder: Folder? = nil
 local guideEntry: NpcEntry? = nil
+local pondGuideEntry: NpcEntry? = nil
+local pondGuidePlot: number? = nil
+local pondGuideAction: GoalTracker.Action? = nil
 local vendorEntries: { [Instance]: NpcEntry } = {}
 
 local boundMap: Instance? = nil
@@ -161,6 +200,13 @@ local reducedMotion = false
 local function fireGuideRequested()
 	for _, fn in guideListeners do
 		task.spawn(fn)
+	end
+end
+
+local function firePondGuideRequested()
+	local action = pondGuideAction
+	for _, fn in pondGuideListeners do
+		task.spawn(fn, action)
 	end
 end
 
@@ -605,15 +651,16 @@ end
 
 -- Client-spawned Captain Reed (Guide NPC) -----------------------------------------------
 
-local function buildCaptainReed(): NpcEntry?
-	local base = CFrame.lookAt(GUIDE_POSITION, GUIDE_LOOK_TARGET)
+-- The guide figure (boots to straw hat). Captain Reed and Deckhand Wren share it
+-- with different jacket colours. `collide` = whether the body parts block players.
+local function buildGuideFigure(modelName: string, base: CFrame, palette: GuidePalette, collide: boolean): Model
 	local model = Instance.new("Model")
-	model.Name = "CaptainReed"
+	model.Name = modelName
 
 	local bootColor = Color3.fromRGB(72, 48, 34)
 	local trouserColor = Color3.fromRGB(48, 62, 86)
-	local jacketColor = Color3.fromRGB(36, 134, 144)
-	local jacketDark = Color3.fromRGB(26, 102, 114)
+	local jacketColor = palette.jacket
+	local jacketDark = palette.jacketDark
 	local shirtColor = Color3.fromRGB(242, 236, 222)
 	local beltColor = Color3.fromRGB(92, 60, 38)
 	local brassColor = Color3.fromRGB(238, 194, 78)
@@ -621,7 +668,7 @@ local function buildCaptainReed(): NpcEntry?
 	local beardColor = Color3.fromRGB(236, 238, 242)
 	local eyeColor = Color3.fromRGB(24, 28, 38)
 	local strawColor = Color3.fromRGB(232, 200, 112)
-	local strawBand = Color3.fromRGB(36, 134, 144)
+	local strawBand = palette.hatBand
 	local woodColor = Color3.fromRGB(154, 108, 64)
 	local lanternGlow = Color3.fromRGB(255, 218, 126)
 
@@ -631,9 +678,9 @@ local function buildCaptainReed(): NpcEntry?
 		offset: CFrame,
 		color: Color3,
 		material: Enum.Material?,
-		collide: boolean?
+		solid: boolean?
 	): Part
-		return makeDecorPart(model, name, size, base * offset, color, material, collide)
+		return makeDecorPart(model, name, size, base * offset, color, material, solid == true and collide)
 	end
 
 	-- Boots & trousers
@@ -718,7 +765,12 @@ local function buildCaptainReed(): NpcEntry?
 
 	model.PrimaryPart = torso
 	model.Parent = ensureVisualsFolder()
+	return model
+end
 
+local function buildCaptainReed(): NpcEntry?
+	local base = CFrame.lookAt(GUIDE_POSITION, GUIDE_LOOK_TARGET)
+	local model = buildGuideFigure("CaptainReed", base, REED_PALETTE, true)
 	return buildNpcEntry(
 		"CaptainReed",
 		model,
@@ -731,6 +783,114 @@ local function buildCaptainReed(): NpcEntry?
 		fireGuideRequested,
 		true
 	)
+end
+
+-- Deckhand Wren at the player's own pond ------------------------------------------------
+
+local function localPlot(): number?
+	local plot = Players.LocalPlayer:GetAttribute("Plot")
+	if type(plot) == "number" and plot > 0 then
+		return plot
+	end
+	return nil
+end
+
+local function ownPondParts(plot: number): (BasePart?, BasePart?)
+	local map = Workspace:FindFirstChild(MAP_NAME)
+	local ponds = map and map:FindFirstChild("Ponds")
+	local pond = ponds and ponds:FindFirstChild("Pond" .. plot)
+	if not pond then
+		return nil, nil
+	end
+	local spawn = pond:FindFirstChild("Spawn")
+	local water = pond:FindFirstChild("Water")
+	return if spawn and spawn:IsA("BasePart") then spawn else nil,
+		if water and water:IsA("BasePart") then water else nil
+end
+
+local function destroyPondGuide()
+	local entry = pondGuideEntry
+	if entry then
+		restoreAndCleanupEntry(entry)
+	end
+	pondGuideEntry = nil
+	pondGuidePlot = nil
+end
+
+local function promptOf(entry: NpcEntry): ProximityPrompt?
+	return entry.promptAnchor:FindFirstChildOfClass("ProximityPrompt")
+end
+
+local function applyPondGuideStep(entry: NpcEntry, step: GoalTracker.GuideStepInfo)
+	pondGuideAction = step.action
+	entry.tips = { step.hint }
+	entry.tipIndex = 0
+	entry.speechLabel.Text = step.hint
+	local prompt = promptOf(entry)
+	if prompt then
+		local label = if step.action then step.action.label else POND_GUIDE_DEFAULT_ACTION
+		-- "GO FISH" -> "Go Fish" so it reads like the other prompts.
+		local words: { string } = {}
+		for word in string.gmatch(string.lower(label), "%S+") do
+			table.insert(words, string.upper(string.sub(word, 1, 1)) .. string.sub(word, 2))
+		end
+		prompt.ActionText = table.concat(words, " ")
+	end
+end
+
+local function buildPondGuide(plot: number): NpcEntry?
+	local spawn, water = ownPondParts(plot)
+	if not spawn then
+		return nil
+	end
+	local groundY = spawn.Position.Y - spawn.Size.Y * 0.5
+	local spawnFlat = Vector3.new(spawn.Position.X, groundY, spawn.Position.Z)
+	local toWater = if water
+		then Vector3.new(water.Position.X - spawnFlat.X, 0, water.Position.Z - spawnFlat.Z)
+		else Vector3.new(0, 0, -1)
+	local forward = if toWater.Magnitude > 0.01 then toWater.Unit else Vector3.new(0, 0, -1)
+	local right = forward:Cross(Vector3.yAxis)
+	local position = spawnFlat + forward * POND_GUIDE_FORWARD + right * POND_GUIDE_SIDE
+	local base = CFrame.lookAt(position, spawnFlat)
+	-- Not solid: Wren must never block a player arriving at, or leaving, the pond.
+	local model = buildGuideFigure("DeckhandWren", base, WREN_PALETTE, false)
+	return buildNpcEntry(
+		"DeckhandWren",
+		model,
+		POND_GUIDE_TITLE,
+		POND_GUIDE_SUBTITLE,
+		POND_GUIDE_ACCENT,
+		POND_GUIDE_DEFAULT_ACTION,
+		POND_GUIDE_PROMPT_DISTANCE,
+		{ "" },
+		firePondGuideRequested,
+		true
+	)
+end
+
+-- Shows Wren at the local player's pond while the guide chain runs; removes her
+-- once it is complete. Safe to call often (state, plot and map changes).
+local function refreshPondGuide()
+	local step = GoalTracker.GuideStep(ClientState.Snapshot)
+	local plot = localPlot()
+	if not step or not plot then
+		destroyPondGuide()
+		pondGuideAction = if step then step.action else nil
+		return
+	end
+	local entry = pondGuideEntry
+	if entry and (pondGuidePlot ~= plot or entry.model.Parent == nil) then
+		destroyPondGuide()
+		entry = nil
+	end
+	if not entry then
+		entry = buildPondGuide(plot)
+		pondGuideEntry = entry
+		pondGuidePlot = if entry then plot else nil
+	end
+	if entry then
+		applyPondGuideStep(entry, step)
+	end
 end
 
 -- Map.Decor vendor NPC binding ----------------------------------------------------------
@@ -806,6 +966,8 @@ local function refreshBinding()
 			table.insert(mapConnections, map.ChildRemoved:Connect(refreshBinding))
 		end
 		applyHubSpawnFix()
+		destroyPondGuide()
+		refreshPondGuide()
 	end
 
 	local decor = if map then map:FindFirstChild(DECOR_NAME) else nil
@@ -897,6 +1059,12 @@ function HubNpcController.OnOpenPanelRequested(fn: (tab: string) -> ())
 	table.insert(panelListeners, fn)
 end
 
+-- Fired when the player talks to Deckhand Wren, with the current guide step's
+-- one-tap action (nil once there is nothing to do).
+function HubNpcController.OnPondGuideRequested(fn: (action: GoalTracker.Action?) -> ())
+	table.insert(pondGuideListeners, fn)
+end
+
 function HubNpcController.SetReducedMotion(enabled: boolean)
 	reducedMotion = enabled
 end
@@ -915,19 +1083,34 @@ function HubNpcController.Start()
 	Workspace.ChildRemoved:Connect(refreshBinding)
 	refreshBinding()
 
+	ClientState.OnState(function(_snapshot: Types.Snapshot)
+		refreshPondGuide()
+	end)
+	Players.LocalPlayer:GetAttributeChangedSignal("Plot"):Connect(refreshPondGuide)
+
 	RunService.PreRender:Connect(function(dt: number)
 		updatePlazaFillLight()
 
 		local camera = Workspace.CurrentCamera
-		if not camera or (camera.CFrame.Position - HUB_CENTER).Magnitude > ANIMATE_DISTANCE then
+		if not camera then
 			return
 		end
+		local cameraPos = camera.CFrame.Position
 
 		local localPlayer = Players.LocalPlayer
 		local character = localPlayer and localPlayer.Character
 		local hrp = if character then character:FindFirstChild("HumanoidRootPart") else nil
 		local playerPos: Vector3? = if hrp and hrp:IsA("BasePart") then hrp.Position else nil
 		local now = os.clock()
+
+		local pondGuide = pondGuideEntry
+		if pondGuide and (cameraPos - pondGuide.origin.Position).Magnitude <= ANIMATE_DISTANCE then
+			updateNpc(pondGuide, dt, now, playerPos)
+		end
+
+		if (cameraPos - HUB_CENTER).Magnitude > ANIMATE_DISTANCE then
+			return
+		end
 
 		if guideEntry then
 			updateNpc(guideEntry, dt, now, playerPos)

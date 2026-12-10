@@ -1,7 +1,9 @@
 --!strict
 -- World wayfinding visuals:
---   1. Animated glowing arc Beam during early onboarding (Guide Steps 1-3) guiding
---      the player from their character to the active objective landmark.
+--   1. Animated glowing arc Beam through every Guide step (Quests.Guide, 7 steps)
+--      from the player to that step's landmark: the river for catches, the
+--      player's own pond for placing / expanding, the Fish Appraiser for selling
+--      and the Rod Gacha Shrine for the first pull (targets in GoalTracker).
 --   2. Soft translucent beacon pillar above the player's own Pond<n> when they are
 --      more than 55 studs away so they can always spot home across the Basin.
 
@@ -12,13 +14,13 @@ local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Types = require(Shared.Types)
-local Quests = require(Shared.Config.Quests)
 
 local ClientState = require(script.Parent.Parent.ClientState)
+local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local CameraController = require(script.Parent.CameraController)
 
 local AUTO_HIDE_DISTANCE = 14 -- studs: hide guide beam once player reaches landmark
-local MAX_GUIDE_STEP = 3 -- onboarding beam shows for Guide Steps 1-3 only
+local TARGET_RESOLVE_INTERVAL = 1 -- seconds between map lookups for the beam target
 local TARGET_Y_OFFSET = 2.6 -- studs above landmark origin
 local PLAYER_Y_OFFSET = 0.6 -- studs above HumanoidRootPart
 local BEAM_TEAL = Color3.fromRGB(64, 240, 230)
@@ -50,25 +52,12 @@ local beaconOuter: Part
 local beaconInner: Part
 local beaconVisible = false
 
-local activeGuideStep: number? = nil
+local activeGuideTarget: GoalTracker.TargetKind? = nil
+local cachedTargetKind: GoalTracker.TargetKind? = nil
+local cachedTargetPos: Vector3? = nil
+local cachedTargetAt = 0
 
 -- Helpers -------------------------------------------------------------------------------
-
-local function getActiveGuideStep(snapshot: Types.Snapshot?): number?
-	if not snapshot or not snapshot.quests then
-		return nil
-	end
-	for _, quest in snapshot.quests do
-		if quest.kind == "Guide" and not quest.done then
-			for index, def in Quests.Guide do
-				if def.id == quest.id then
-					return index
-				end
-			end
-		end
-	end
-	return nil
-end
 
 local function getPlayerPlot(): number?
 	local attrPlot = localPlayer:GetAttribute("Plot")
@@ -108,60 +97,79 @@ local function positionOf(instance: Instance?): Vector3?
 	return nil
 end
 
-local function resolveGuideTarget(step: number): Vector3?
+-- A fishing spot for `biome`: its TravelPoint marker (placed on the shore), else
+-- the first FishingZone of that biome.
+local function fishingSpot(map: Instance, biome: string): Vector3?
+	local travelPoints = map:FindFirstChild("TravelPoints")
+	local pos = positionOf(travelPoints and travelPoints:FindFirstChild(biome))
+	if pos then
+		return pos
+	end
+	local zones = map:FindFirstChild("FishingZones")
+	if zones then
+		for _, zone in zones:GetChildren() do
+			if zone:IsA("BasePart") and zone:GetAttribute("Biome") == biome then
+				return zone.Position
+			end
+		end
+	end
+	return nil
+end
+
+-- The vendor whose ProximityPrompt opens HUD panel `panel` (contract:
+-- Workspace.Map.Vendors.* prompt attribute OpenPanel), falling back to the Hub.
+local function vendorSpot(map: Instance, panel: string): Vector3?
+	local vendors = map:FindFirstChild("Vendors")
+	if vendors then
+		for _, vendor in vendors:GetChildren() do
+			for _, descendant in vendor:GetDescendants() do
+				if descendant:IsA("ProximityPrompt") and descendant:GetAttribute("OpenPanel") == panel then
+					return positionOf(vendor)
+				end
+			end
+		end
+	end
+	local travelPoints = map:FindFirstChild("TravelPoints")
+	return positionOf(travelPoints and travelPoints:FindFirstChild("Hub"))
+end
+
+local function resolveGuideTarget(target: GoalTracker.TargetKind): Vector3?
 	local map = Workspace:FindFirstChild("Map")
 	if not map then
 		return nil
 	end
-
-	if step == 1 then
-		-- Step 1: Freshwater TravelPoint or first Freshwater FishingZone.
-		local travelPoints = map:FindFirstChild("TravelPoints")
-		local freshwater = travelPoints and travelPoints:FindFirstChild("Freshwater")
-		local pos = positionOf(freshwater)
-		if pos then
-			return pos
-		end
-		local zones = map:FindFirstChild("FishingZones")
-		if zones then
-			for _, zone in zones:GetChildren() do
-				if zone:IsA("BasePart") and zone:GetAttribute("Biome") == "Freshwater" then
-					return zone.Position
-				end
-			end
-		end
-		return nil
-	elseif step == 2 then
-		-- Step 2: Player's own Pond Spawn (fallback to pond Water).
+	if target == "FreshwaterSpot" then
+		return fishingSpot(map, "Freshwater")
+	elseif target == "FishingSpot" then
+		return fishingSpot(map, GoalTracker.FishingBiome(ClientState.Snapshot))
+	elseif target == "OwnPond" then
 		local plot = getPlayerPlot()
-		if not plot then
-			return nil
-		end
-		local pond = findOwnPond(plot)
+		local pond = if plot then findOwnPond(plot) else nil
 		if not pond then
 			return nil
 		end
 		return positionOf(pond:FindFirstChild("Spawn")) or positionOf(pond:FindFirstChild("Water"))
-	elseif step == 3 then
-		-- Step 3: Hub Fish Appraiser / Vendor (fallback to Hub TravelPoint).
-		local vendors = map:FindFirstChild("Vendors")
-		if vendors then
-			local appraiser = vendors:FindFirstChild("FishAppraiser")
-			local pos = positionOf(appraiser)
-			if pos then
-				return pos
-			end
-			local firstVendor = vendors:GetChildren()[1]
-			local fallbackPos = positionOf(firstVendor)
-			if fallbackPos then
-				return fallbackPos
-			end
-		end
-		local travelPoints = map:FindFirstChild("TravelPoints")
-		return positionOf(travelPoints and travelPoints:FindFirstChild("Hub"))
+	elseif target == "VendorBackpack" then
+		return vendorSpot(map, "Backpack")
+	elseif target == "VendorShop" then
+		return vendorSpot(map, "Shop")
 	end
-
 	return nil
+end
+
+-- The world targets never move, so resolve at most once per TARGET_RESOLVE_INTERVAL
+-- (or when the guide step changes) instead of scanning the map every frame.
+local function currentGuideTarget(now: number): Vector3?
+	local target: GoalTracker.TargetKind? = activeGuideTarget
+	if not target then
+		return nil
+	end
+	if target ~= cachedTargetKind or now - cachedTargetAt >= TARGET_RESOLVE_INTERVAL then
+		cachedTargetKind = target
+		cachedTargetAt = now
+		cachedTargetPos = resolveGuideTarget(target)
+	end
+	return cachedTargetPos
 end
 
 local function ensurePlayerAttachment(root: BasePart): Attachment
@@ -229,9 +237,8 @@ local function updateVisuals()
 	local reducedMotion = CameraController.IsReducedMotion()
 	local playerPos = root.Position
 
-	-- 1. Onboarding Guide Beam (Steps 1-3)
-	local step = activeGuideStep
-	local targetPos = if step and step >= 1 and step <= MAX_GUIDE_STEP then resolveGuideTarget(step) else nil
+	-- 1. Onboarding Guide Beam (every guide step)
+	local targetPos = currentGuideTarget(now)
 	if targetPos then
 		local distance = (targetPos - playerPos).Magnitude
 		if distance > AUTO_HIDE_DISTANCE then
@@ -345,7 +352,8 @@ end
 
 function WaypointController.Start()
 	ClientState.OnState(function(snapshot: Types.Snapshot)
-		activeGuideStep = getActiveGuideStep(snapshot)
+		local step = GoalTracker.GuideStep(snapshot)
+		activeGuideTarget = if step and not step.quest.done then step.target else nil
 	end)
 
 	localPlayer.CharacterRemoving:Connect(function()

@@ -47,7 +47,8 @@ Net.Functions = {
 	"GetBestCatches",
 	"Hold",
 	"ClaimDailyReward",
-	"GetLeaderboards",
+	"GetLeaderboards", -- () -> { ok, boards = { heaviest, richest, mythics: { LeaderboardEntry } }, updatedAt }
+	"GetFriendsLeaderboard", -- (board: "heaviest"?) -> { ok, board, entries: { LeaderboardEntry }, friendCount, updatedAt }
 	"GetMerchantStock",
 	"BuyMerchantBait",
 	"FuseRod",
