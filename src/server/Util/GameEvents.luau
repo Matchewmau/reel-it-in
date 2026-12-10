@@ -11,16 +11,52 @@
 --   Catch        1      { uid, speciesId, rarity, biome, mutation, ratio, weight, colossal }
 --   PondSlotted  count  {}            amount = creatures now slotted (absolute)
 --   Sell         1      { gold }
---   BuySlot      1      { slot }
+--   BuySlot      1      { slot, cost }
 --   Bless        1      {}
---   RodPull      pulls  {}
---   BuyBait      1      { baitId }
---   BaitCrate    crates {}
+--   RodPull      pulls  { cost?, free? }
+--   BuyBait      1      { baitId, cost? }
+--   BaitCrate    crates { cost? }
+--   DailyClaim   streak { gold, baitId?, freeRodPull? }
+--   MerchantBuy  1      { baitId, bundles, cost }
+--   RodFuse      1      { rodId, cost, stars, starsGained }
+--   IndexClaim   1      { milestoneId, gold, baitId?, luckBonus, freeRodPull? }
+--   EquipBest    count  {}            amount = creatures slotted by EquipBestPond
+--   PondIncome   1      { gold }      passive income since the last report (batched, see
+--                                     PondConfig.IncomeReportSeconds) so analytics stays under its rate limit
+--   OfflineEarnings 1   { gold, awaySeconds }
+--   QuestReward  1      { questId, kind, gold }   kind = "Guide" | "Daily"
+--   RodRefund    1      { rodId, gold }           gold paid back for a duplicate rod past max stars
+--   ReelResult   1      { speciesId, rarity, rodId, outcome }
+--                                     outcome = "Caught" | "Failed" | "Expired" | "Rejected" | "TimedOut"
+--   CastBlocked  1      { reason }    reason = "BackpackFull" | "BaitMismatch" | "NoZone"
 
 export type Context = { [string]: any }
 export type Listener = (player: Player, name: string, amount: number, context: Context) -> ()
 
 local GameEvents = {}
+
+GameEvents.NAMES = {
+	Cast = true,
+	Catch = true,
+	PondSlotted = true,
+	Sell = true,
+	BuySlot = true,
+	Bless = true,
+	RodPull = true,
+	BuyBait = true,
+	BaitCrate = true,
+	DailyClaim = true,
+	MerchantBuy = true,
+	RodFuse = true,
+	IndexClaim = true,
+	EquipBest = true,
+	PondIncome = true,
+	OfflineEarnings = true,
+	QuestReward = true,
+	RodRefund = true,
+	ReelResult = true,
+	CastBlocked = true,
+} :: { [string]: boolean }
 
 local listeners: { Listener } = {}
 

@@ -1,0 +1,265 @@
+--!strict
+-- Roblox AnalyticsService bridge listening to GameEvents.
+--
+-- Instruments:
+--   * Onboarding funnel (one-time, in the order the guide teaches): Joined, First
+--     Cast, First Catch, First Pond Slot, First Pond Income, First Sell, First Rod
+--     Pull, First Slot Expansion. "Joined" is logged as the profile loads, so
+--     players who leave before their first cast show up as drop-off.
+--   * Economy events for every Gold source and sink, including batched passive
+--     pond income (see PondConfig.IncomeReportSeconds).
+--   * Custom events: ReelResult (outcome / rarity / rod), CastBlocked (reason),
+--     Mythic and Colossal catches, neighbour blessings.
+--
+-- AnalyticsService allows 120 + 20 x CCU calls per minute per server, 3 custom
+-- fields per event and 100 item SKUs per currency, so SKUs and fields here are
+-- drawn from small fixed sets. Every call is wrapped in pcall so Studio, offline
+-- and unconfigured environments run cleanly.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage.Shared
+local Types = require(Shared.Types)
+
+local DataService = require(script.Parent.DataService)
+local GameEvents = require(script.Parent.Parent.Util.GameEvents)
+
+type Profile = Types.Profile
+
+type FunnelStep = {
+	step: number,
+	name: string,
+	event: string?, -- GameEvent that completes the step; nil = logged directly (Joined)
+}
+
+-- Order matches Quests.Guide (catch -> place -> sell -> rod pull -> expand), with
+-- Joined, FirstCast and FirstPondIncome added where the guide has no step.
+local ONBOARDING_STEPS: { FunnelStep } = {
+	{ step = 1, name = "Joined" },
+	{ step = 2, name = "FirstCast", event = "Cast" },
+	{ step = 3, name = "FirstCatch", event = "Catch" },
+	{ step = 4, name = "FirstPondSlot", event = "PondSlotted" },
+	{ step = 5, name = "FirstPondIncome", event = "PondIncome" },
+	{ step = 6, name = "FirstSell", event = "Sell" },
+	{ step = 7, name = "FirstRodPull", event = "RodPull" },
+	{ step = 8, name = "FirstSlotExpansion", event = "BuySlot" },
+}
+
+local SINK_EVENTS: { [string]: boolean } = {
+	BuySlot = true,
+	RodPull = true,
+	BuyBait = true,
+	BaitCrate = true,
+	MerchantBuy = true,
+	RodFuse = true,
+}
+
+-- Enum.AnalyticsEconomyTransactionType names (passed as strings, per the docs).
+local TX_SHOP = "Shop"
+local TX_GAMEPLAY = "Gameplay"
+local TX_TIMED = "TimedReward"
+local TX_ONBOARDING = "Onboarding"
+
+local AnalyticsBridgeService = {}
+
+local analyticsService: any = nil
+local loggedSteps: { [Player]: { [number]: boolean } } = {}
+
+local function logOnboardingStep(player: Player, step: number, stepName: string)
+	-- The table exists from profile load until PlayerRemoving; events fired outside
+	-- that window (the final income report on leave) are not funnel progress.
+	local steps = loggedSteps[player]
+	if not steps or steps[step] then
+		return
+	end
+	steps[step] = true
+
+	if not analyticsService then
+		return
+	end
+	pcall(function()
+		analyticsService:LogOnboardingFunnelStepEvent(player, step, stepName)
+	end)
+end
+
+local function logEconomy(
+	player: Player,
+	isSource: boolean,
+	amount: number,
+	endingBalance: number,
+	transactionType: string,
+	itemSku: string
+)
+	if not analyticsService or amount <= 0 then
+		return
+	end
+	pcall(function()
+		local flowEnum = (Enum :: any).AnalyticsEconomyFlowType
+		local flowType = if isSource then flowEnum.Source else flowEnum.Sink
+		analyticsService:LogEconomyEvent(
+			player,
+			flowType,
+			"Gold",
+			math.floor(amount),
+			math.floor(endingBalance),
+			transactionType,
+			itemSku
+		)
+	end)
+end
+
+-- fields: up to three string values, mapped to CustomField01..03.
+local function logCustom(player: Player, eventName: string, value: number, fields: { string }?)
+	if not analyticsService then
+		return
+	end
+	pcall(function()
+		local customFields: { [string]: string }? = nil
+		if fields then
+			local keys = (Enum :: any).AnalyticsCustomFieldKeys
+			local fieldKeys = { keys.CustomField01, keys.CustomField02, keys.CustomField03 }
+			local built: { [string]: string } = {}
+			for index, fieldValue in fields do
+				local key = fieldKeys[index]
+				if key then
+					built[key.Name] = fieldValue
+				end
+			end
+			customFields = built
+		end
+		analyticsService:LogCustomEvent(player, eventName, value, customFields)
+	end)
+end
+
+local function contextGold(context: { [string]: any }): number
+	local gold = context.gold
+	return if type(gold) == "number" and gold > 0 then gold else 0
+end
+
+-- Gold sources: transaction type + item SKU for each event that pays Gold.
+local function sourceFor(name: string, amount: number, context: { [string]: any }): (string?, string)
+	if name == "Sell" then
+		return TX_GAMEPLAY, "CreatureSale"
+	elseif name == "PondIncome" then
+		return TX_GAMEPLAY, "PondIncome"
+	elseif name == "DailyClaim" then
+		return TX_TIMED, "DailyDay_" .. tostring(amount)
+	elseif name == "OfflineEarnings" then
+		return TX_TIMED, "OfflineEarnings"
+	elseif name == "QuestReward" then
+		if context.kind == "Guide" then
+			return TX_ONBOARDING, "Guide_" .. tostring(context.questId or "Unknown")
+		end
+		return TX_GAMEPLAY, "DailyQuest"
+	elseif name == "IndexClaim" then
+		return TX_GAMEPLAY, "IndexMilestone_" .. tostring(context.milestoneId or "Unknown")
+	elseif name == "RodRefund" then
+		return TX_GAMEPLAY, "RodRefund_" .. tostring(context.rodId or "Unknown")
+	end
+	return nil, ""
+end
+
+local function itemSkuForSink(name: string, context: { [string]: any }): string
+	if name == "BuySlot" then
+		return "PondSlot_" .. tostring(context.slot or 0)
+	elseif name == "BuyBait" then
+		return "Bait_" .. tostring(context.baitId or "Unknown")
+	elseif name == "MerchantBuy" then
+		return "Merchant_" .. tostring(context.baitId or "Unknown")
+	elseif name == "RodFuse" then
+		return "Fuse_" .. tostring(context.rodId or "Unknown")
+	end
+	return name
+end
+
+local function onEvent(player: Player, name: string, amount: number, context: { [string]: any })
+	local profile = DataService.Get(player)
+	if not profile then
+		return
+	end
+
+	-- 1. Onboarding funnel (each step logged once per player)
+	for _, entry in ONBOARDING_STEPS do
+		if entry.event == name and amount >= 1 then
+			logOnboardingStep(player, entry.step, entry.name)
+		end
+	end
+
+	-- 2. Economy: every Gold sink and source
+	if SINK_EVENTS[name] then
+		local cost = context.cost
+		if type(cost) == "number" and cost > 0 then
+			logEconomy(player, false, cost, profile.gold, TX_SHOP, itemSkuForSink(name, context))
+		end
+	else
+		local transactionType, sku = sourceFor(name, amount, context)
+		local gold = contextGold(context)
+		if transactionType and gold > 0 then
+			logEconomy(player, true, gold, profile.gold, transactionType, sku)
+		end
+	end
+
+	-- 3. Custom events
+	if name == "ReelResult" then
+		logCustom(player, "ReelResult", 1, {
+			tostring(context.outcome or "Unknown"),
+			tostring(context.rarity or "Unknown"),
+			tostring(context.rodId or "Unknown"),
+		})
+	elseif name == "CastBlocked" then
+		logCustom(player, "CastBlocked", 1, { tostring(context.reason or "Unknown") })
+	elseif name == "Catch" then
+		local weight = if type(context.weight) == "number" then context.weight else 1
+		if context.rarity == "Mythic" then
+			logCustom(player, "MythicCatch", weight)
+		end
+		if context.colossal == true then
+			logCustom(player, "ColossalCatch", weight)
+		end
+	elseif name == "Bless" then
+		logCustom(player, "NeighborBlessing", 1)
+	end
+end
+
+function AnalyticsBridgeService.Init()
+	local ok, service = pcall(function(): any
+		return (game :: any):GetService("AnalyticsService")
+	end)
+	if ok and service then
+		analyticsService = service
+	end
+
+	-- Pre-seed completed onboarding steps from persisted lifetime counts so
+	-- returning players do not re-fire early funnel steps on later sessions. A
+	-- completed step implies every earlier one (the funnel treats skipped steps
+	-- the same way), which also covers steps added after a player passed them.
+	DataService.OnProfileLoaded(function(player: Player, profile: Profile)
+		local steps: { [number]: boolean } = {}
+		local furthest = 0
+		for _, entry in ONBOARDING_STEPS do
+			local event = entry.event
+			if event and (profile.quests.counts[event] or 0) >= 1 then
+				furthest = math.max(furthest, entry.step)
+			end
+		end
+		for _, entry in ONBOARDING_STEPS do
+			if entry.step <= furthest then
+				steps[entry.step] = true
+			end
+		end
+		loggedSteps[player] = steps
+		local first = ONBOARDING_STEPS[1]
+		logOnboardingStep(player, first.step, first.name)
+	end)
+
+	GameEvents.On(onEvent)
+end
+
+function AnalyticsBridgeService.Start()
+	Players.PlayerRemoving:Connect(function(player: Player)
+		loggedSteps[player] = nil
+	end)
+end
+
+return AnalyticsBridgeService

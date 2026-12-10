@@ -24,7 +24,10 @@ local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
 
+local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
+
 type Profile = Types.Profile
+type PlayerSettings = Types.PlayerSettings
 
 type SessionLock = { jobId: string, time: number }
 type Envelope = { data: Profile?, lock: SessionLock? }
@@ -57,6 +60,37 @@ local snapshotExtensions: { (Player, { [string]: any }) -> () } = {}
 local store: DataStore? = nil
 local forceMock = false
 
+local NUMERIC_SETTING_KEYS: { [string]: boolean } = {
+	masterVolume = true,
+	sfxVolume = true,
+	ambienceVolume = true,
+}
+
+local BOOLEAN_SETTING_KEYS: { [string]: boolean } = {
+	sfxEnabled = true,
+	ambienceEnabled = true,
+	reducedMotion = true,
+	floatingGold = true,
+	waypointBeam = true,
+	rareBanners = true,
+	lowVfx = true,
+}
+
+local function defaultSettings(): PlayerSettings
+	return {
+		masterVolume = 0.8,
+		sfxVolume = 1.0,
+		ambienceVolume = 1.0,
+		sfxEnabled = true,
+		ambienceEnabled = true,
+		reducedMotion = false,
+		floatingGold = true,
+		waypointBeam = true,
+		rareBanners = true,
+		lowVfx = false,
+	}
+end
+
 local function defaultProfile(): Profile
 	return {
 		version = PROFILE_VERSION,
@@ -70,18 +104,22 @@ local function defaultProfile(): Profile
 		baits = table.clone(Baits.Starter),
 		equippedBait = Baits.DefaultEquipped,
 		pity = { rod = 0 },
-		stats = { catches = 0, heaviestKg = 0, goldEarned = 0 },
+		stats = { catches = 0, heaviestKg = 0, goldEarned = 0, mythicsCaught = 0 },
 		discovered = {},
 		lastBlessAt = 0,
 		lastSeen = 0,
 		purchases = {},
 		quests = { day = 0, daily = {}, step = 1, counts = {} },
+		daily = { streak = 0, lastClaimAt = 0 },
+		indexStats = {},
+		claimedIndexRewards = {},
+		settings = defaultSettings(),
 	}
 end
 
 -- Fills in fields added since the profile was last saved. Only top-level keys
--- (plus the fixed-shape pity/stats tables) are reconciled: dynamic maps such as
--- `baits` must not have starter values re-added once a player has used them up.
+-- (plus the fixed-shape pity/stats/daily/settings tables) are reconciled: dynamic maps
+-- such as `baits` must not have starter values re-added once a player has used them up.
 local function reconcile(profile: Profile)
 	local template = defaultProfile() :: any
 	local target = profile :: any
@@ -90,15 +128,91 @@ local function reconcile(profile: Profile)
 			target[key] = value
 		end
 	end
-	for _, fixedKey in { "pity", "stats" } do
-		for key, value in template[fixedKey] do
-			if target[fixedKey][key] == nil then
-				target[fixedKey][key] = value
+	for _, fixedKey in { "pity", "stats", "daily", "settings" } do
+		if type(target[fixedKey]) ~= "table" then
+			target[fixedKey] = template[fixedKey]
+		else
+			for key, value in template[fixedKey] do
+				if target[fixedKey][key] == nil then
+					target[fixedKey][key] = value
+				end
 			end
 		end
 	end
+	if type(profile.indexStats) ~= "table" then
+		profile.indexStats = {}
+	end
+	if type(profile.claimedIndexRewards) ~= "table" then
+		profile.claimedIndexRewards = {}
+	end
 	-- Migrations go here: if profile.version < 2 then ... end
 	profile.version = PROFILE_VERSION
+
+	-- Sanitize player settings fields in case of corrupted or legacy data.
+	local fallbackSettings: { [string]: any } = defaultSettings() :: any
+	local currentSettings: { [string]: any } = profile.settings :: any
+	for key in NUMERIC_SETTING_KEYS do
+		if type(currentSettings[key]) ~= "number" or currentSettings[key] ~= currentSettings[key] then
+			currentSettings[key] = fallbackSettings[key]
+		else
+			currentSettings[key] = math.clamp(currentSettings[key], 0, 1)
+		end
+	end
+	for key in BOOLEAN_SETTING_KEYS do
+		if type(currentSettings[key]) ~= "boolean" then
+			currentSettings[key] = fallbackSettings[key]
+		end
+	end
+
+	-- Seed Fish Index stats from existing discovered species and owned creatures
+	-- so players upgrading from older saves retain their bestiary history.
+	for speciesId, isDiscovered in profile.discovered do
+		if isDiscovered == true and type(profile.indexStats[speciesId]) ~= "table" then
+			profile.indexStats[speciesId] = {
+				count = 1,
+				bestWeight = 0,
+				mutations = {},
+			}
+		end
+	end
+	local ownedCounts: { [string]: number } = {}
+	for _, creature in profile.creatures do
+		local rawCreature: any = creature
+		if rawCreature.locked ~= true then
+			rawCreature.locked = nil
+		end
+		local speciesId = creature.speciesId
+		profile.discovered[speciesId] = true
+		ownedCounts[speciesId] = (ownedCounts[speciesId] or 0) + 1
+		local rawStat: any = profile.indexStats[speciesId]
+		if type(rawStat) ~= "table" then
+			rawStat = {
+				count = 0,
+				bestWeight = 0,
+				mutations = {},
+			}
+			profile.indexStats[speciesId] = rawStat
+		end
+		if type(rawStat.count) ~= "number" then
+			rawStat.count = 0
+		end
+		if type(rawStat.bestWeight) ~= "number" then
+			rawStat.bestWeight = 0
+		end
+		if type(rawStat.mutations) ~= "table" then
+			rawStat.mutations = {}
+		end
+		if creature.weight > rawStat.bestWeight then
+			rawStat.bestWeight = creature.weight
+		end
+		rawStat.mutations[creature.mutation] = true
+	end
+	for speciesId, ownedCount in ownedCounts do
+		local stat = profile.indexStats[speciesId]
+		if stat and stat.count < ownedCount then
+			stat.count = ownedCount
+		end
+	end
 
 	-- Repair anything that would break gameplay.
 	if not profile.rods[Rods.Starter] then
@@ -106,6 +220,9 @@ local function reconcile(profile: Profile)
 	end
 	if not profile.rods[profile.equippedRod] then
 		profile.equippedRod = Rods.Starter
+	end
+	if not Baits.Get(profile.equippedBait) then
+		profile.equippedBait = Baits.DefaultEquipped
 	end
 	profile.slotsUnlocked = math.clamp(profile.slotsUnlocked, PondConfig.FreeSlots, PondConfig.MaxGoldSlots)
 	for slotKey, uid in profile.pond do
@@ -232,6 +349,7 @@ local function buildSnapshot(player: Player, profile: Profile): { [string]: any 
 		pity = profile.pity,
 		stats = profile.stats,
 		discovered = profile.discovered,
+		settings = profile.settings,
 	}
 	for _, extend in snapshotExtensions do
 		extend(player, snapshot)
@@ -264,6 +382,7 @@ local function onPlayerAdded(player: Player)
 	reconcile(profile)
 	sessions[player] = { profile = profile, mock = mock, dirty = true, lastSave = os.clock() }
 	player:SetAttribute("Gold", math.floor(profile.gold))
+	player:SetAttribute("BaitId", if (profile.baits[profile.equippedBait] or 0) > 0 then profile.equippedBait else "")
 
 	for _, callback in loadedCallbacks do
 		local ok, err = pcall(function()
@@ -404,6 +523,48 @@ function DataService.Init()
 			return { ok = false, error = "Still loading your data..." }
 		end
 		return { ok = true, state = buildSnapshot(player, profile) }
+	end)
+
+	Net.Handle("SaveSettings", function(player: Player, patch: any): { [string]: any }
+		if not RateLimiter.Check(player, "SaveSettings", 0.2) then
+			return { ok = false, error = "Slow down!" }
+		end
+		local profile = DataService.Get(player)
+		if not profile then
+			return { ok = false, error = "Still loading your data..." }
+		end
+		if type(patch) ~= "table" then
+			return { ok = false, error = "Invalid settings." }
+		end
+
+		local updates: { [string]: any } = {}
+		local keyCount = 0
+		for key, value in patch do
+			keyCount += 1
+			if keyCount > 16 or type(key) ~= "string" then
+				return { ok = false, error = "Invalid settings." }
+			end
+			if NUMERIC_SETTING_KEYS[key] then
+				if type(value) ~= "number" or value ~= value or value < 0 or value > 1 then
+					return { ok = false, error = `{key} must be between 0 and 1.` }
+				end
+				updates[key] = value
+			elseif BOOLEAN_SETTING_KEYS[key] then
+				if type(value) ~= "boolean" then
+					return { ok = false, error = `Invalid value for {key}.` }
+				end
+				updates[key] = value
+			else
+				return { ok = false, error = `Unknown setting "{key}".` }
+			end
+		end
+
+		local current: { [string]: any } = profile.settings :: any
+		for key, value in updates do
+			current[key] = value
+		end
+		DataService.MarkDirty(player)
+		return { ok = true, settings = table.clone(profile.settings) }
 	end)
 end
 

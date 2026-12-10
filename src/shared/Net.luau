@@ -21,7 +21,7 @@ Net.Events = {
 	"PondEvent", -- (plot: number, kind: string, data: any) Starfall / Static Surge VFX
 	"Bite", -- (payload) a fish is on the line: start the reeling minigame
 	"Notify", -- (text: string, kind: string?) toast for one player
-	"Announce", -- (text: string, rarity: string?) server-wide banner
+	"Announce", -- (text: string, rarity: string?, userId: number?) server-wide banner
 	"BestCatches", -- (catches: { Types.BestCatch }) server best catches board
 }
 
@@ -37,6 +37,8 @@ Net.Functions = {
 	"PondRemove",
 	"BuySlot",
 	"SellCreature",
+	"SellBulk",
+	"ToggleLock",
 	"Bless",
 	"RodPull",
 	"BuyBait",
@@ -44,6 +46,14 @@ Net.Functions = {
 	"Teleport",
 	"GetBestCatches",
 	"Hold",
+	"ClaimDailyReward",
+	"GetLeaderboards",
+	"GetMerchantStock",
+	"BuyMerchantBait",
+	"FuseRod",
+	"ClaimIndexReward",
+	"EquipBestPond",
+	"SaveSettings",
 }
 
 -- QA-only request, created by the server only when it is running inside Studio

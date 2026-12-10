@@ -32,6 +32,19 @@ type Props = { [string]: any }
 local HOVER_TWEEN = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local PRESS_TWEEN = TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
+local soundHandler: ((eventName: string) -> ())? = nil
+
+-- Optional UI audio callback registered by AudioController at startup (avoids circular deps).
+function Kit.SetSoundHandler(fn: ((eventName: string) -> ())?)
+	soundHandler = fn
+end
+
+local function emitSound(eventName: string)
+	if soundHandler then
+		soundHandler(eventName)
+	end
+end
+
 local function apply(instance: Instance, props: Props?)
 	if not props then
 		return
@@ -265,6 +278,16 @@ function Kit.Button(props: Props?): TextButton
 	button.TextSize = 14
 	apply(button, props)
 	Kit.Corner(button, 8)
+	button.MouseEnter:Connect(function()
+		if button.Interactable and UserInputService.MouseEnabled then
+			emitSound("UiHover")
+		end
+	end)
+	button.Activated:Connect(function()
+		if button.Interactable then
+			emitSound("UiClick")
+		end
+	end)
 	return button
 end
 

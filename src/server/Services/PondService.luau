@@ -18,6 +18,8 @@ local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
 
 local DataService = require(script.Parent.DataService)
+local SocialBonusService = require(script.Parent.SocialBonusService)
+local LiveConfigService = require(script.Parent.LiveConfigService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
@@ -36,6 +38,8 @@ type State = {
 	nextStarfall: number, -- 0 = no Leviathan timer running
 	nextSurge: number,
 	luckBuffUntil: number,
+	pendingIncome: number, -- passive gold paid since the last PondIncome report
+	nextIncomeReport: number, -- os.clock() deadline for the next report
 }
 
 local PondService = {}
@@ -320,6 +324,51 @@ local function handleRemove(player: Player, slot: any): { [string]: any }
 	return { ok = true }
 end
 
+local function handleEquipBestPond(player: Player): { [string]: any }
+	if not RateLimiter.Check(player, "EquipBestPond", 0.5) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	local state = states[player]
+	if not profile or not state then
+		return fail("Still loading your data...")
+	end
+
+	local maxSlots = PondService.GetMaxSlots(player)
+	local all: { CreatureInstance } = {}
+	for _, creature in profile.creatures do
+		table.insert(all, creature)
+	end
+
+	table.sort(all, function(a: CreatureInstance, b: CreatureInstance): boolean
+		local incomeA = Creatures.BaseIncome(a)
+		local incomeB = Creatures.BaseIncome(b)
+		if incomeA ~= incomeB then
+			return incomeA > incomeB
+		end
+		if a.weight ~= b.weight then
+			return a.weight > b.weight
+		end
+		return a.uid < b.uid
+	end)
+
+	table.clear(profile.pond)
+	local placedCount = math.min(maxSlots, #all)
+	for slot = 1, placedCount do
+		profile.pond[tostring(slot)] = all[slot].uid
+	end
+
+	PondService.Recompute(player)
+	-- Firing PondSlotted also notifies ShowcaseService to stow a held fish if it was slotted.
+	GameEvents.Fire(player, "PondSlotted", placedCount)
+	GameEvents.Fire(player, "EquipBest", placedCount)
+	return {
+		ok = true,
+		placed = placedCount,
+		totalIncome = state.income.total,
+	}
+end
+
 local function handleBuySlot(player: Player): { [string]: any }
 	if not RateLimiter.Check(player, "BuySlot", 0.5) then
 		return fail("Slow down!")
@@ -339,7 +388,7 @@ local function handleBuySlot(player: Player): { [string]: any }
 
 	profile.slotsUnlocked = nextSlot
 	PondService.Recompute(player)
-	GameEvents.Fire(player, "BuySlot", 1, { slot = nextSlot })
+	GameEvents.Fire(player, "BuySlot", 1, { slot = nextSlot, cost = cost })
 	return { ok = true, slotsUnlocked = nextSlot }
 end
 
@@ -358,6 +407,9 @@ local function handleSell(player: Player, uid: any): { [string]: any }
 	if not creature then
 		return fail("You don't own that creature.")
 	end
+	if creature.locked == true then
+		return fail("Unlock this creature before selling it.")
+	end
 	if findSlotOf(profile, uid) then
 		return fail("Remove it from your pond before selling.")
 	end
@@ -368,6 +420,89 @@ local function handleSell(player: Player, uid: any): { [string]: any }
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "Sell", 1, { gold = value })
 	return { ok = true, gold = value }
+end
+
+local function handleToggleLock(player: Player, uid: any): { [string]: any }
+	if not RateLimiter.Check(player, "ToggleLock", 0.15) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(uid) ~= "string" then
+		return fail("Invalid request.")
+	end
+	local creature = profile.creatures[uid]
+	if not creature then
+		return fail("You don't own that creature.")
+	end
+
+	local nextLocked = not (creature.locked == true)
+	creature.locked = if nextLocked then true else nil
+	DataService.MarkDirty(player)
+	return { ok = true, uid = uid, locked = nextLocked }
+end
+
+local function handleSellBulk(player: Player, uids: any): { [string]: any }
+	if not RateLimiter.Check(player, "SellBulk", 0.35) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(uids) ~= "table" then
+		return fail("Invalid request.")
+	end
+
+	local maxEntries = PondConfig.BackpackCap
+	local seen: { [string]: boolean } = {}
+	local soldUids: { string } = {}
+	local processed = 0
+	local skippedLocked = 0
+	local totalGold = 0
+
+	for _, rawUid in uids do
+		processed += 1
+		if processed > maxEntries then
+			break
+		end
+		if type(rawUid) ~= "string" or seen[rawUid] then
+			continue
+		end
+		seen[rawUid] = true
+		local creature = profile.creatures[rawUid]
+		if not creature then
+			continue
+		end
+		if findSlotOf(profile, rawUid) then
+			continue
+		end
+		if creature.locked == true then
+			skippedLocked += 1
+			continue
+		end
+		totalGold += PondConfig.SellValue(creature)
+		table.insert(soldUids, rawUid)
+	end
+
+	local soldCount = #soldUids
+	if soldCount == 0 then
+		if skippedLocked > 0 then
+			return fail("All selected creatures are locked.")
+		end
+		return fail("No sellable creatures selected.")
+	end
+
+	for _, uid in soldUids do
+		profile.creatures[uid] = nil
+	end
+	DataService.AddGold(player, totalGold)
+	DataService.MarkDirty(player)
+	-- ShowcaseService listens for "Sell" and stows the held creature if it was sold.
+	GameEvents.Fire(player, "Sell", soldCount, { gold = totalGold })
+	return { ok = true, count = soldCount, gold = totalGold, skippedLocked = skippedLocked }
 end
 
 local function handleBless(player: Player, targetUserId: any): { [string]: any }
@@ -492,6 +627,7 @@ local function grantOfflineEarnings(player: Player, profile: Profile, state: Sta
 	local earned = math.floor(state.income.total * math.min(away, cfg.MaxSeconds) * cfg.Rate)
 	if earned > 0 then
 		DataService.AddGold(player, earned)
+		GameEvents.Fire(player, "OfflineEarnings", 1, { gold = earned, awaySeconds = away })
 		Net.Event("Notify")
 			:FireClient(
 				player,
@@ -514,6 +650,8 @@ local function onProfileLoaded(player: Player, profile: Profile)
 		nextStarfall = 0,
 		nextSurge = 0,
 		luckBuffUntil = 0,
+		pendingIncome = 0,
+		nextIncomeReport = os.clock() + PondConfig.IncomeReportSeconds,
 	}
 	states[player] = state
 	player:SetAttribute("Plot", state.plot)
@@ -531,11 +669,22 @@ local function onProfileLoaded(player: Player, profile: Profile)
 	end)
 end
 
+-- Reports the passive income paid since the last report (see PondConfig.IncomeReportSeconds).
+local function flushIncomeReport(player: Player, state: State)
+	local gold = math.floor(state.pendingIncome)
+	state.pendingIncome -= gold
+	state.nextIncomeReport = os.clock() + PondConfig.IncomeReportSeconds
+	if gold > 0 then
+		GameEvents.Fire(player, "PondIncome", 1, { gold = gold })
+	end
+end
+
 local function onProfileReleasing(player: Player, _profile: Profile)
 	local state = states[player]
 	if not state then
 		return
 	end
+	flushIncomeReport(player, state)
 	states[player] = nil
 	if plotOwners[state.plot] == player then
 		plotOwners[state.plot] = nil
@@ -581,8 +730,11 @@ function PondService.Init()
 
 	Net.Handle("PondPlace", handlePlace)
 	Net.Handle("PondRemove", handleRemove)
+	Net.Handle("EquipBestPond", handleEquipBestPond)
 	Net.Handle("BuySlot", handleBuySlot)
 	Net.Handle("SellCreature", handleSell)
+	Net.Handle("SellBulk", handleSellBulk)
+	Net.Handle("ToggleLock", handleToggleLock)
 	Net.Handle("Bless", handleBless)
 	Net.Handle("GetPonds", function(_player: Player): { [string]: any }
 		local ponds: { Types.PondSnapshot } = {}
@@ -607,7 +759,14 @@ function PondService.Start()
 				if profile then
 					tickAuras(player, state, profile, now)
 					if state.income.total > 0 then
-						DataService.AddGold(player, state.income.total * dt)
+						local mult = SocialBonusService.GetGoldMultiplier(player)
+							* LiveConfigService.GetGoldMultiplier()
+						local earned = state.income.total * mult * dt
+						DataService.AddGold(player, earned)
+						state.pendingIncome += earned
+					end
+					if now >= state.nextIncomeReport then
+						flushIncomeReport(player, state)
 					end
 				end
 			end

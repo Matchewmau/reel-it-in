@@ -5,61 +5,11 @@
 --
 -- This file is tooling only: it is not under src/, so Rojo never syncs it.
 
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
-local roblox = require("@lune/roblox")
+local Loader = require("./loader")
+local RandomShim = Loader.Random
+local requireNode = Loader.Require
+local shared = Loader.Shared
 
--- Minimal stand-ins for the Roblox globals the config modules touch ----------------
-
-local RandomShim = {}
-RandomShim.__index = RandomShim
-function RandomShim.new()
-	return setmetatable({}, RandomShim)
-end
-function RandomShim:NextNumber(min: number?, max: number?): number
-	local lo, hi = min or 0, max or 1
-	return lo + math.random() * (hi - lo)
-end
-function RandomShim:NextInteger(min: number, max: number): number
-	return math.random(min, max)
-end
-
--- Fake Instance tree so `require(script.Parent.X)` resolves against the filesystem.
-local function makeNode(path: string, name: string, parent: any): any
-	local node = { Name = name, Parent = parent, _path = path, _children = {} }
-	setmetatable(node, {
-		__index = function(self, key)
-			return rawget(self, "_children")[key]
-		end,
-	})
-	if fs.isDir(path) then
-		for _, entry in fs.readDir(path) do
-			local childName = string.gsub(entry, "%.luau$", "")
-			node._children[childName] = makeNode(path .. "/" .. entry, childName, node)
-		end
-	end
-	return node
-end
-
-local cache: { [any]: any } = {}
-local function requireNode(node: any): any
-	if cache[node] ~= nil then
-		return cache[node]
-	end
-	local env = {
-		script = node,
-		require = requireNode,
-		Random = RandomShim,
-		Color3 = (roblox :: any).Color3,
-		Enum = (roblox :: any).Enum,
-	}
-	local chunk = luau.load(fs.readFile(node._path), { debugName = node.Name, environment = env })
-	local result = chunk()
-	cache[node] = result
-	return result
-end
-
-local shared = makeNode("src/shared", "Shared", nil)
 local Rarities = requireNode(shared.Config.Rarities)
 local Creatures = requireNode(shared.Config.Creatures)
 local Mutations = requireNode(shared.Config.Mutations)
@@ -67,6 +17,9 @@ local Rods = requireNode(shared.Config.Rods)
 local Baits = requireNode(shared.Config.Baits)
 local PondConfig = requireNode(shared.Config.PondConfig)
 local Quests = requireNode(shared.Config.Quests)
+local DailyRewards = requireNode(shared.Config.DailyRewards)
+local IndexRewards = requireNode(shared.Config.IndexRewards)
+local GameEvents = requireNode(Loader.Server.Util.GameEvents)
 
 local rng = RandomShim.new()
 local failures = 0
@@ -273,21 +226,32 @@ end
 
 -- 5b. Quests -------------------------------------------------------------------------------
 
+print("\n== Bait Merchant featured deal ==")
+do
+	local poolOk, priceOk = true, true
+	for _, entry in Baits.Merchant.Pool do
+		local def = Baits.Defs[entry.baitId]
+		if not def or entry.basePrice <= 0 then
+			poolOk = false
+		elseif def.price and def.price ~= entry.basePrice then
+			priceOk = false
+		end
+	end
+	check("every featured-deal bait exists and has a positive price", poolOk)
+	check("featured-deal base price matches the counter price where one exists", priceOk)
+	check(
+		"featured-deal discount is a real discount (0-100%)",
+		Baits.Merchant.Discount > 0 and Baits.Merchant.Discount < 1
+	)
+end
+
 print("\n== Quest config ==")
 do
 	local rewardsOk, eventsOk = true, true
-	local known = {
-		Cast = true,
-		Catch = true,
-		PondSlotted = true,
-		Sell = true,
-		BuySlot = true,
-		Bless = true,
-		RodPull = true,
-		BuyBait = true,
-		BaitCrate = true,
-		EarnGold = true,
-	}
+	-- Quests listen to events fired through GameEvents, plus "EarnGold", which
+	-- QuestService reads from the profile's lifetime counter instead.
+	local known: { [string]: boolean } = table.clone(GameEvents.NAMES)
+	known.EarnGold = true
 	for _, list in { Quests.Guide, Quests.Daily } do
 		for _, def in list do
 			if def.rewardBait and not Baits.Defs[def.rewardBait.id] then
@@ -324,6 +288,82 @@ do
 			and not Quests.Matches(Quests.GetDaily("DailyHeavy"), commonFresh)
 	)
 	check("unfiltered quest matches anything", Quests.Matches(Quests.GetDaily("DailyCatch"), commonFresh))
+end
+
+-- 5c. Daily rewards ------------------------------------------------------------------------
+
+print("\n== Daily rewards config ==")
+do
+	check("DailyRewards has 7 days", #DailyRewards.Days == 7)
+	local daysOk = true
+	for index, def in DailyRewards.Days do
+		if def.day ~= index or def.flatGold <= 0 or def.incomeSeconds < 0 then
+			daysOk = false
+		end
+		if def.bait and (not Baits.Defs[def.bait.id] or def.bait.amount < 1) then
+			daysOk = false
+		end
+	end
+	check("all 7 daily reward days have valid gold and baits", daysOk)
+	check("Day 7 grants a Free Rod Pull", DailyRewards.Days[7].freeRodPull == true)
+	check(
+		"ComputeGold scales as max(flatGold, pondIncome * incomeSeconds)",
+		DailyRewards.ComputeGold(DailyRewards.Days[1], 0) == DailyRewards.Days[1].flatGold
+			and DailyRewards.ComputeGold(DailyRewards.Days[1], 1000)
+				== math.floor(1000 * DailyRewards.Days[1].incomeSeconds)
+	)
+
+	local daySec = DailyRewards.CooldownSeconds
+	local canFirst, streakFirst = DailyRewards.GetStatus(0, 0, daySec * 10 + 500)
+	local canSame, streakSame, nextSame = DailyRewards.GetStatus(2, daySec * 10 + 500, daySec * 10 + 3600)
+	local canNext, streakNext = DailyRewards.GetStatus(2, daySec * 10 + 500, daySec * 11 + 600)
+	local canLate, streakLate = DailyRewards.GetStatus(5, daySec * 10 + 500, daySec * 13 + 600)
+	check("first claim allowed with streak 0", canFirst and streakFirst == 0)
+	check("same-day repeat blocked until next UTC day", not canSame and streakSame == 2 and nextSame == daySec * 11)
+	check("next-day claim keeps streak", canNext and streakNext == 2)
+	check("missed >48h grace window resets streak to 0", canLate and streakLate == 0)
+end
+
+-- 5d. Fish Index rewards -------------------------------------------------------------------
+
+print("\n== Fish Index rewards config ==")
+do
+	check("IndexRewards has 6 milestones", #IndexRewards.Milestones == 6)
+	local milestonesOk = true
+	local totalLuck = 0
+	local seenIds: { [string]: boolean } = {}
+	for _, def in IndexRewards.Milestones do
+		if seenIds[def.id] or IndexRewards.Get(def.id) ~= def then
+			milestonesOk = false
+		end
+		seenIds[def.id] = true
+		if def.goal < 1 or def.goal > #Creatures.List or def.reward.gold <= 0 or def.reward.luckBonus < 0 then
+			milestonesOk = false
+		end
+		if def.reward.baitId and (not Baits.Defs[def.reward.baitId] or (def.reward.baitCount or 0) < 1) then
+			milestonesOk = false
+		end
+		totalLuck += def.reward.luckBonus
+	end
+	check("all 6 index milestones have valid ids, goals, gold, and baits", milestonesOk)
+	check("total permanent index luck bonus is +20%", near(totalLuck, 0.20, 1e-6), tostring(totalLuck))
+
+	local all12 = IndexRewards.Get("CompleteAll12")
+	check(
+		"CompleteAll12 requires all species and grants Free Rod Pull",
+		all12 ~= nil and all12.goal == #Creatures.List and all12.reward.freeRodPull == true
+	)
+
+	local freshOnly: { [string]: boolean } = {}
+	for _, species in Creatures.List do
+		if species.biome == "Freshwater" then
+			freshOnly[species.id] = true
+		end
+	end
+	local fProg, fGoal, fDone = IndexRewards.GetProgress(IndexRewards.Get("FreshwaterMaster"), freshOnly)
+	local sProg, sGoal, sDone = IndexRewards.GetProgress(IndexRewards.Get("SaltwaterMaster"), freshOnly)
+	check("FreshwaterMaster completes with all 6 Freshwater species", fProg == 6 and fGoal == 6 and fDone)
+	check("SaltwaterMaster stays 0/6 with only Freshwater species", sProg == 0 and sGoal == 6 and not sDone)
 end
 
 -- 6. Early-game pacing (starter rod, no gacha, no blessings) --------------------------------

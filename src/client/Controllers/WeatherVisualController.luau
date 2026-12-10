@@ -14,6 +14,9 @@ local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStor
 local Types = require(Shared.Types)
 local Weather = require(Shared.Config.Weather)
 
+local AudioController = require(script.Parent.AudioController)
+local CameraController = require(script.Parent.CameraController)
+
 type WeatherId = Types.WeatherId
 
 local WeatherVisualController = {}
@@ -184,6 +187,9 @@ local function triggerLightningFlash()
 	)
 	lightningTween = tween
 	tween:Play()
+	CameraController.AddTrauma(0.28)
+	AudioController.Play("Thunder")
+	CameraController.FlashScreen(cfg.LightningBoltColor, 0.12, 0.2)
 	spawnLightningBolt()
 end
 

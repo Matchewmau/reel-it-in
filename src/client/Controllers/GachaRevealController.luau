@@ -32,9 +32,11 @@ local Format = require(Shared.Util.Format)
 local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
+local Audio = require(Shared.Config.Audio)
 
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
+local AudioController = require(script.Parent.AudioController)
 
 type Rarity = Types.Rarity
 
@@ -365,7 +367,8 @@ local sceneScale: UIScale? = nil
 -- climbs a rarity tier), "burst", "reveal" (a card lands / summary appears), "flip"
 -- (grid card turns over), "dismiss".
 local function playSound(name: string)
-	local _unused = name
+	local soundEvent = Audio.GachaSoundMap[name] or name
+	AudioController.Play(soundEvent)
 end
 
 -- Small helpers -----------------------------------------------------------------------

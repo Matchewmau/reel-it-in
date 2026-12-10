@@ -18,6 +18,7 @@ luau-lsp analyze --sourcemap sourcemap.json --definitions <globalTypes.d.luau> -
 selene src
 stylua src tools
 lune run tools/sim/economy.luau      # config self-test + balance simulation (runs the real configs)
+lune run tools/sim/longhorizon.luau  # 10-hour Gold ladder vs. the pacing targets (add --strict to gate on them)
 lune run tools/studio/dryrun.luau    # headless check of the map + creature builders
 lune run tools/studio/dryrun_gear.luau         # rods, baits, bobber
 lune run tools/studio/dryrun_environment.luau  # set-dressing (runs BuildGreybox first)
@@ -41,6 +42,10 @@ src/server  -> ServerScriptService.Server   (init.server.luau = bootstrap only)
                        TravelService (spawn at your pond, fast travel, sea rescue),
                        QuestService (guide chain + dailies), BestCatchService (server board),
                        ShowcaseService (which creature each player is carrying),
+                       DailyRewardService (7-day login streak), IndexService (Fish Index milestones),
+                       LeaderboardService (persistent OrderedDataStore boards), SocialBonusService
+                       (friends-in-server bonus), LiveConfigService (ConfigService live multipliers),
+                       AnalyticsBridgeService (GameEvents -> AnalyticsService funnel/economy/custom events),
                        DevService (Studio-only QA commands; never active in a live game)
   Util/                RateLimiter, GameEvents (server-side gameplay event bus)
 src/client  -> StarterPlayer.StarterPlayerScripts.Client   (init.client.luau = bootstrap only)
@@ -54,7 +59,9 @@ src/client  -> StarterPlayer.StarterPlayerScripts.Client   (init.client.luau = b
   Visual/              CreatureModel (the one creature factory: species + weight + mutation -> model),
                        Effects (blocky splashes and bursts), PlaceholderRig (stand-in when art is missing)
 tools/                 NOT synced by Rojo
-  sim/economy.luau     Offline balance sim + config assertions
+  sim/economy.luau     Offline balance sim + config assertions (first hour: slot pacing)
+  sim/longhorizon.luau Long-horizon sim: 10 h of slots, rods and fusion against the pacing targets
+  sim/loader.luau      Loads the real src/ modules under Lune for both sims
   studio/Build*.luau   World/rig builders to run through Studio MCP `execute_luau` (no scripts created):
                        BuildGreybox (the basin map), BuildEnvironment (set-dressing in Map.Decor),
                        BuildCreatures (11 species), BuildAbyssalAngler, BuildGear (rods, baits, bobber)
@@ -134,7 +141,7 @@ Rules adopted from them that apply everywhere:
 - Clients send intents only, through `RemoteFunction`s declared in `Net.luau`. Every handler: rate-limit, check the profile is loaded, type-check each argument, check ownership/affordability, then mutate. Handlers return `{ ok, error?, ... }`.
 - Gold, creatures, rods, baits and pond slots change only inside server services. Spend through `DataService.TrySpendGold`.
 - The reeling minigame runs on the client; the server validates the result (session exists, single use, Biting state, not faster than `Rarities.MinReelTime`).
-- Systems that react to play (quests, leaderboards, later analytics) never get called directly. Gameplay services call `GameEvents.Fire(player, name, amount, context)` after a validated action, and listeners subscribe with `GameEvents.On`. Add new events to the list at the top of `server/Util/GameEvents.luau` and to the known-events check in `tools/sim/economy.luau`.
+- Systems that react to play (quests, leaderboards, later analytics) never get called directly. Gameplay services call `GameEvents.Fire(player, name, amount, context)` after a validated action, and listeners subscribe with `GameEvents.On`. Add new events to `GameEvents.NAMES` and the list at the top of `server/Util/GameEvents.luau`; `tools/sim/economy.luau` checks quest events against `GameEvents.NAMES` directly. `AnalyticsBridgeService` turns events into AnalyticsService calls: every Gold grant or spend must fire an event that carries its `gold` or `cost`, or it is missing from the Economy dashboard.
 - Persistence is session-locked (`UpdateAsync`), retried, autosaved, saved on leave and `BindToClose`. A failed load kicks the player rather than saving defaults over real data.
 
 **Client-side visual interpolation**
@@ -185,15 +192,18 @@ If the map is missing, casting falls back to the equipped bait's biome and ponds
 
 | Area | GDD | Implemented | Reason |
 | :--- | :--- | :--- | :--- |
-| Slot prices | 500 / 2.5k / 12k / 60k / 250k | GDD prices x `PondConfig.PriceScale` (150) | Sim: at GDD prices a starter-rod player buys all five Gold slots in ~9.5 min; GDD targets 5-10 min for slot 4 alone. At 150x: slot 4 ~5 min, 5 ~12, 6 ~24, 7 ~52, 8 ~108 min. Ratios preserved, fish gold/sec untouched. |
+| Slot prices | 500 / 2.5k / 12k / 60k / 250k | GDD prices x `PondConfig.PriceScale` (150) | Sim: at GDD prices a starter-rod player buys all five Gold slots in ~9.5 min; GDD targets 5-10 min for slot 4 alone. At 150x (`economy.luau`, re-run 2026-12-11 after later income changes): slot 4 ~4 min, 5 ~8, 6 ~17, 7 ~35, 8 ~71 min. Ratios preserved, fish gold/sec untouched. `longhorizon.luau` shows the whole Gold ladder (slots, every rod, every fusion star) is finished at a median ~1.3 h; Phase 1 of `reports/Reel It In improvement plan.md` reworks the curve. |
 | Weight roll | uniform 0.5x-4.0x, 0.5% Colossal 5.0x-8.0x | 0.75x-6.0x skewed (`u^1.9`), 1.5% Colossal 7.0x-12.0x; rod Weight stat flattens the skew | Bigger rolls and a higher Colossal range/chance make catching feel more rewarding while keeping rod Weight meaningful below the 6.0x cap. |
 | Reel bar & rod progression | Tidebreaker +15%, Chronos +10%, others 0% | Base `zoneSize` bumped (+0.04 per tier), cap raised to `0.72`, progressive `barSizeBonus` across every rod tier (0% -> +10% -> +22% -> +30% -> +42% -> +55%) | Makes reeling feel fairer and guarantees every higher-rarity rod feels tangibly better on the bar. |
 | Catch celebration auto-stow | unspecified | Fresh catches auto-stow after 2.2s (`ShowcaseService`) so the rod re-equips; manual "Show Off" stays held | Removes friction between casts while preserving social flex for chosen fish. |
 | Luck | "Effective rate = base x luck" | weight x `luck ^ luckScaling` per tier (0 Common ... 1 Epic+) | Linear luck at 5x would push rare tiers past 100%. Sim: 5x luck gives Mythic 0.91%, Legendary 5.2%. |
 | Rod "+X% Mutation" | unspecified | relative boost to every mutation chance | Additive percentage points would make top rods mutate almost every catch. |
-| Bait biome | "forces" a biome | the fishing zone sets the biome; biome baits only work in matching water; a matching owned bait is auto-used; no bait = bare hook at 0.75x luck | Keeps the two hub zones meaningful and makes a 0-gold soft-lock impossible. |
+| Bait biome | "forces" a biome | strict biome restriction: equipped Freshwater baits only work in Freshwater, Saltwater baits only in Saltwater (The Abyss), and Starlight Roe works anywhere; incompatible equipped bait blocks the cast with a clear prompt instead of silently swapping; bare hook (0.75x luck) is allowed only when equipped bait count is 0 | Makes the two biomes and bait selection mechanically meaningful and visible (equipped bait dangles from the rod tip) while keeping a 0-gold soft-lock impossible. |
+| Fish Index & settings | not in GDD | Fish Index / Bestiary tab with 6 completion milestones (Gold, premium baits, up to +20% permanent Luck, Free Rod Pull), Backpack sort/filter + `EquipBestPond`, and persisted `PlayerSettings` | Adds completionist meta-progression, reduces inventory friction, and supports accessibility/performance preferences. |
 | Bioluminescent / Void-Touched unlocks | "Deep Bait", "Void Bait" (not in roster) | Squid Ink Capsule and Abyssal Trident unlock Bioluminescent by day; Starlight Roe and Chronos unlock Void-Touched | Maps the conditions onto baits and rods that exist. |
 | Gacha / bait prices | none given | rod pull 25k (10 for 225k), pity Epic+ in 40, crate 20k, premium bait 15k per 5 | First pass, sized against slot 4. Odds are published in the shop UI. Needs live tuning. |
+| Rod fusion | duplicates only (30 per rod for ★5) | Gold can also buy one shard at a time: `Rods.Fusion.BaseCost` (10k) x current stars x rarity order; all six rods to ★5 costs ~20.6M Gold | Deterministic path for unlucky players. Known problem: it costs less than slot 8 and bypasses the duplicate path (`longhorizon.luau`); due for repricing in Phase 1. |
+| Merchant featured deal | not in GDD | `Baits.Merchant`: one non-starter bait 20% off, rotating every 15 min, 3 bundles per player per rotation, Gold only | A reason to check the shop between casts without paid urgency: the deal is Gold-priced and the timer is the real rotation. |
 | Offline earnings | not in GDD | 25% of pond income for up to 2h away | Return hook for a tycoon loop; capped so idling never beats playing. |
 | Poaching | optional | config only, `Enabled = false` | Designed as a non-destructive siphon; not built until it can be playtested. |
 | World layout | hub island + ocean pier, ponds on a ring over the sea | "The Basin" from `reference/revised map.jpeg`: solid ground ringed by cliffs, The Falls and a river (freshwater), the Abyss hole (saltwater), three sunken ponds each side, a straight boardwalk from the hub to every pond | The first layout made players fall into the sea and walk around a ring to reach the hub. Solid ground removes the fall problem; `dryrun.luau` proves every pond, vendor and travel point is walkable from the hub and that the Abyss is fully railed. |
@@ -205,4 +215,4 @@ If the map is missing, casting falls back to the equipped bait's biome and ponds
 
 ## Not built yet
 
-A character cast/reel animation (the rod is posed, the body is not); Pufferfish inflate reaction; rotating merchant stock; rod fusion UI; Robux product/gamepass ids (all `0` placeholders); poaching and pond locks; audio (the gacha reveal has a `playSound` hook ready). Creature, rod and bait models are a first design pass (blocky, 8-64 parts each): finer voxel detail and per-species idle animations are still to do.
+A character cast/reel animation (the rod is posed, the body is not); Robux product/gamepass ids (all `0` placeholders; the dev products have receipt handling but no purchase button, and the pond pass advertises a Gold Aura nothing renders yet); poaching and pond locks; music (`AudioController` has a music bus but no tracks); a client UI for `LeaderboardService`'s persistent boards. Creature, rod and bait models are a first design pass (blocky, 8-64 parts each): finer voxel detail and per-species idle animations are still to do.

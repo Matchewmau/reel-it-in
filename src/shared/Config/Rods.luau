@@ -156,6 +156,19 @@ local PRODUCTS: { ProductDef } = {
 	{ key = "LuckyMultiPull", id = 0, pulls = 10, guaranteeEpic = true },
 }
 
+-- Shard fusion at the Rod Shrine: buy one shard for an owned rod with Gold instead
+-- of waiting for duplicates. Cost per shard = BaseCost x current stars x rarity order.
+-- Not in the GDD (first pass, see "GDD deviations" in CLAUDE.md). Taking all six rods
+-- to max stars costs ~20.6M Gold, less than pond slot 8: tools/sim/longhorizon.luau
+-- flags it, and Phase 1 of reports/Reel It In improvement plan.md reprices it.
+Rods.Fusion = {
+	BaseCost = 10_000,
+}
+
+function Rods.FuseCost(def: RodDef, stars: number): number
+	return Rods.Fusion.BaseCost * stars * Rarities.Info[def.rarity].order
+end
+
 Rods.Gacha = {
 	-- First-pass prices (the GDD sets none): one pull costs a third of pond slot 4,
 	-- so the first "slot or rod?" choice lands around minute 3-6. Star upgrades

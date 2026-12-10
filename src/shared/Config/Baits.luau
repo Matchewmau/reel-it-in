@@ -111,6 +111,26 @@ Baits.Crate = {
 	} :: { CrateEntry },
 }
 
+-- Featured deal at the Bait Merchant: one non-starter bait at a discount, on a
+-- deterministic rotation every player sees at the same time. Gold only (no Robux).
+Baits.Merchant = {
+	RotationSeconds = 15 * 60,
+	Discount = 0.20,
+	MaxBundles = 3, -- per player per rotation
+	-- Regular price per bundle of each featured bait. Baits sold at the counter use
+	-- their counter price (the sim checks they match); Starlight Roe has no counter
+	-- price (crate or featured deal only), so its price is set here.
+	Pool = {
+		{ baitId = "GlowingFirefly", basePrice = 15_000 },
+		{ baitId = "SquidInkCapsule", basePrice = 15_000 },
+		{ baitId = "StarlightRoe", basePrice = 50_000 },
+	} :: { { baitId: string, basePrice: number } },
+}
+
+function Baits.MerchantSalePrice(basePrice: number): number
+	return math.floor(basePrice * (1 - Baits.Merchant.Discount) + 0.5)
+end
+
 function Baits.Get(baitId: string): BaitDef?
 	return Baits.Defs[baitId]
 end

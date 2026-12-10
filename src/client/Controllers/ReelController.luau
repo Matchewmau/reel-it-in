@@ -25,6 +25,8 @@ local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
 
+local AudioController = require(script.Parent.AudioController)
+local CameraController = require(script.Parent.CameraController)
 local HUDController = require(script.Parent.HUDController)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
@@ -45,6 +47,8 @@ local ZONE_MAX_SPEED = 1.3
 local BITE_GRACE = 0.6 -- seconds before progress can drain
 local CLIENT_REEL_TIMEOUT = 60
 local RESULT_TIME = 8 -- Unattended catches are kept. Casting again keeps one immediately.
+local CATCH_CARD_DELAY = 0.80 -- Lets the 0.75s parabolic fish leap into raised hands finish cleanly.
+local CARD_SLIDE_TWEEN = TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local SINK_ACTION = "ReelItInReelSink"
 
 local HOLD_KEYS: { [Enum.KeyCode]: boolean } = {
@@ -134,6 +138,9 @@ local sellButton: TextButton
 local saleLabel: TextLabel
 
 local catchUid: string? = nil
+local catchRevealSeq = 0
+local cardSlideTween: Tween? = nil
+local cardScaleTween: Tween? = nil
 local selling = false
 local previousSelection: GuiObject? = nil
 
@@ -200,6 +207,15 @@ end
 local function dismissCatch()
 	if selling or not catchUid then
 		return
+	end
+	catchRevealSeq += 1
+	if cardSlideTween then
+		cardSlideTween:Cancel()
+		cardSlideTween = nil
+	end
+	if cardScaleTween then
+		cardScaleTween:Cancel()
+		cardScaleTween = nil
 	end
 	if GuiService.SelectedObject == keepButton or GuiService.SelectedObject == sellButton then
 		GuiService.SelectedObject = if previousSelection and previousSelection.Parent then previousSelection else nil
@@ -318,33 +334,72 @@ local function showCatch(response: { [string]: any })
 	preview.Parent = cardPreview
 	ModelPreview.SetSpin(preview, true)
 
-	card.Visible = true
+	-- Play catch audio + FOV punch immediately as the fish erupts out of the water.
 	local isRarePlus = Rarities.IsAtLeast(species.rarity, "Rare")
+	local isEpicPlus = Rarities.IsAtLeast(species.rarity, "Epic")
 	local isLegendaryPlus = Rarities.IsAtLeast(species.rarity, "Legendary")
-	if creature.colossal or isLegendaryPlus then
-		celebrateCatch(if creature.colossal then Theme.Gold else info.color, 30)
-	elseif isRarePlus then
-		celebrateCatch(info.color, 20)
-	elseif response.isNew then
-		celebrateCatch(info.color, 14)
+	AudioController.PlayCatchRarity(species.rarity)
+	if creature.colossal or isEpicPlus then
+		CameraController.PunchFOV(6, 0.35)
+		local flashColor = if creature.colossal and not isEpicPlus then Theme.Gold else info.color
+		CameraController.FlashScreen(flashColor, 0.22, 0.35)
 	end
 
-	if string.find(UserInputService:GetLastInputType().Name, "Gamepad") then
-		previousSelection = GuiService.SelectedObject
-		GuiService.SelectedObject = keepButton
-	end
-	cardScale.Scale = 0.65
-	TweenService:Create(cardScale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
-		:Play()
-	-- Unattended catches stay in the backpack. Leave the choice open for gamepad focus.
-	task.delay(RESULT_TIME, function()
-		if
-			catchUid == creature.uid
-			and GuiService.SelectedObject ~= keepButton
-			and GuiService.SelectedObject ~= sellButton
-		then
-			dismissCatch()
+	-- Keep the center unobstructed during the 0.75s leap into raised hands, then slide
+	-- the right-side CatchCard cleanly into view at 0.80s.
+	catchRevealSeq += 1
+	local mySeq = catchRevealSeq
+	card.Visible = false
+	task.delay(CATCH_CARD_DELAY, function()
+		if catchRevealSeq ~= mySeq or catchUid ~= creature.uid then
+			return
 		end
+
+		local compact = Kit.IsCompact()
+		local targetY = if compact then 0.48 else 0.50
+		local targetOffsetX = if compact then -12 else -22
+		card.Position = UDim2.new(1, 40, targetY, 0)
+		cardScale.Scale = 0.92
+		card.Visible = true
+
+		if cardSlideTween then
+			cardSlideTween:Cancel()
+		end
+		if cardScaleTween then
+			cardScaleTween:Cancel()
+		end
+		local slideTween =
+			TweenService:Create(card, CARD_SLIDE_TWEEN, { Position = UDim2.new(1, targetOffsetX, targetY, 0) })
+		local scaleTween = TweenService:Create(cardScale, CARD_SLIDE_TWEEN, { Scale = 1 })
+		cardSlideTween = slideTween
+		cardScaleTween = scaleTween
+		slideTween:Play()
+		scaleTween:Play()
+
+		if creature.colossal or isLegendaryPlus then
+			celebrateCatch(if creature.colossal then Theme.Gold else info.color, 30)
+		elseif isRarePlus then
+			celebrateCatch(info.color, 20)
+		elseif response.isNew then
+			celebrateCatch(info.color, 14)
+		end
+
+		if string.find(UserInputService:GetLastInputType().Name, "Gamepad") then
+			previousSelection = GuiService.SelectedObject
+			GuiService.SelectedObject = keepButton
+		end
+
+		-- Unattended catches stay in the backpack. Leave the choice open for gamepad focus.
+		task.delay(RESULT_TIME, function()
+			if
+				catchRevealSeq == mySeq
+				and catchUid == creature.uid
+				and GuiService.SelectedObject ~= keepButton
+				and GuiService.SelectedObject ~= sellButton
+			then
+				dismissCatch()
+			end
+		end)
 	end)
 end
 
@@ -356,6 +411,8 @@ local function finishReel(success: boolean)
 	end
 	state = "Result"
 	setMovementLocked(false)
+	AudioController.StopLoop("reel")
+	CameraController.SetTargetFOV(nil)
 	ContextActionService:UnbindAction(SINK_ACTION)
 	if reelConnection then
 		reelConnection:Disconnect()
@@ -412,6 +469,8 @@ local function startReel(payload: BitePayload)
 	zoneGradient.Color = ZONE_OUTSIDE_GRADIENT
 	fishMarkerScale.Scale = 1
 	reelFrame.Visible = true
+	AudioController.StartLoop("reel", "ReelLoop", 0.9, 0.32)
+	CameraController.SetTargetFOV(64)
 
 	local fishPos = 0.5
 	local fishTarget = 0.5
@@ -458,8 +517,10 @@ local function startReel(payload: BitePayload)
 		local inside = math.abs(shownFish - zonePos) <= half
 		if inside then
 			progress += reel.gainRate * dt
+			CameraController.AddTrauma(math.min(dt, 0.05) * 0.18)
 		elseif elapsed > BITE_GRACE then
 			progress -= reel.drainRate * dt
+			CameraController.AddTrauma(math.min(dt, 0.05) * 0.18)
 		end
 
 		-- Micro-juice: crisp scale pop on entering the green zone + pulsing border glow.
@@ -494,6 +555,7 @@ local function startReel(payload: BitePayload)
 		fishMarker.Position = UDim2.fromScale(shownFish, 0.5)
 
 		local clampedProgress = math.clamp(progress, 0, 1)
+		AudioController.SetLoopPitch("reel", 0.85 + clampedProgress * 0.58)
 		progressFill.Size = UDim2.fromScale(clampedProgress, 1)
 		local isLow = clampedProgress < 0.25
 		if isLow ~= wasLow then
@@ -518,6 +580,8 @@ local function cancelCast()
 	end
 	state = "Idle"
 	setMovementLocked(false)
+	AudioController.StopLoop("reel")
+	CameraController.SetTargetFOV(nil)
 	setStatus(nil)
 	Net.Invoke("CancelCast")
 	HUDController.Toast("Line reeled in.", "info")
@@ -763,13 +827,13 @@ local function build()
 	Kit.Corner(statusLabel, 12)
 	Kit.Stroke(statusLabel, brass, 1.5)
 
-	-- Reeling Minigame Meter (reference/fishing.jpeg) ---------------------------------
-	local reelWidth = if compact then 368 else 548
-	local reelHeight = if compact then 124 else 156
+	-- Reeling Minigame Meter (sleek bottom-center placement leaving water & avatar unobstructed)
+	local reelWidth = if compact then 356 else 520
+	local reelHeight = if compact then 118 else 144
 	reelFrame = Kit.Frame({
 		Name = "ReelMeter",
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, -bottom),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.78),
 		Size = UDim2.fromOffset(reelWidth, reelHeight),
 		BackgroundColor3 = Color3.new(1, 1, 1),
 		Visible = false,
@@ -781,17 +845,17 @@ local function build()
 	reelTitle, reelBannerAccent = ribbonBanner(
 		reelFrame,
 		reelWidth - (if compact then 28 else 64),
-		if compact then 26 else 32,
-		if compact then 13 else 16,
+		if compact then 26 else 30,
+		if compact then 13 else 15,
 		false,
 		1.4
 	)
 	reelTitle.TextColor3 = Color3.fromRGB(255, 245, 206)
 
-	local inset = if compact then 16 else 24
-	local iconSlot = if compact then 22 else 28
-	local progressY = if compact then 21 else 28
-	local progressH = if compact then 15 else 19
+	local inset = if compact then 16 else 22
+	local iconSlot = if compact then 22 else 26
+	local progressY = if compact then 19 else 25
+	local progressH = if compact then 14 else 18
 
 	-- Left fish icon flanking the progress bar
 	local leftIcon = Kit.Frame({
@@ -888,16 +952,16 @@ local function build()
 		reelFrame,
 		"ProgressValue",
 		"",
-		UDim2.fromOffset(0, if compact then 39 else 51),
-		UDim2.new(1, 0, 0, if compact then 17 else 21),
+		UDim2.fromOffset(0, if compact then 35 else 46),
+		UDim2.new(1, 0, 0, if compact then 16 else 20),
 		if compact then 12 else 14,
 		1.4
 	)
 	progressLabel.TextColor3 = Color3.fromRGB(255, 224, 128)
 
 	-- Catch / Tension Track
-	local trackY = if compact then 60 else 77
-	local trackH = if compact then 28 else 38
+	local trackY = if compact then 54 else 70
+	local trackH = if compact then 28 else 36
 	track = Kit.Frame({
 		Name = "TensionTrack",
 		BackgroundColor3 = Color3.new(1, 1, 1),
@@ -1035,21 +1099,21 @@ local function build()
 		if compact
 			then "HOLD →  •  RELEASE ←  •  keep the fish in the green zone"
 			else "HOLD to pull right  •  RELEASE to drift left  •  keep the fish in the green zone",
-		UDim2.fromOffset(8, if compact then 96 else 124),
+		UDim2.fromOffset(8, if compact then 89 else 113),
 		UDim2.new(1, -16, 0, 22),
-		if compact then 13 else 14,
+		if compact then 12 else 13,
 		0,
 		Kit.Font
 	)
 	hint.TextColor3 = Color3.fromHex("#F4F7FC")
 
-	-- Caught Fish Celebration Modal (reference/caught fish.jpeg) ----------------------
-	local width = if compact then 346 else 442
-	local height = if compact then 274 else 364
+	-- Caught Fish Celebration Card (docked right so center avatar + hoisted fish stay 100% visible)
+	local width = if compact then 278 else 356
+	local height = if compact then 246 else 348
 	card = Kit.Frame({
 		Name = "CatchCard",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.46),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = if compact then UDim2.new(1, -12, 0.48, 0) else UDim2.new(1, -22, 0.50, 0),
 		Size = UDim2.fromOffset(width, height),
 		BackgroundColor3 = Color3.new(1, 1, 1),
 		Visible = false,
@@ -1064,9 +1128,9 @@ local function build()
 
 	cardBanner = ribbonBanner(
 		card,
-		width - (if compact then 26 else 36),
-		if compact then 40 else 54,
-		if compact then 17 else 22,
+		width - (if compact then 20 else 28),
+		if compact then 34 else 44,
+		if compact then 13 else 17,
 		true,
 		2
 	)
@@ -1162,32 +1226,34 @@ local function build()
 		card,
 		"Species",
 		"",
-		UDim2.fromScale(0.03, 0.515),
-		UDim2.fromScale(0.94, 0.105),
-		if compact then 24 else 32,
+		UDim2.fromScale(0.04, 0.51),
+		UDim2.fromScale(0.92, 0.105),
+		if compact then 20 else 26,
 		2
 	)
 	cardName.TextColor3 = Color3.fromRGB(255, 214, 86)
+	cardName.TextTruncate = Enum.TextTruncate.AtEnd
 
 	cardDetail = centeredText(
 		card,
 		"CatchDetails",
 		"",
-		UDim2.fromScale(0.03, 0.62),
-		UDim2.fromScale(0.94, 0.072),
-		if compact then 15 else 17,
+		UDim2.fromScale(0.04, 0.615),
+		UDim2.fromScale(0.92, 0.072),
+		if compact then 12 else 15,
 		0,
 		Kit.Font
 	)
 	cardDetail.TextColor3 = Color3.fromRGB(234, 238, 244)
+	cardDetail.TextTruncate = Enum.TextTruncate.AtEnd
 
 	cardIncome = centeredText(
 		card,
 		"PondIncome",
 		"",
-		UDim2.fromScale(0.14, 0.71),
-		UDim2.fromScale(0.72, 0.092),
-		if compact then 15 else 19,
+		UDim2.fromScale(0.10, 0.70),
+		UDim2.fromScale(0.80, 0.095),
+		if compact then 13 else 17,
 		1.4
 	)
 	cardIncome.BackgroundTransparency = 0
@@ -1238,7 +1304,7 @@ local function build()
 		"KEEP",
 		UDim2.fromOffset(0, 0),
 		UDim2.fromScale(1, 1),
-		if compact then 16 else 20,
+		if compact then 14 else 18,
 		1.4
 	)
 	keepCaption.ZIndex = 6
@@ -1248,7 +1314,7 @@ local function build()
 		"",
 		UDim2.fromOffset(0, 0),
 		UDim2.fromScale(1, 1),
-		if compact then 15 else 19,
+		if compact then 13 else 16,
 		1.4
 	)
 	saleLabel.ZIndex = 6
@@ -1271,6 +1337,10 @@ end
 function ReelController.Start()
 	player.CharacterAdded:Connect(function()
 		setMovementLocked(false)
+		if state == "Reeling" then
+			AudioController.StopLoop("reel")
+			CameraController.SetTargetFOV(nil)
+		end
 	end)
 	local hud = player:WaitForChild("PlayerGui"):WaitForChild("HUD")
 	hud:GetAttributeChangedSignal("ActiveTab"):Connect(function()
@@ -1280,6 +1350,8 @@ function ReelController.Start()
 	end)
 	Net.Event("Bite").OnClientEvent:Connect(function(payload: BitePayload)
 		if state == "Waiting" and payload.castId == castId then
+			AudioController.Play("BiteAlert")
+			CameraController.AddTrauma(0.24)
 			startReel(payload)
 		end
 	end)

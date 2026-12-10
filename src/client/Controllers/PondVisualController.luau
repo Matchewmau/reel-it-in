@@ -24,19 +24,32 @@ local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local CreatureModel = require(script.Parent.Parent.Visual.CreatureModel)
 local Effects = require(script.Parent.Parent.Visual.Effects)
+local HighlightPool = require(script.Parent.Parent.Visual.HighlightPool)
+local FloatingText = require(script.Parent.Parent.Visual.FloatingText)
+local AudioController = require(script.Parent.AudioController)
 
 local Theme = Kit.Theme
 
 type PondSnapshot = Types.PondSnapshot
 type PondFish = Types.PondFish
+type SpeciesQuirk = "None" | "Puffer" | "Crab" | "Manta" | "Angler"
 
 type FishVisual = {
 	uid: string,
+	slot: number,
+	goldPerSec: number,
+	nextGoldTickAt: number,
 	signature: string, -- species/weight/mutation; a change forces a rebuild
 	model: Model,
 	root: BasePart,
 	joints: { [string]: Motor6D },
 	card: TextLabel?,
+	highlightKey: string?,
+	quirk: SpeciesQuirk,
+	baseScale: number,
+	appliedScale: number,
+	inflateMult: number,
+	inflateVel: number,
 	-- Bezier segment in the water part's local space
 	p0: Vector3,
 	p1: Vector3,
@@ -52,6 +65,7 @@ type FishVisual = {
 
 type PondView = {
 	plot: number,
+	ownerUserId: number,
 	model: Instance,
 	water: BasePart,
 	fish: { [string]: FishVisual },
@@ -75,6 +89,23 @@ local STORM_RIPPLE_COLOR = Color3.fromRGB(185, 220, 255)
 local CARD_GRADIENT_TOP = Color3.fromRGB(28, 40, 62)
 local CARD_GRADIENT_BOTTOM = Color3.fromRGB(12, 18, 30)
 local CARD_TEXT_STROKE = Color3.fromRGB(10, 14, 22)
+
+local GOLD_TICK_INTERVAL = 5.0 -- seconds between staggered +gold floating popups
+local GOLD_TICK_DISTANCE = 95 -- studs from local player to own pond
+local GOLD_TICK_COLOR = Color3.fromRGB(255, 224, 96)
+local EVENT_AUDIO_DISTANCE = 110
+local VOID_HIGHLIGHT_COLOR = Color3.fromRGB(190, 90, 255)
+local STORM_HIGHLIGHT_COLOR = Color3.fromRGB(90, 232, 255)
+local SURGE_TEXT_COLOR = Color3.fromRGB(120, 240, 255)
+local STARFALL_TEXT_COLOR = Color3.fromRGB(255, 232, 120)
+local BLESSING_TEXT_COLOR = Color3.fromRGB(128, 255, 176)
+
+local PUFFER_TRIGGER_DISTANCE = 14 -- studs: local player proximity to puff up
+local PUFFER_MAX_SCALE = 1.45
+local PUFFER_INFLATE_STIFFNESS = 140
+local PUFFER_INFLATE_DAMPING = 10
+local PUFFER_DEFLATE_STIFFNESS = 48
+local PUFFER_DEFLATE_DAMPING = 11
 
 local PondVisualController = {}
 
@@ -177,6 +208,28 @@ local function clampToBox(point: Vector3, half: Vector3): Vector3
 	)
 end
 
+local function classifyQuirk(speciesId: string): SpeciesQuirk
+	local lower = string.lower(speciesId)
+	if string.find(lower, "puffer", 1, true) then
+		return "Puffer"
+	elseif string.find(lower, "crab", 1, true) then
+		return "Crab"
+	elseif string.find(lower, "manta", 1, true) then
+		return "Manta"
+	elseif string.find(lower, "angler", 1, true) then
+		return "Angler"
+	end
+	return "None"
+end
+
+local function destroyFishVisual(visual: FishVisual)
+	if visual.highlightKey then
+		HighlightPool.Release(visual.highlightKey)
+		visual.highlightKey = nil
+	end
+	visual.model:Destroy()
+end
+
 -- Starts the next Bezier segment. Mirroring the previous control point keeps the
 -- heading continuous across segments, so fish never snap-turn.
 local function nextSegment(visual: FishVisual)
@@ -184,13 +237,23 @@ local function nextSegment(visual: FishVisual)
 	local start = visual.p3
 	local carry = (visual.p3 - visual.p2)
 	local target = randomPoint(half)
+	if visual.quirk == "Crab" then
+		-- Crabs stay low near the pond floor.
+		target = Vector3.new(target.X, -half.Y + rng:NextNumber(0, half.Y * 0.45), target.Z)
+	end
 	local distance = (target - start).Magnitude
-	local handle = math.max(distance * 0.35, 1)
+	local handleScale = if visual.quirk == "Manta" then 0.48 else 0.35
+	local handle = math.max(distance * handleScale, 1)
 
 	local outDir = if carry.Magnitude > 0.05 then carry.Unit else (target - start + Vector3.new(0.01, 0, 0)).Unit
 	visual.p0 = start
 	visual.p1 = clampToBox(start + outDir * handle, half)
 	visual.p2 = clampToBox(target + randomPoint(Vector3.new(handle, handle * 0.2, handle)), half)
+	if visual.quirk == "Crab" then
+		local lowCeiling = -half.Y + half.Y * 0.5
+		visual.p1 = Vector3.new(visual.p1.X, math.min(visual.p1.Y, lowCeiling), visual.p1.Z)
+		visual.p2 = Vector3.new(visual.p2.X, math.min(visual.p2.Y, lowCeiling), visual.p2.Z)
+	end
 	visual.p3 = target
 	visual.t = 0
 
@@ -207,6 +270,7 @@ local function createFish(view: PondView, fish: PondFish): FishVisual?
 		return nil
 	end
 	local species, model, root, joints, scale = built.species, built.model, built.root, built.joints, built.scale
+	local quirk: SpeciesQuirk = classifyQuirk(species.id)
 
 	-- Keep the whole body inside the water volume, however large the fish is.
 	local length = built.length
@@ -220,14 +284,37 @@ local function createFish(view: PondView, fish: PondFish): FishVisual?
 	local label = buildCard(species, root, scale, fish.colossal)
 	label.Text = cardText(fish, species)
 
+	local speed = math.clamp(7 / math.sqrt(math.max(length, 0.5)), 1.6, 6.5)
+	local tempo = math.clamp(9 / math.sqrt(math.max(length, 0.5)), 2.5, 9)
+	if quirk == "Manta" then
+		speed *= 0.78
+		tempo *= 0.55
+	elseif quirk == "Angler" then
+		speed *= 0.85
+	end
+
 	local start = randomPoint(half)
+	if quirk == "Crab" then
+		start = Vector3.new(start.X, -half.Y + rng:NextNumber(0, half.Y * 0.4), start.Z)
+	end
+
+	local stagger = ((fish.slot * 1.13) % GOLD_TICK_INTERVAL) + 0.6
 	local visual: FishVisual = {
 		uid = fish.uid,
+		slot = fish.slot,
+		goldPerSec = fish.goldPerSec,
+		nextGoldTickAt = os.clock() + stagger,
 		signature = signatureOf(fish),
 		model = model,
 		root = root,
 		joints = joints,
 		card = label,
+		highlightKey = nil,
+		quirk = quirk,
+		baseScale = scale,
+		appliedScale = scale,
+		inflateMult = 1,
+		inflateVel = 0,
 		p0 = start,
 		p1 = start,
 		p2 = start,
@@ -235,14 +322,25 @@ local function createFish(view: PondView, fish: PondFish): FishVisual?
 		t = 1,
 		duration = 1,
 		-- Small fish dart, giants cruise.
-		speed = math.clamp(7 / math.sqrt(math.max(length, 0.5)), 1.6, 6.5),
+		speed = speed,
 		phase = rng:NextNumber(0, math.pi * 2),
-		tempo = math.clamp(9 / math.sqrt(math.max(length, 0.5)), 2.5, 9),
+		tempo = tempo,
 		halfExtents = half,
 	}
 	nextSegment(visual)
 	root.CFrame = view.water.CFrame * CFrame.new(start)
 	model.Parent = container
+
+	if species.rarity == "Mythic" or fish.mutation == "VoidTouched" or fish.mutation == "StormCharged" then
+		local key = `pond_{view.plot}_{fish.uid}`
+		local highlightColor = if fish.mutation == "VoidTouched"
+			then VOID_HIGHLIGHT_COLOR
+			elseif fish.mutation == "StormCharged" then STORM_HIGHLIGHT_COLOR
+			else Rarities.Get(species.rarity).color
+		HighlightPool.Acquire(key, model, highlightColor, highlightColor, 0.84, 0.12, "RarePond")
+		visual.highlightKey = key
+	end
+
 	return visual
 end
 
@@ -259,9 +357,42 @@ local function findPlot(plot: number): (Instance?, BasePart?)
 	return nil, nil
 end
 
+local function ensureSignPadding(label: TextLabel)
+	label.TextScaled = true
+	label.TextWrapped = true
+	local existing = label:FindFirstChildOfClass("UIPadding")
+	local padding: UIPadding
+	if existing then
+		padding = existing
+	else
+		padding = Instance.new("UIPadding")
+		padding.Name = "SignPadding"
+		padding.Parent = label
+	end
+	padding.PaddingLeft = UDim.new(0.08, 0)
+	padding.PaddingRight = UDim.new(0.08, 0)
+	padding.PaddingTop = UDim.new(0.1, 0)
+	padding.PaddingBottom = UDim.new(0.1, 0)
+end
+
+local function styleAllExistingPondSigns()
+	local map = Workspace:FindFirstChild("Map")
+	local ponds = map and map:FindFirstChild("Ponds")
+	if not ponds then
+		return
+	end
+	for _, pondModel in ponds:GetChildren() do
+		local label = pondModel:FindFirstChild("OwnerLabel", true)
+		if label and label:IsA("TextLabel") then
+			ensureSignPadding(label)
+		end
+	end
+end
+
 local function updateSign(view: PondView, pond: PondSnapshot)
 	local label = view.model:FindFirstChild("OwnerLabel", true)
 	if label and label:IsA("TextLabel") then
+		ensureSignPadding(label)
 		if pond.ownerUserId == 0 then
 			label.Text = "Unclaimed Pond"
 		else
@@ -394,6 +525,7 @@ local function applyPond(pond: PondSnapshot)
 		end
 		view = {
 			plot = pond.plot,
+			ownerUserId = pond.ownerUserId,
 			model = model,
 			water = water,
 			fish = {},
@@ -405,6 +537,7 @@ local function applyPond(pond: PondSnapshot)
 		views[pond.plot] = view
 	end
 	assert(view, "pond view missing")
+	view.ownerUserId = pond.ownerUserId
 	pending[pond.plot] = nil
 
 	local seen: { [string]: boolean } = {}
@@ -412,11 +545,13 @@ local function applyPond(pond: PondSnapshot)
 		seen[fish.uid] = true
 		local existing: FishVisual? = view.fish[fish.uid]
 		if existing and existing.signature ~= signatureOf(fish) then
-			existing.model:Destroy()
+			destroyFishVisual(existing)
 			view.fish[fish.uid] = nil
 			existing = nil
 		end
 		if existing then
+			existing.slot = fish.slot
+			existing.goldPerSec = fish.goldPerSec
 			local species = Creatures.Get(fish.speciesId)
 			if existing.card and species then
 				existing.card.Text = cardText(fish, species)
@@ -430,7 +565,7 @@ local function applyPond(pond: PondSnapshot)
 	end
 	for uid, visual in view.fish do
 		if not seen[uid] then
-			visual.model:Destroy()
+			destroyFishVisual(visual)
 			view.fish[uid] = nil
 		end
 	end
@@ -452,7 +587,7 @@ local function bezier(visual: FishVisual, t: number): (Vector3, Vector3)
 	return position, tangent
 end
 
-local function animateFish(view: PondView, visual: FishVisual, dt: number, now: number)
+local function animateFish(view: PondView, visual: FishVisual, dt: number, now: number, localPlayerPos: Vector3?)
 	visual.t += dt / visual.duration
 	if visual.t >= 1 then
 		nextSegment(visual)
@@ -462,9 +597,72 @@ local function animateFish(view: PondView, visual: FishVisual, dt: number, now: 
 	local eased = visual.t * visual.t * (3 - 2 * visual.t)
 	local position, tangent = bezier(visual, eased)
 	local facing = if tangent.Magnitude > 0.01 then tangent.Unit else Vector3.new(0, 0, -1)
-	visual.root.CFrame = view.water.CFrame * CFrame.lookAt(position, position + facing)
+	local rootCFrame = view.water.CFrame * CFrame.lookAt(position, position + facing)
 
-	CreatureModel.AnimateSwim(visual.joints, now * visual.tempo + visual.phase, now, visual.phase, 1)
+	local quirk = visual.quirk
+	local swimIntensity = 1.0
+	if quirk == "Crab" then
+		-- Snappy sideways skitter sway near the pond floor.
+		rootCFrame = rootCFrame * CFrame.Angles(0, math.sin(now * 9 + visual.phase) * 0.22, 0)
+		swimIntensity = 1.25
+	elseif quirk == "Manta" then
+		-- Wide, serene banking glide.
+		rootCFrame = rootCFrame * CFrame.Angles(0, 0, math.sin(now * 1.1 + visual.phase) * 0.14)
+		swimIntensity = 0.75
+	elseif quirk == "Puffer" then
+		-- Bouncy spring inflation when the local player approaches within 14 studs.
+		local nearby = if localPlayerPos
+			then (rootCFrame.Position - localPlayerPos).Magnitude <= PUFFER_TRIGGER_DISTANCE
+			else false
+		local targetMult = if nearby then PUFFER_MAX_SCALE else 1.0
+		local stiffness = if nearby then PUFFER_INFLATE_STIFFNESS else PUFFER_DEFLATE_STIFFNESS
+		local damping = if nearby then PUFFER_INFLATE_DAMPING else PUFFER_DEFLATE_DAMPING
+		local step = math.min(dt, 0.05)
+		local accel = (targetMult - visual.inflateMult) * stiffness - visual.inflateVel * damping
+		visual.inflateVel += accel * step
+		visual.inflateMult = math.clamp(visual.inflateMult + visual.inflateVel * step, 0.92, 1.58)
+		local desiredScale = visual.baseScale * visual.inflateMult
+		if math.abs(desiredScale - visual.appliedScale) > 0.004 then
+			visual.model:ScaleTo(desiredScale)
+			visual.appliedScale = desiredScale
+		end
+		if visual.inflateMult > 1.12 then
+			swimIntensity = 1.45
+		end
+	end
+
+	visual.root.CFrame = rootCFrame
+	CreatureModel.AnimateSwim(visual.joints, now * visual.tempo + visual.phase, now, visual.phase, swimIntensity)
+
+	if quirk == "Manta" then
+		local wingBeat = math.sin(now * 2.0 + visual.phase) * 0.45
+		local leftFin = visual.joints.LeftFin
+		local rightFin = visual.joints.RightFin
+		if leftFin then
+			leftFin.Transform = CFrame.Angles(0, 0, wingBeat)
+		end
+		if rightFin then
+			rightFin.Transform = CFrame.Angles(0, 0, -wingBeat)
+		end
+	elseif quirk == "Angler" then
+		local lure = visual.joints.Lure
+		if lure then
+			lure.Transform =
+				CFrame.Angles(math.sin(now * 2.6 + visual.phase) * 0.26, 0, math.cos(now * 1.9 + visual.phase) * 0.22)
+		end
+		local jaw = visual.joints.Jaw
+		if jaw then
+			local cycle = (now + visual.phase) % 4.2
+			local snapAngle = -0.08
+			if cycle < 0.18 then
+				snapAngle = -0.08 - (cycle / 0.18) * 0.44
+			elseif cycle < 0.30 then
+				local closeT = (cycle - 0.18) / 0.12
+				snapAngle = -0.52 + closeT * 0.50
+			end
+			jaw.Transform = CFrame.Angles(snapAngle, 0, 0)
+		end
+	end
 end
 
 -- Event VFX -----------------------------------------------------------------------------
@@ -530,6 +728,14 @@ local function flashAt(position: Vector3, color: Color3, size: number)
 	end)
 end
 
+local function isNearCamera(position: Vector3): boolean
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return false
+	end
+	return (position - camera.CFrame.Position).Magnitude <= EVENT_AUDIO_DISTANCE
+end
+
 local function onPondEvent(plot: number, kind: string, data: { [string]: any }?)
 	local view = views[plot]
 	if not view then
@@ -538,19 +744,36 @@ local function onPondEvent(plot: number, kind: string, data: { [string]: any }?)
 	if kind == "Starfall" then
 		local duration = if data and type(data.duration) == "number" then data.duration else 30
 		view.starfallUntil = os.clock() + duration
+		local pos = view.water.Position + Vector3.new(0, view.water.Size.Y / 2 + 4, 0)
+		FloatingText.Spawn(pos, "✨ STARFALL x2!", STARFALL_TEXT_COLOR, 1.35)
+		if isNearCamera(pos) then
+			AudioController.PlayAt("Blessing", pos)
+		end
 	elseif kind == "StaticSurge" then
 		local pond = ClientState.Ponds[plot]
 		local slot = if data then data.slot else nil
+		local surgePos: Vector3? = nil
 		if pond then
 			for _, fish in pond.fish do
 				local visual = view.fish[fish.uid]
 				if fish.slot == slot and visual then
-					flashAt(visual.root.Position, Color3.fromRGB(255, 244, 120), 3)
+					local pos = visual.root.Position
+					flashAt(pos, Color3.fromRGB(255, 244, 120), 3)
+					FloatingText.Spawn(pos + Vector3.new(0, 3.2, 0), "⚡ STATIC SURGE!", SURGE_TEXT_COLOR, 1.2)
+					surgePos = pos
 				end
 			end
 		end
+		if surgePos and isNearCamera(surgePos) then
+			AudioController.PlayAt("Blessing", surgePos)
+		end
 	elseif kind == "Blessing" then
-		flashAt(view.water.Position + Vector3.new(0, view.water.Size.Y / 2 + 2, 0), Color3.fromRGB(120, 255, 170), 6)
+		local pos = view.water.Position + Vector3.new(0, view.water.Size.Y / 2 + 2, 0)
+		flashAt(pos, Color3.fromRGB(120, 255, 170), 6)
+		FloatingText.Spawn(pos + Vector3.new(0, 2.2, 0), "✨ BLESSED!", BLESSING_TEXT_COLOR, 1.3)
+		if isNearCamera(pos) then
+			AudioController.PlayAt("Blessing", pos)
+		end
 	end
 end
 
@@ -563,6 +786,7 @@ function PondVisualController.Init()
 end
 
 function PondVisualController.Start()
+	styleAllExistingPondSigns()
 	ClientState.OnPond(applyPond)
 	Net.Event("PondEvent").OnClientEvent:Connect(onPondEvent)
 
@@ -573,11 +797,14 @@ function PondVisualController.Start()
 			return
 		end
 		local cameraPosition = camera.CFrame.Position
+		local localCharacter = Players.LocalPlayer.Character
+		local localRoot = if localCharacter then localCharacter:FindFirstChild("HumanoidRootPart") else nil
+		local localPlayerPos: Vector3? = if localRoot and localRoot:IsA("BasePart") then localRoot.Position else nil
 		local now = os.clock()
 		for _, view in views do
 			if (view.water.Position - cameraPosition).Magnitude <= ANIMATE_DISTANCE then
 				for _, visual in view.fish do
-					animateFish(view, visual, dt, now)
+					animateFish(view, visual, dt, now, localPlayerPos)
 				end
 			end
 		end
@@ -586,12 +813,41 @@ function PondVisualController.Start()
 	task.spawn(function()
 		local retryTimer = 0
 		local rippleTimer = 0
+		local localPlayer = Players.LocalPlayer
 		while true do
 			local dt = task.wait(0.15)
 			local now = os.clock()
+			local char = localPlayer.Character
+			local rootPart = if char then char:FindFirstChild("HumanoidRootPart") else nil
+			local playerPos: Vector3? = if rootPart and rootPart:IsA("BasePart") then rootPart.Position else nil
+
 			for _, view in views do
 				if view.starfallUntil > now then
 					spawnStar(view)
+				end
+
+				-- Periodic warm-gold income popups above creatures in the local player's own pond.
+				if view.ownerUserId == localPlayer.UserId then
+					local withinRange = if playerPos
+						then (view.water.Position - playerPos).Magnitude <= GOLD_TICK_DISTANCE
+						else false
+					for _, visual in view.fish do
+						if now >= visual.nextGoldTickAt then
+							if withinRange and visual.goldPerSec > 0 then
+								visual.nextGoldTickAt = now + GOLD_TICK_INTERVAL
+								local tickGold = math.max(1, visual.goldPerSec * GOLD_TICK_INTERVAL)
+								FloatingText.Spawn(
+									visual.root.Position + Vector3.new(0, 2.2, 0),
+									"+" .. Format.Number(tickGold) .. "g",
+									GOLD_TICK_COLOR,
+									0.9
+								)
+							else
+								local stagger = ((visual.slot * 1.13) % GOLD_TICK_INTERVAL) + 0.5
+								visual.nextGoldTickAt = now + stagger
+							end
+						end
+					end
 				end
 			end
 

@@ -49,10 +49,12 @@ local function rewardText(player: Player, def: QuestDef): string
 	return text
 end
 
-local function grant(player: Player, profile: Profile, def: QuestDef)
+local function grant(player: Player, profile: Profile, def: QuestDef, kind: "Guide" | "Daily")
 	-- Build the message before paying out, so it shows the amount actually granted.
 	local text = rewardText(player, def)
-	DataService.AddGold(player, rewardGoldFor(player, def))
+	local gold = rewardGoldFor(player, def)
+	DataService.AddGold(player, gold)
+	GameEvents.Fire(player, "QuestReward", 1, { questId = def.id, kind = kind, gold = gold })
 	local bait = def.rewardBait
 	if bait and Baits.Get(bait.id) then
 		profile.baits[bait.id] = math.min(MAX_BAIT_STACK, (profile.baits[bait.id] or 0) + bait.amount)
@@ -120,8 +122,10 @@ local function completeGuideSteps(player: Player, profile: Profile): boolean
 		if not step or (quests.counts[step.event] or 0) < step.goal then
 			break
 		end
-		grant(player, profile, step)
+		-- Advance before paying: grant fires QuestReward, which re-enters onEvent and
+		-- this loop, and must not see the same step as still open.
 		quests.step += 1
+		grant(player, profile, step, "Guide")
 		completed = true
 	end
 	return completed
@@ -148,7 +152,7 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 			entry.progress = math.min(entry.goal, advance(entry.progress, amount, def.absolute))
 			if entry.progress >= entry.goal then
 				entry.done = true
-				grant(player, profile, def)
+				grant(player, profile, def, "Daily")
 			end
 		end
 	end
@@ -169,7 +173,7 @@ local function tickEarnGold(player: Player, profile: Profile)
 			entry.progress = progress
 			if progress >= entry.goal then
 				entry.done = true
-				grant(player, profile, def)
+				grant(player, profile, def, "Daily")
 				DataService.MarkDirty(player)
 			elseif after ~= before then
 				DataService.MarkDirty(player)

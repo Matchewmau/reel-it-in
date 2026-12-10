@@ -287,6 +287,59 @@ local function drawPond(parent: GuiObject)
 	shape(parent, 16.6, 31.3, 1.6, 1.5, rgb(255, 244, 196), 0.8)
 end
 
+local function drawIndex(parent: GuiObject)
+	local outline = rgb(36, 20, 14)
+	local brassTop = rgb(255, 224, 108)
+	local brassBot = rgb(192, 132, 32)
+
+	-- Soft drop shadow underneath open logbook
+	shape(parent, 24, 29.5, 42, 29, rgb(14, 12, 16), 5, 0, 0.52)
+
+	-- Crimson silk bookmark ribbon peeking from bottom spine
+	shaded(parent, 26.8, 39.2, 4.4, 9.2, rgb(228, 66, 62), rgb(146, 26, 28), 1.0, outline, 1.1, 4)
+
+	-- Rich mahogany leather hardcover backing with brass corner clasps
+	shaded(parent, 24, 25.5, 40.5, 29.5, rgb(148, 72, 42), rgb(76, 34, 22), 4.2, outline, 1.8)
+	for _, corner in { { 6.2, 13.0 }, { 41.8, 13.0 }, { 6.2, 37.8 }, { 41.8, 37.8 } } do
+		shaded(parent, corner[1], corner[2], 5.2, 5.2, brassTop, brassBot, 1.4, outline, 1.0)
+	end
+
+	-- Stacked cream page-edge depth on bottom
+	shaded(parent, 24, 36.2, 36.4, 3.6, rgb(224, 204, 162), rgb(168, 142, 102), 1.4, outline, 1.0)
+
+	-- Left & right open parchment pages
+	shaded(parent, 14.6, 23.6, 17.6, 24.4, rgb(255, 246, 220), rgb(226, 206, 164), 2.4, rgb(92, 62, 36), 1.2)
+	shaded(parent, 33.4, 23.6, 17.6, 24.4, rgb(255, 246, 220), rgb(226, 206, 164), 2.4, rgb(92, 62, 36), 1.2)
+
+	-- Center spine crease shadow + binding stitch dots
+	shape(parent, 24.0, 23.8, 3.2, 24.6, rgb(124, 92, 58), 1.0, 0, 0.45)
+	shape(parent, 24.0, 23.8, 1.2, 25.0, rgb(64, 40, 24), 0.6, 0, 0.25)
+
+	-- Left page: nautical logbook entry lines + golden check pips
+	for row = 0, 3 do
+		local y = 16.4 + row * 4.4
+		shape(parent, 9.6, y, 2.2, 2.2, rgb(232, 174, 52), 1.1)
+		shape(parent, 16.2, y, 8.6, 1.5, rgb(126, 98, 68), 0.7, 0, 0.22)
+	end
+	shape(parent, 14.4, 32.8, 11.4, 1.3, rgb(146, 118, 86), 0.6, 0, 0.35)
+
+	-- Right page: bright golden fish silhouette emblem!
+	local fishInk = rgb(78, 44, 14)
+	-- Tail fin
+	shaded(parent, 29.0, 23.8, 5.6, 5.6, brassTop, brassBot, 1.2, fishInk, 1.1, 45)
+	-- Dorsal & ventral fins
+	shaded(parent, 34.4, 18.4, 5.0, 3.4, brassTop, brassBot, 1.4, fishInk, 1.0, -18)
+	shaded(parent, 34.2, 29.0, 4.4, 2.8, brassTop, brassBot, 1.2, fishInk, 1.0, 18)
+	-- Plump golden fish body
+	shaded(parent, 35.0, 23.8, 11.2, 8.2, rgb(255, 234, 126), rgb(214, 144, 28), 4.1, fishInk, 1.3)
+	-- Specular sheen + eye
+	shape(parent, 34.6, 21.6, 5.6, 1.8, WHITE, 0.9, -10, 0.32)
+	shape(parent, 37.8, 22.8, 2.1, 2.1, fishInk, 1.1)
+	shape(parent, 37.4, 22.4, 0.8, 0.8, WHITE, 0.4)
+	-- Golden sparkle star above fish
+	shape(parent, 38.6, 16.0, 2.2, 2.2, rgb(255, 222, 92), 0.5, 45)
+end
+
 local function drawShop(parent: GuiObject)
 	local dark = rgb(40, 20, 12)
 	-- Soft drop shadow + wooden booth frame
@@ -375,6 +428,31 @@ local function drawTravel(parent: GuiObject)
 	Kit.Stroke(innerRim, rgb(16, 36, 62), 1.8)
 end
 
+-- 7. SETTINGS: Brushed steel & brass 8-tooth nautical gear with recessed center hub.
+local function drawSettings(parent: GuiObject)
+	-- Soft drop shadow
+	shape(parent, 24, 27, 34, 34, rgb(12, 18, 28), 17, 0, 0.36)
+
+	-- 8 gear teeth formed from 4 crisp rotated bars (0, 45, 90, 135 deg)
+	local toothAngles = { 0, 45, 90, 135 }
+	for _, angle in toothAngles do
+		shaded(parent, 24, 24, 9.2, 36.5, rgb(218, 228, 240), rgb(112, 128, 150), 2.6, rgb(34, 44, 58), 1.5, angle)
+	end
+
+	-- Main circular steel body covering inner tooth roots
+	shaded(parent, 24, 24, 28.5, 28.5, rgb(228, 236, 246), rgb(124, 140, 162), 14.25, rgb(34, 44, 58), 1.6)
+
+	-- Warm nautical brass accent ring
+	shaded(parent, 24, 24, 19.5, 19.5, rgb(252, 214, 102), rgb(186, 124, 34), 9.75, rgb(76, 46, 12), 1.4)
+
+	-- Dark recessed axle hole
+	shaded(parent, 24, 24, 10.6, 10.6, rgb(34, 46, 66), rgb(16, 22, 34), 5.3, rgb(92, 62, 20), 1.3)
+
+	-- Specular metallic sheen highlights
+	shape(parent, 19.5, 16.5, 8.2, 3.0, WHITE, 1.5, -28, 0.45)
+	shape(parent, 29.0, 29.8, 5.0, 2.2, rgb(255, 242, 198), 1.1, -30, 0.36)
+end
+
 function DockArt.Draw(parent: GuiObject, tab: string)
 	if tab == "Backpack" then
 		drawBackpack(parent)
@@ -384,8 +462,12 @@ function DockArt.Draw(parent: GuiObject, tab: string)
 		drawBaits(parent)
 	elseif tab == "Pond" then
 		drawPond(parent)
+	elseif tab == "Index" then
+		drawIndex(parent)
 	elseif tab == "Shop" then
 		drawShop(parent)
+	elseif tab == "Settings" then
+		drawSettings(parent)
 	else
 		drawTravel(parent)
 	end

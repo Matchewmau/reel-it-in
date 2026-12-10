@@ -15,6 +15,7 @@ export type CreatureInstance = {
 	mutation: MutationId,
 	colossal: boolean,
 	caughtAt: number,
+	locked: boolean?,
 }
 
 export type RodState = {
@@ -51,6 +52,80 @@ export type BestCatch = {
 	mutation: MutationId,
 }
 
+export type DailyState = {
+	streak: number,
+	lastClaimAt: number,
+}
+
+export type DailyRewardPreview = {
+	day: number,
+	gold: number,
+	baitId: string?,
+	baitAmount: number?,
+	freeRodPull: boolean?,
+	label: string,
+}
+
+export type DailyView = {
+	streak: number,
+	canClaim: boolean,
+	nextClaimAt: number,
+	rewardPreview: { DailyRewardPreview },
+}
+
+export type IndexSpeciesStat = {
+	count: number,
+	bestWeight: number,
+	mutations: { [string]: boolean },
+}
+
+export type IndexSpeciesView = {
+	discovered: boolean,
+	count: number,
+	bestWeight: number,
+	mutations: { [string]: boolean },
+}
+
+export type IndexMilestoneRewardView = {
+	gold: number,
+	baitId: string?,
+	baitCount: number?,
+	luckBonus: number,
+	freeRodPull: boolean?,
+}
+
+export type IndexMilestoneView = {
+	id: string,
+	title: string,
+	description: string,
+	progress: number,
+	goal: number,
+	completed: boolean,
+	claimed: boolean,
+	reward: IndexMilestoneRewardView,
+}
+
+export type IndexView = {
+	discoveredCount: number,
+	totalSpecies: number,
+	permanentLuck: number,
+	species: { [string]: IndexSpeciesView },
+	milestones: { IndexMilestoneView },
+}
+
+export type PlayerSettings = {
+	masterVolume: number,
+	sfxVolume: number,
+	ambienceVolume: number,
+	sfxEnabled: boolean,
+	ambienceEnabled: boolean,
+	reducedMotion: boolean,
+	floatingGold: boolean,
+	waypointBeam: boolean,
+	rareBanners: boolean,
+	lowVfx: boolean,
+}
+
 -- Persisted player data (DataStore). Slot maps use string keys because
 -- DataStores and remotes both mangle sparse numeric keys.
 export type Profile = {
@@ -65,7 +140,7 @@ export type Profile = {
 	baits: { [string]: number },
 	equippedBait: string,
 	pity: { rod: number },
-	stats: { catches: number, heaviestKg: number, goldEarned: number },
+	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },
 	discovered: { [string]: boolean },
 	lastBlessAt: number,
 	lastSeen: number,
@@ -73,6 +148,10 @@ export type Profile = {
 	-- `counts` = lifetime totals per gameplay event; the guide chain reads them, so
 	-- anything a player did before a guide step unlocked still counts toward it.
 	quests: { day: number, daily: { QuestProgress }, step: number, counts: { [string]: number } },
+	daily: DailyState,
+	indexStats: { [string]: IndexSpeciesStat },
+	claimedIndexRewards: { [string]: boolean },
+	settings: PlayerSettings,
 }
 
 -- What the owning client receives over StateSync (profile + derived values).
@@ -86,8 +165,9 @@ export type Snapshot = {
 	baits: { [string]: number },
 	equippedBait: string,
 	pity: { rod: number },
-	stats: { catches: number, heaviestKg: number, goldEarned: number },
+	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },
 	discovered: { [string]: boolean },
+	settings: PlayerSettings,
 	-- Added by PondService
 	plot: number,
 	maxSlots: number,
@@ -100,6 +180,10 @@ export type Snapshot = {
 	-- Added by QuestService
 	quests: { QuestView },
 	questResetIn: number,
+	-- Added by DailyRewardService
+	daily: DailyView?,
+	-- Added by IndexService
+	index: IndexView?,
 }
 
 export type PondFish = {

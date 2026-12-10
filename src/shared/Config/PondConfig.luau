@@ -68,8 +68,10 @@ local GDD_SLOT_COSTS: { [number]: number } = {
 -- prices, while the GDD's own target is ~5-10 minutes for slot 4 alone. Rather
 -- than shrink the gold/sec numbers players see on every fish, all slot prices
 -- are multiplied by one factor, which preserves the GDD's price ratios.
--- Simulated starter-rod pacing at 150x: slot 4 ~6 min, 5 ~12 min, 6 ~24 min,
--- 7 ~50 min, 8 ~1h45m. Re-run the sim after changing this or any income value.
+-- Simulated starter-rod pacing at 150x (tools/sim/economy.luau, 2026-12-11): slot 4
+-- ~4 min, 5 ~8 min, 6 ~17 min, 7 ~35 min, 8 ~71 min. tools/sim/longhorizon.luau
+-- shows the whole Gold ladder is bought by ~1.3 h. Re-run both sims after changing
+-- this or any income value.
 PondConfig.PriceScale = 150
 
 local slotCosts: { [number]: number } = {}
@@ -113,6 +115,12 @@ PondConfig.Offline = {
 	Rate = 0.25,
 	MinSeconds = 120,
 }
+
+-- Passive income is paid every second but reported to GameEvents (and from there to
+-- AnalyticsService) in batches: AnalyticsService allows 120 + 20 x CCU calls a minute
+-- for the whole server, so one call per player per minute keeps the largest gold
+-- source visible on the Economy dashboard without crowding out other events.
+PondConfig.IncomeReportSeconds = 60
 
 -- Social --------------------------------------------------------------------------
 

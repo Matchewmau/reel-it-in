@@ -1,21 +1,35 @@
 --!strict
--- Small blocky world effects (splashes, sparkle bursts). Everything is a few
--- local, anchored, non-colliding cubes tweened and then destroyed: cheap, and
--- in keeping with the voxel look. Purely cosmetic and client-side.
+-- Client-side world VFX: particle-driven splashes & bursts (zero cube part spam),
+-- water ripples, dramatic rare-catch skybeams, and motion trail helpers.
+-- Strictly mobile-budgeted and purely cosmetic.
 
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
+export type TrailHandle = {
+	Trail: Trail,
+	A0: Attachment,
+	A1: Attachment,
+}
+
 local Effects = {}
 
 local FOLDER_NAME = "Effects"
-local WATER_COLORS = { Color3.fromRGB(236, 248, 255), Color3.fromRGB(150, 214, 255), Color3.fromRGB(86, 190, 236) }
+local ANCHOR_NAME = "EffectsAnchor"
+local SPARKLE_TEXTURE = "rbxasset://textures/particles/sparkles_main.dds"
+local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+local WATER_LIGHT = Color3.fromRGB(238, 250, 255)
+local WATER_MID = Color3.fromRGB(150, 214, 255)
+local WATER_DEEP = Color3.fromRGB(86, 190, 236)
 
-local rng = Random.new()
+local DEFAULT_SKYBEAM_DURATION = 4.0
+local DEFAULT_TRAIL_LIFETIME = 0.32
 
-local function folder(): Instance
+local cachedAnchor: Part? = nil
+
+local function getFolder(): Folder
 	local existing = Workspace:FindFirstChild(FOLDER_NAME)
-	if existing then
+	if existing and existing:IsA("Folder") then
 		return existing
 	end
 	local created = Instance.new("Folder")
@@ -24,131 +38,444 @@ local function folder(): Instance
 	return created
 end
 
-local function cube(size: number, color: Color3, position: Vector3, neon: boolean): Part
-	local part = Instance.new("Part")
-	part.Size = Vector3.one * size
-	part.Color = color
-	part.Material = if neon then Enum.Material.Neon else Enum.Material.SmoothPlastic
-	part.Anchored = true
-	part.CanCollide = false
-	part.CanQuery = false
-	part.CanTouch = false
-	part.CastShadow = false
-	part.CFrame = CFrame.new(position) * CFrame.Angles(rng:NextNumber(0, 6), rng:NextNumber(0, 6), 0)
-	part.Parent = folder()
-	return part
+-- Single shared invisible anchored Part hosting temporary world-space Attachments
+-- so Splash/Burst emit layered ParticleEmitters without spawning physical cube parts.
+local function getAnchor(): Part
+	if cachedAnchor and cachedAnchor.Parent ~= nil then
+		return cachedAnchor
+	end
+	local root = getFolder()
+	local existing = root:FindFirstChild(ANCHOR_NAME)
+	if existing and existing:IsA("Part") then
+		cachedAnchor = existing
+		return existing
+	end
+	local anchor = Instance.new("Part")
+	anchor.Name = ANCHOR_NAME
+	anchor.Size = Vector3.one
+	anchor.CFrame = CFrame.identity
+	anchor.Transparency = 1
+	anchor.Anchored = true
+	anchor.CanCollide = false
+	anchor.CanQuery = false
+	anchor.CanTouch = false
+	anchor.CastShadow = false
+	anchor.Parent = root
+	cachedAnchor = anchor
+	return anchor
+end
+
+local function createWorldAttachment(position: Vector3, cleanupAfter: number): Attachment
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "EffectPoint"
+	attachment.WorldPosition = position
+	attachment.Parent = getAnchor()
+	task.delay(cleanupAfter, function()
+		if attachment.Parent ~= nil then
+			attachment:Destroy()
+		end
+	end)
+	return attachment
 end
 
 -- Tweens a part and destroys it when the tween ends.
 local function fling(part: Part, info: TweenInfo, goal: { [string]: any })
 	local tween = TweenService:Create(part, info, goal)
 	tween.Completed:Once(function()
-		part:Destroy()
+		if part.Parent ~= nil then
+			part:Destroy()
+		end
 	end)
 	tween:Play()
 end
 
--- Droplets thrown up and outward, plus a ring spreading across the surface.
--- `scale` 1 suits a bobber; use 2-3 for a big fish breaking the surface.
-function Effects.Splash(position: Vector3, scale: number)
-	local drops = math.clamp(math.floor(6 + scale * 4), 6, 18)
-	for _ = 1, drops do
-		local angle = rng:NextNumber(0, math.pi * 2)
-		local reach = rng:NextNumber(1, 3) * scale
-		local height = rng:NextNumber(1.5, 4) * scale
-		local drop =
-			cube(rng:NextNumber(0.25, 0.5) * scale, WATER_COLORS[rng:NextInteger(1, #WATER_COLORS)], position, false)
-		local peak = position + Vector3.new(math.cos(angle) * reach * 0.6, height, math.sin(angle) * reach * 0.6)
-		local land = position + Vector3.new(math.cos(angle) * reach, -0.3, math.sin(angle) * reach)
-		local up = TweenService:Create(drop, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-			CFrame = CFrame.new(peak),
-		})
-		up.Completed:Once(function()
-			fling(drop, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-				CFrame = CFrame.new(land),
-				Transparency = 1,
-				Size = Vector3.one * 0.1,
-			})
-		end)
-		up:Play()
-	end
-
+local function makeRing(
+	name: string,
+	position: Vector3,
+	startDiameter: number,
+	thickness: number,
+	color: Color3,
+	material: Enum.Material,
+	startTransparency: number,
+	parent: Instance?
+): Part
 	local ring = Instance.new("Part")
+	ring.Name = name
 	ring.Shape = Enum.PartType.Cylinder
-	ring.Size = Vector3.new(0.15, 1.2 * scale, 1.2 * scale)
-	ring.CFrame = CFrame.new(position + Vector3.new(0, 0.1, 0)) * CFrame.Angles(0, 0, math.rad(90))
-	ring.Color = WATER_COLORS[1]
-	ring.Material = Enum.Material.SmoothPlastic
-	ring.Transparency = 0.35
+	ring.Size = Vector3.new(thickness, startDiameter, startDiameter)
+	ring.CFrame = CFrame.new(position) * CFrame.Angles(0, 0, math.rad(90))
+	ring.Color = color
+	ring.Material = material
+	ring.Transparency = startTransparency
 	ring.Anchored = true
 	ring.CanCollide = false
 	ring.CanQuery = false
 	ring.CanTouch = false
 	ring.CastShadow = false
-	ring.Parent = folder()
-	fling(ring, TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Size = Vector3.new(0.15, 6 * scale, 6 * scale),
+	ring.Parent = parent or getFolder()
+	return ring
+end
+
+-- Layered water droplet fountain + seafoam spray + expanding surface ring.
+-- `scale` 1 suits a bobber; use 2-3 for a big fish breaking the surface.
+function Effects.Splash(position: Vector3, scale: number)
+	local s = math.clamp(scale, 0.4, 5)
+	local attachment = createWorldAttachment(position + Vector3.new(0, 0.15, 0), 0.9)
+
+	local droplets = Instance.new("ParticleEmitter")
+	droplets.Name = "SplashDroplets"
+	droplets.EmissionDirection = Enum.NormalId.Top
+	droplets.Orientation = Enum.ParticleOrientation.VelocityParallel
+	droplets.Squash = NumberSequence.new(0.45)
+	droplets.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, WATER_LIGHT),
+		ColorSequenceKeypoint.new(0.55, WATER_MID),
+		ColorSequenceKeypoint.new(1, WATER_DEEP),
+	})
+	droplets.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.28 * s),
+		NumberSequenceKeypoint.new(0.7, 0.2 * s),
+		NumberSequenceKeypoint.new(1, 0.04 * s),
+	})
+	droplets.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.08),
+		NumberSequenceKeypoint.new(0.75, 0.3),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	droplets.Speed = NumberRange.new(10 * s, 20 * s)
+	droplets.SpreadAngle = Vector2.new(38, 38)
+	droplets.Acceleration = Vector3.new(0, -48, 0)
+	droplets.Lifetime = NumberRange.new(0.38, 0.68)
+	droplets.LightEmission = 0.2
+	droplets.Rate = 0
+	droplets.Parent = attachment
+	droplets:Emit(math.clamp(math.floor(10 + s * 4), 10, 18))
+
+	local foam = Instance.new("ParticleEmitter")
+	foam.Name = "SplashFoam"
+	foam.Texture = SMOKE_TEXTURE
+	foam.EmissionDirection = Enum.NormalId.Top
+	foam.Color = ColorSequence.new(WATER_LIGHT, WATER_MID)
+	foam.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.45 * s),
+		NumberSequenceKeypoint.new(1, 1.8 * s),
+	})
+	foam.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.48),
+		NumberSequenceKeypoint.new(0.6, 0.72),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	foam.Speed = NumberRange.new(2.2 * s, 5.2 * s)
+	foam.SpreadAngle = Vector2.new(75, 75)
+	foam.Drag = 4.5
+	foam.RotSpeed = NumberRange.new(-60, 60)
+	foam.Lifetime = NumberRange.new(0.3, 0.55)
+	foam.LightEmission = 0.15
+	foam.Rate = 0
+	foam.Parent = attachment
+	foam:Emit(math.clamp(math.floor(4 + s * 2), 4, 6))
+
+	local ring = makeRing(
+		"SplashRing",
+		position + Vector3.new(0, 0.08, 0),
+		1.1 * s,
+		0.1,
+		WATER_LIGHT,
+		Enum.Material.SmoothPlastic,
+		0.32
+	)
+	fling(ring, TweenInfo.new(0.58, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.04, 6.2 * s, 6.2 * s),
 		Transparency = 1,
 	})
 end
 
--- Glowing cubes bursting outward + a fast shockwave ring: catches, rare reveals, blessings.
+-- Layered glowing star sparkles + radial streak sparks + crisp neon shockwave ring.
+-- Used for catches, rare reveals, and pond blessings.
 function Effects.Burst(position: Vector3, color: Color3, scale: number)
-	local count = math.clamp(math.floor(8 + scale * 4), 8, 20)
-	for _ = 1, count do
-		local direction = Vector3.new(rng:NextNumber(-1, 1), rng:NextNumber(-0.2, 1), rng:NextNumber(-1, 1))
-		if direction.Magnitude < 0.05 then
-			direction = Vector3.yAxis
-		end
-		local spark = cube(rng:NextNumber(0.2, 0.45) * scale, color, position, true)
-		fling(spark, TweenInfo.new(rng:NextNumber(0.45, 0.8), Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-			CFrame = CFrame.new(position + direction.Unit * rng:NextNumber(2, 5) * scale),
-			Transparency = 1,
-			Size = Vector3.one * 0.08,
-		})
-	end
+	local s = math.clamp(scale, 0.4, 5)
+	local attachment = createWorldAttachment(position, 0.95)
+	local brightTint = color:Lerp(Color3.new(1, 1, 1), 0.55)
 
-	local ring = Instance.new("Part")
-	ring.Name = "BurstRing"
-	ring.Shape = Enum.PartType.Cylinder
-	ring.Size = Vector3.new(0.14, 0.9 * scale, 0.9 * scale)
-	ring.CFrame = CFrame.new(position) * CFrame.Angles(0, 0, math.rad(90))
-	ring.Color = color
-	ring.Material = Enum.Material.Neon
-	ring.Transparency = 0.25
-	ring.Anchored = true
-	ring.CanCollide = false
-	ring.CanQuery = false
-	ring.CanTouch = false
-	ring.CastShadow = false
-	ring.Parent = folder()
-	fling(ring, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Size = Vector3.new(0.05, 6.2 * scale, 6.2 * scale),
+	local sparkles = Instance.new("ParticleEmitter")
+	sparkles.Name = "BurstSparkles"
+	sparkles.Texture = SPARKLE_TEXTURE
+	sparkles.Color = ColorSequence.new(brightTint, color)
+	sparkles.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.48 * s),
+		NumberSequenceKeypoint.new(0.45, 0.36 * s),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	sparkles.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.7, 0.25),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	sparkles.Speed = NumberRange.new(7 * s, 16 * s)
+	sparkles.SpreadAngle = Vector2.new(180, 180)
+	sparkles.Drag = 4.5
+	sparkles.RotSpeed = NumberRange.new(-180, 180)
+	sparkles.Lifetime = NumberRange.new(0.42, 0.78)
+	sparkles.LightEmission = 1
+	sparkles.LightInfluence = 0
+	sparkles.Rate = 0
+	sparkles.Parent = attachment
+	sparkles:Emit(math.clamp(math.floor(10 + s * 4), 10, 18))
+
+	local streaks = Instance.new("ParticleEmitter")
+	streaks.Name = "BurstStreaks"
+	streaks.Orientation = Enum.ParticleOrientation.VelocityParallel
+	streaks.Squash = NumberSequence.new(1.1)
+	streaks.Color = ColorSequence.new(Color3.new(1, 1, 1), color)
+	streaks.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.2 * s),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	streaks.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.05),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	streaks.Speed = NumberRange.new(12 * s, 22 * s)
+	streaks.SpreadAngle = Vector2.new(180, 180)
+	streaks.Drag = 6
+	streaks.Lifetime = NumberRange.new(0.24, 0.46)
+	streaks.LightEmission = 1
+	streaks.LightInfluence = 0
+	streaks.Rate = 0
+	streaks.Parent = attachment
+	streaks:Emit(math.clamp(math.floor(4 + s * 2), 4, 6))
+
+	local ring = makeRing("BurstRing", position, 0.9 * s, 0.14, color, Enum.Material.Neon, 0.2)
+	fling(ring, TweenInfo.new(0.36, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.05, 6.4 * s, 6.4 * s),
 		Transparency = 1,
 	})
 end
 
 -- Lightweight single expanding translucent cylinder ring on the water surface
--- (no flying cube parts, cheap for ambient rain/pond ripples).
+-- (cheap for ambient rain/pond ripples).
 function Effects.Ripple(position: Vector3, scale: number, color: Color3?)
-	local ring = Instance.new("Part")
-	ring.Name = "Ripple"
-	ring.Shape = Enum.PartType.Cylinder
-	ring.Size = Vector3.new(0.08, 0.55 * scale, 0.55 * scale)
-	ring.CFrame = CFrame.new(position + Vector3.new(0, 0.05, 0)) * CFrame.Angles(0, 0, math.rad(90))
-	ring.Color = color or WATER_COLORS[1]
-	ring.Material = Enum.Material.SmoothPlastic
-	ring.Transparency = 0.45
-	ring.Anchored = true
-	ring.CanCollide = false
-	ring.CanQuery = false
-	ring.CanTouch = false
-	ring.CastShadow = false
-	ring.Parent = folder()
+	local ring = makeRing(
+		"Ripple",
+		position + Vector3.new(0, 0.05, 0),
+		0.55 * scale,
+		0.08,
+		color or WATER_LIGHT,
+		Enum.Material.SmoothPlastic,
+		0.45
+	)
 	fling(ring, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Size = Vector3.new(0.04, 3.4 * scale, 3.4 * scale),
 		Transparency = 1,
 	})
+end
+
+-- Dramatic vertical rarity skybeam + expanding surface ring + rising sparkles
+-- for Epic+/Mythic/Colossal rare catch server spectacles. Auto-destroyed after `duration`.
+function Effects.Skybeam(position: Vector3, color: Color3, duration: number?, scale: number?)
+	local dur = math.max(duration or DEFAULT_SKYBEAM_DURATION, 0.8)
+	local s = math.clamp(scale or 1, 0.5, 3)
+	local beamHeight = 140
+
+	local container = Instance.new("Folder")
+	container.Name = "Skybeam"
+	container.Parent = getFolder()
+
+	local beamCenter = position + Vector3.new(0, beamHeight * 0.5, 0)
+
+	local outer = Instance.new("Part")
+	outer.Name = "OuterBeam"
+	outer.Shape = Enum.PartType.Cylinder
+	outer.Size = Vector3.new(beamHeight, 0.4 * s, 0.4 * s)
+	outer.CFrame = CFrame.new(beamCenter) * CFrame.Angles(0, 0, math.rad(90))
+	outer.Color = color
+	outer.Material = Enum.Material.Neon
+	outer.Transparency = 0.3
+	outer.Anchored = true
+	outer.CanCollide = false
+	outer.CanQuery = false
+	outer.CanTouch = false
+	outer.CastShadow = false
+	outer.Parent = container
+
+	local core = Instance.new("Part")
+	core.Name = "InnerBeam"
+	core.Shape = Enum.PartType.Cylinder
+	core.Size = Vector3.new(beamHeight, 0.2 * s, 0.2 * s)
+	core.CFrame = CFrame.new(beamCenter) * CFrame.Angles(0, 0, math.rad(90))
+	core.Color = color:Lerp(Color3.new(1, 1, 1), 0.65)
+	core.Material = Enum.Material.Neon
+	core.Transparency = 0.08
+	core.Anchored = true
+	core.CanCollide = false
+	core.CanQuery = false
+	core.CanTouch = false
+	core.CastShadow = false
+	core.Parent = container
+
+	-- Snap-in swell then graceful narrow & fade.
+	local swellTime = math.min(0.24, dur * 0.15)
+	local holdTime = math.max(0.15, dur * 0.45)
+	local fadeTime = math.max(0.3, dur - swellTime - holdTime)
+
+	TweenService:Create(outer, TweenInfo.new(swellTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Size = Vector3.new(beamHeight, 3.6 * s, 3.6 * s),
+		Transparency = 0.25,
+	}):Play()
+	TweenService:Create(core, TweenInfo.new(swellTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Size = Vector3.new(beamHeight, 1.3 * s, 1.3 * s),
+		Transparency = 0.06,
+	}):Play()
+
+	-- Base anchor for PointLight + rising rarity sparkles.
+	local base = Instance.new("Part")
+	base.Name = "BeamBase"
+	base.Size = Vector3.one
+	base.CFrame = CFrame.new(position + Vector3.new(0, 1.5, 0))
+	base.Transparency = 1
+	base.Anchored = true
+	base.CanCollide = false
+	base.CanQuery = false
+	base.CanTouch = false
+	base.CastShadow = false
+	base.Parent = container
+
+	local light = Instance.new("PointLight")
+	light.Color = color
+	light.Range = 24 * s
+	light.Brightness = 2.4
+	light.Shadows = false
+	light.Parent = base
+
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Name = "BeamSparkles"
+	emitter.Texture = SPARKLE_TEXTURE
+	emitter.EmissionDirection = Enum.NormalId.Top
+	emitter.Color = ColorSequence.new(Color3.new(1, 1, 1), color)
+	emitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.55 * s),
+		NumberSequenceKeypoint.new(0.7, 0.35 * s),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	emitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.75, 0.35),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	emitter.Speed = NumberRange.new(12, 24)
+	emitter.SpreadAngle = Vector2.new(16, 16)
+	emitter.RotSpeed = NumberRange.new(-140, 140)
+	emitter.Lifetime = NumberRange.new(0.8, 1.4)
+	emitter.LightEmission = 1
+	emitter.LightInfluence = 0
+	emitter.Rate = 18
+	emitter.Parent = base
+	emitter:Emit(14)
+
+	-- Double expanding ground/water shockwave rings.
+	local ring1 = makeRing(
+		"BeamRing",
+		position + Vector3.new(0, 0.12, 0),
+		1.4 * s,
+		0.16,
+		color,
+		Enum.Material.Neon,
+		0.15,
+		container
+	)
+	fling(ring1, TweenInfo.new(0.75, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.05, 13 * s, 13 * s),
+		Transparency = 1,
+	})
+	task.delay(0.24, function()
+		if container.Parent == nil then
+			return
+		end
+		local ring2 = makeRing(
+			"BeamRingEcho",
+			position + Vector3.new(0, 0.1, 0),
+			1.2 * s,
+			0.12,
+			color:Lerp(Color3.new(1, 1, 1), 0.4),
+			Enum.Material.Neon,
+			0.3,
+			container
+		)
+		fling(ring2, TweenInfo.new(0.85, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = Vector3.new(0.04, 10 * s, 10 * s),
+			Transparency = 1,
+		})
+	end)
+
+	task.delay(swellTime + holdTime, function()
+		if container.Parent == nil then
+			return
+		end
+		emitter.Enabled = false
+		local fadeInfo = TweenInfo.new(fadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		TweenService:Create(outer, fadeInfo, {
+			Size = Vector3.new(beamHeight, 0.15, 0.15),
+			Transparency = 1,
+		}):Play()
+		TweenService:Create(core, fadeInfo, {
+			Size = Vector3.new(beamHeight, 0.05, 0.05),
+			Transparency = 1,
+		}):Play()
+		TweenService:Create(light, fadeInfo, { Brightness = 0 }):Play()
+	end)
+
+	task.delay(dur, function()
+		if container.Parent ~= nil then
+			container:Destroy()
+		end
+	end)
+end
+
+-- Attaches a crisp glowing Trail + Attachment pair to any BasePart (rod tips,
+-- leaping fish, starfall comets). Caller owns destruction of the returned instances.
+function Effects.AttachTrail(
+	parent: BasePart,
+	offsetA: Vector3,
+	offsetB: Vector3,
+	color: Color3,
+	lifetime: number?
+): TrailHandle
+	local a0 = Instance.new("Attachment")
+	a0.Name = "TrailA0"
+	a0.Position = offsetA
+	a0.Parent = parent
+
+	local a1 = Instance.new("Attachment")
+	a1.Name = "TrailA1"
+	a1.Position = offsetB
+	a1.Parent = parent
+
+	local trail = Instance.new("Trail")
+	trail.Name = "EffectTrail"
+	trail.Attachment0 = a0
+	trail.Attachment1 = a1
+	trail.Color = ColorSequence.new(color:Lerp(Color3.new(1, 1, 1), 0.35), color)
+	trail.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.15),
+		NumberSequenceKeypoint.new(0.65, 0.55),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	trail.WidthScale = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(1, 0.05),
+	})
+	trail.LightEmission = 0.85
+	trail.LightInfluence = 0
+	trail.FaceCamera = true
+	trail.Lifetime = lifetime or DEFAULT_TRAIL_LIFETIME
+	trail.MinLength = 0.1
+	trail.Parent = parent
+
+	return {
+		Trail = trail,
+		A0 = a0,
+		A1 = a1,
+	}
 end
 
 return Effects

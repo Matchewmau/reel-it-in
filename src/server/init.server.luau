@@ -14,14 +14,20 @@ local Services = script.Services
 -- Order matters for Start(): DataService fires profile-loaded callbacks that the
 -- other services register during Init().
 local ordered: { { Init: () -> (), Start: () -> () } } = {
+	require(Services.LiveConfigService),
+	require(Services.SocialBonusService),
 	require(Services.WeatherService),
 	require(Services.PondService),
+	require(Services.IndexService),
 	require(Services.FishingService),
 	require(Services.GachaService),
 	require(Services.TravelService),
 	require(Services.QuestService),
+	require(Services.DailyRewardService),
 	require(Services.BestCatchService),
+	require(Services.LeaderboardService),
 	require(Services.ShowcaseService),
+	require(Services.AnalyticsBridgeService),
 	require(Services.DevService),
 	require(Services.DataService),
 }

@@ -22,6 +22,8 @@ local Rarities = require(Shared.Config.Rarities)
 
 local CreatureModel = require(script.Parent.Parent.Visual.CreatureModel)
 local Effects = require(script.Parent.Parent.Visual.Effects)
+local HighlightPool = require(script.Parent.Parent.Visual.HighlightPool)
+local AudioController = require(script.Parent.AudioController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
 
 type Held = {
@@ -32,11 +34,16 @@ type Held = {
 	from: Vector3?, -- where it leapt from, if it was just caught
 	arrived: boolean,
 	phase: number,
+	leapTrail: Effects.TrailHandle?,
+	posedArms: boolean,
 }
 
-local BIG_LENGTH = 5 -- studs: longer than this is carried overhead
+local BIG_LENGTH = 5 -- studs: >= this is carried overhead
 local LEAP_TIME = 0.75 -- seconds for a fresh catch to fly from the water to the hands
 local LEAP_ARC = 7 -- peak height of that leap, studs
+local LEAP_TRAIL_LIFETIME = 0.32
+local LEAP_TRAIL_WATER_COLOR = Color3.fromRGB(170, 236, 255)
+local BIG_SPLASH_WEIGHT_RATIO = 2.5
 local FLOP_TEMPO = 11 -- tail-beat speed while held
 local FLOP_INTENSITY = 1.5 -- how hard it thrashes compared with swimming
 local CARD_DISTANCE = 70
@@ -60,16 +67,80 @@ local function toMutation(value: any): Types.MutationId
 	return "Normal"
 end
 
+local function setJointTransform(joint: Instance?, transform: CFrame)
+	if joint and (joint:IsA("Motor6D") or joint:IsA("AnimationConstraint")) then
+		(joint :: any).Transform = transform
+	end
+end
+
+local function resetArms(character: Model)
+	local rightUpper = character:FindFirstChild("RightUpperArm")
+	local leftUpper = character:FindFirstChild("LeftUpperArm")
+	local rightLower = character:FindFirstChild("RightLowerArm")
+	local leftLower = character:FindFirstChild("LeftLowerArm")
+	if rightUpper or leftUpper then
+		setJointTransform(rightUpper and rightUpper:FindFirstChild("RightShoulder"), CFrame.identity)
+		setJointTransform(leftUpper and leftUpper:FindFirstChild("LeftShoulder"), CFrame.identity)
+		setJointTransform(rightLower and rightLower:FindFirstChild("RightElbow"), CFrame.identity)
+		setJointTransform(leftLower and leftLower:FindFirstChild("LeftElbow"), CFrame.identity)
+		return
+	end
+	local torso = character:FindFirstChild("Torso")
+	if torso then
+		local r6Right = torso:FindFirstChild("Right Shoulder") or torso:FindFirstChild("RightShoulder")
+		local r6Left = torso:FindFirstChild("Left Shoulder") or torso:FindFirstChild("LeftShoulder")
+		setJointTransform(r6Right, CFrame.identity)
+		setJointTransform(r6Left, CFrame.identity)
+	end
+end
+
+local function cleanupLeapTrail(entry: Held, immediate: boolean)
+	local trailHandle = entry.leapTrail
+	if not trailHandle then
+		return
+	end
+	entry.leapTrail = nil
+	trailHandle.Trail.Enabled = false
+	if immediate then
+		if trailHandle.Trail.Parent ~= nil then
+			trailHandle.Trail:Destroy()
+		end
+		if trailHandle.A0.Parent ~= nil then
+			trailHandle.A0:Destroy()
+		end
+		if trailHandle.A1.Parent ~= nil then
+			trailHandle.A1:Destroy()
+		end
+	else
+		task.delay(LEAP_TRAIL_LIFETIME + 0.05, function()
+			if trailHandle.Trail.Parent ~= nil then
+				trailHandle.Trail:Destroy()
+			end
+			if trailHandle.A0.Parent ~= nil then
+				trailHandle.A0:Destroy()
+			end
+			if trailHandle.A1.Parent ~= nil then
+				trailHandle.A1:Destroy()
+			end
+		end)
+	end
+end
+
 local function destroy(player: Player)
 	local existing = held[player]
 	if existing then
+		HighlightPool.Release("hold_" .. player.UserId)
+		cleanupLeapTrail(existing, true)
+		if existing.posedArms and player.Character then
+			resetArms(player.Character)
+		end
 		existing.built.model:Destroy()
 		held[player] = nil
 	end
 end
 
 local function addCard(built: CreatureModel.Built, weight: number, mutation: Types.MutationId, size: Vector3)
-	local info = Rarities.Info[built.species.rarity]
+	local info = Rarities.Get(built.species.rarity)
 	local weightRatio = weight / built.species.baseWeight
 	local isColossal = weightRatio >= Creatures.Weight.ColossalMinRatio
 
@@ -133,42 +204,24 @@ local function addCard(built: CreatureModel.Built, weight: number, mutation: Typ
 	notchStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	notchStroke.Parent = notch
 
-	-- Sparkle accents matching HUD design.jpeg
-	local sparkleRight = Instance.new("TextLabel")
-	sparkleRight.Name = "SparkleRight"
-	sparkleRight.BackgroundTransparency = 1
-	sparkleRight.Position = UDim2.fromScale(0.87, 0.04)
-	sparkleRight.Size = UDim2.fromScale(0.11, 0.42)
-	sparkleRight.Font = Enum.Font.GothamBold
-	sparkleRight.Text = "✦"
-	sparkleRight.TextScaled = true
-	sparkleRight.TextColor3 = Color3.fromRGB(255, 240, 178)
-	sparkleRight.ZIndex = 4
-	sparkleRight.Parent = card
-
-	local sparkleLeft = Instance.new("TextLabel")
-	sparkleLeft.Name = "SparkleLeft"
-	sparkleLeft.BackgroundTransparency = 1
-	sparkleLeft.Position = UDim2.fromScale(0.03, 0.14)
-	sparkleLeft.Size = UDim2.fromScale(0.08, 0.3)
-	sparkleLeft.Font = Enum.Font.GothamBold
-	sparkleLeft.Text = "·"
-	sparkleLeft.TextScaled = true
-	sparkleLeft.TextColor3 = Color3.fromRGB(255, 244, 200)
-	sparkleLeft.ZIndex = 4
-	sparkleLeft.Parent = card
+	local isRareOrBetter = Rarities.IsAtLeast(built.species.rarity, "Rare")
+	local isSpecial = isColossal or isRareOrBetter or mutation ~= "Normal"
 
 	local nameLabel = Instance.new("TextLabel")
 	nameLabel.Name = "SpeciesName"
 	nameLabel.BackgroundTransparency = 1
-	nameLabel.Position = UDim2.fromScale(0.06, 0.08)
-	nameLabel.Size = UDim2.fromScale(0.88, 0.44)
+	nameLabel.Position = UDim2.fromScale(0.05, 0.08)
+	nameLabel.Size = UDim2.fromScale(0.9, 0.44)
 	nameLabel.Font = Enum.Font.GothamBlack
-	nameLabel.Text = built.species.name
+	nameLabel.Text = if isSpecial then `★ {built.species.name} ★` else built.species.name
 	nameLabel.TextScaled = true
-	nameLabel.TextColor3 = if isColossal then COLOSSAL_GOLD else Color3.fromRGB(255, 252, 244)
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Center
+	nameLabel.TextColor3 = if isColossal
+		then COLOSSAL_GOLD
+		elseif isRareOrBetter then info.color:Lerp(Color3.fromRGB(255, 252, 244), 0.35)
+		else Color3.fromRGB(255, 252, 244)
 	nameLabel.TextStrokeColor3 = Color3.fromRGB(10, 14, 22)
-	nameLabel.TextStrokeTransparency = 0.25
+	nameLabel.TextStrokeTransparency = 0.2
 	nameLabel.ZIndex = 3
 	nameLabel.Parent = card
 
@@ -207,13 +260,38 @@ local function create(player: Player, seq: number, speciesId: string, weight: nu
 	addCard(built, weight, mutation, size)
 
 	local from: Vector3? = nil
+	local leapTrail: Effects.TrailHandle? = nil
+	local rarityColor = Rarities.Get(built.species.rarity).color
 	if player:GetAttribute("HeldFromCatch") == true then
 		from = FishingVisualController.GetRecentCastPoint(player, 2)
 		if from then
-			Effects.Splash(from, 2.2)
+			local weightRatio = weight / built.species.baseWeight
+			local isBigSplash = weightRatio >= BIG_SPLASH_WEIGHT_RATIO
+			Effects.Splash(from, if isBigSplash then 2.7 else 2.2)
+			AudioController.PlayAt(if isBigSplash then "SplashBig" else "SplashSmall", from)
+
+			local body = built.model:FindFirstChild("Body")
+			local trailPart: BasePart = if body and body:IsA("BasePart") then body else built.root
+			local halfSpan = math.clamp(size.Y * 0.35, 0.35, 1.35)
+			local trailColor = if Rarities.IsAtLeast(built.species.rarity, "Rare")
+				then LEAP_TRAIL_WATER_COLOR:Lerp(rarityColor, 0.45)
+				else LEAP_TRAIL_WATER_COLOR
+			leapTrail = Effects.AttachTrail(
+				trailPart,
+				Vector3.new(0, halfSpan, 0),
+				Vector3.new(0, -halfSpan, 0),
+				trailColor,
+				LEAP_TRAIL_LIFETIME
+			)
 		end
 	end
+
 	built.model.Parent = container
+
+	if Rarities.IsAtLeast(built.species.rarity, "Rare") or mutation ~= "Normal" then
+		HighlightPool.Acquire("hold_" .. player.UserId, built.model, rarityColor, rarityColor, 0.78, 0.15, "Flex")
+	end
+
 	return {
 		seq = seq,
 		built = built,
@@ -222,21 +300,46 @@ local function create(player: Player, seq: number, speciesId: string, weight: nu
 		from = from,
 		arrived = from == nil,
 		phase = (player.UserId % 628) / 100,
+		leapTrail = leapTrail,
+		posedArms = false,
 	}
 end
 
--- Raises both arms toward the fish. Runs after the Animator each frame, so it
--- overrides only these two joints and stops the moment the fish is put away.
-local function poseArms(character: Model, overhead: boolean)
-	local angle = if overhead then math.rad(165) else math.rad(80)
-	for _, side in { "Right", "Left" } do
-		local upperArm = character:FindFirstChild(side .. "UpperArm")
-		local shoulder = upperArm and upperArm:FindFirstChild(side .. "Shoulder")
-		-- Classic rigs join limbs with Motor6D; newer avatars use AnimationConstraint.
-		-- Both take the same Transform.
-		if shoulder and (shoulder:IsA("Motor6D") or shoulder:IsA("AnimationConstraint")) then
-			(shoulder :: any).Transform = CFrame.Angles(angle, 0, 0)
+-- Two-hand procedural arm posing: cradles small catches (< 5 studs) at chest
+-- height, hoists trophy fish (>= 5 studs) overhead. Supports both Motor6D and
+-- AnimationConstraint joints on R15 and R6 avatars.
+local function poseArms(character: Model, overhead: boolean, now: number, phase: number)
+	local bob = math.sin(now * 5 + phase) * math.rad(2)
+	local rightUpper = character:FindFirstChild("RightUpperArm")
+	local leftUpper = character:FindFirstChild("LeftUpperArm")
+	local rightLower = character:FindFirstChild("RightLowerArm")
+	local leftLower = character:FindFirstChild("LeftLowerArm")
+	if rightUpper or leftUpper then
+		local rightShoulder = rightUpper and rightUpper:FindFirstChild("RightShoulder")
+		local leftShoulder = leftUpper and leftUpper:FindFirstChild("LeftShoulder")
+		local rightElbow = rightLower and rightLower:FindFirstChild("RightElbow")
+		local leftElbow = leftLower and leftLower:FindFirstChild("LeftElbow")
+		if overhead then
+			setJointTransform(rightShoulder, CFrame.Angles(math.rad(162) + bob, 0, math.rad(14)))
+			setJointTransform(leftShoulder, CFrame.Angles(math.rad(162) + bob, 0, math.rad(-14)))
+			setJointTransform(rightElbow, CFrame.Angles(math.rad(16), 0, 0))
+			setJointTransform(leftElbow, CFrame.Angles(math.rad(16), 0, 0))
+		else
+			setJointTransform(rightShoulder, CFrame.Angles(math.rad(58) + bob, 0, math.rad(-18)))
+			setJointTransform(leftShoulder, CFrame.Angles(math.rad(58) + bob, 0, math.rad(18)))
+			setJointTransform(rightElbow, CFrame.Angles(math.rad(56), 0, 0))
+			setJointTransform(leftElbow, CFrame.Angles(math.rad(56), 0, 0))
 		end
+		return
+	end
+
+	local torso = character:FindFirstChild("Torso")
+	if torso then
+		local angle = (if overhead then math.rad(162) else math.rad(76)) + bob
+		local rightShoulder = torso:FindFirstChild("Right Shoulder") or torso:FindFirstChild("RightShoulder")
+		local leftShoulder = torso:FindFirstChild("Left Shoulder") or torso:FindFirstChild("LeftShoulder")
+		setJointTransform(rightShoulder, CFrame.Angles(0, 0, angle))
+		setJointTransform(leftShoulder, CFrame.Angles(0, 0, -angle))
 	end
 end
 
@@ -252,7 +355,7 @@ local function update(player: Player, entry: Held, now: number)
 	end
 
 	-- Carried sideways (the fish's length across the body), head to the player's left.
-	local overhead = entry.built.length > BIG_LENGTH
+	local overhead = entry.built.length >= BIG_LENGTH
 	local carry
 	if overhead then
 		carry = root.CFrame * CFrame.new(0, 3.6 + entry.size.Y / 2, 0) * CFrame.Angles(0, math.rad(90), 0)
@@ -275,14 +378,16 @@ local function update(player: Player, entry: Held, now: number)
 			return
 		end
 		entry.arrived = true
-		Effects.Burst(carry.Position, Rarities.Info[entry.built.species.rarity].color, 1.2)
+		cleanupLeapTrail(entry, false)
+		Effects.Burst(carry.Position, Rarities.Get(entry.built.species.rarity).color, 1.2)
 	end
 
 	-- A little struggle so it reads as alive, not a prop.
 	local wiggle = CFrame.Angles(0, math.sin(now * 5 + entry.phase) * 0.08, math.sin(now * 3.2 + entry.phase) * 0.06)
 	entry.built.root.CFrame = carry * wiggle
 	CreatureModel.AnimateSwim(entry.built.joints, now * FLOP_TEMPO + entry.phase, now, entry.phase, FLOP_INTENSITY)
-	poseArms(character, overhead)
+	poseArms(character, overhead, now, entry.phase)
+	entry.posedArms = true
 end
 
 function HoldVisualController.Init()

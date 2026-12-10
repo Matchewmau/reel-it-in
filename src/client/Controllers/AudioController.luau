@@ -1,0 +1,551 @@
+--!strict
+-- Centralized audio controller for Reel It In.
+-- Manages SoundGroup mixing buses, 2D and spatial 3D one-shot playback with pitch
+-- randomization, voice budget caps, persistent dynamic loops, and world ambience.
+
+local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
+local Audio = require(Shared.Config.Audio)
+
+type SoundDef = Audio.SoundDef
+type SoundGroupName = Audio.SoundGroupName
+
+type OneShotRecord = {
+	sound: Sound,
+	cleanup: () -> (),
+}
+
+type LoopRecord = {
+	sound: Sound,
+}
+
+local AudioController = {}
+
+local rng = Random.new()
+local soundGroups: { [string]: SoundGroup } = {}
+local activeOneShots: { OneShotRecord } = {}
+local activeLoops: { [string]: LoopRecord } = {}
+local spatialAmbienceInstances: { Instance } = {}
+
+local isMuted = false
+local rainSound: Sound? = nil
+local weatherConnection: RBXScriptConnection? = nil
+local mapAddedConnection: RBXScriptConnection? = nil
+local mapRemovedConnection: RBXScriptConnection? = nil
+local initialized = false
+
+-- Hierarchy & Group Helpers -------------------------------------------------------------
+
+local function ensureSoundGroups()
+	if initialized then
+		return
+	end
+	initialized = true
+
+	-- Master SoundGroup
+	local masterDef = Audio.GetGroup("Master")
+	local masterGroup = SoundService:FindFirstChild(masterDef.name)
+	if not masterGroup or not masterGroup:IsA("SoundGroup") then
+		masterGroup = Instance.new("SoundGroup")
+		masterGroup.Name = masterDef.name
+		masterGroup.Volume = masterDef.volume
+		masterGroup.Parent = SoundService
+	end
+	soundGroups[masterDef.name] = masterGroup :: SoundGroup
+
+	-- Sub-buses
+	for groupName, groupDef in Audio.SoundGroups do
+		if groupName == "Master" then
+			continue
+		end
+		local existing = masterGroup:FindFirstChild(groupName)
+		if not existing or not existing:IsA("SoundGroup") then
+			existing = Instance.new("SoundGroup")
+			existing.Name = groupName
+			existing.Volume = groupDef.volume
+			existing.Parent = masterGroup
+		end
+		soundGroups[groupName] = existing :: SoundGroup
+	end
+end
+
+local function getSoundGroup(name: SoundGroupName): SoundGroup
+	ensureSoundGroups()
+	return soundGroups[name] or soundGroups.SFX or soundGroups.Master
+end
+
+local function getTerrain(): Instance
+	local terrain = Workspace:FindFirstChildOfClass("Terrain")
+	return terrain or Workspace
+end
+
+-- Ambience Landmark Setup ---------------------------------------------------------------
+
+local function clearSpatialAmbience()
+	for _, inst in spatialAmbienceInstances do
+		pcall(function()
+			if inst:IsA("Sound") then
+				inst:Stop()
+			end
+			inst:Destroy()
+		end)
+	end
+	table.clear(spatialAmbienceInstances)
+end
+
+local function setupSpatialAmbience(map: Instance)
+	clearSpatialAmbience()
+
+	-- 1. Freshwater Waterfall Ambience
+	local fallsDef = Audio.Get("AmbienceWaterfall")
+	if fallsDef then
+		local fallsPart: BasePart? = nil
+		local cliffs = map:FindFirstChild("Cliffs")
+		local theFalls = (if cliffs then cliffs:FindFirstChild("TheFalls") else nil) or map:FindFirstChild("TheFalls")
+		if theFalls then
+			local foam = theFalls:FindFirstChild("Foam")
+			local cascade = theFalls:FindFirstChild("Cascade")
+			if foam and foam:IsA("BasePart") then
+				fallsPart = foam
+			elseif cascade and cascade:IsA("BasePart") then
+				fallsPart = cascade
+			elseif theFalls:IsA("BasePart") then
+				fallsPart = theFalls
+			end
+		end
+
+		if not fallsPart then
+			-- Fallback to freshwater fishing zone
+			local fishingZones = map:FindFirstChild("FishingZones")
+			if fishingZones then
+				for _, zone in fishingZones:GetChildren() do
+					if zone:IsA("BasePart") and zone:GetAttribute("Biome") == "Freshwater" then
+						fallsPart = zone
+						break
+					end
+				end
+			end
+		end
+
+		if fallsPart then
+			local sound = Instance.new("Sound")
+			sound.Name = "Spatial_Waterfall"
+			sound.SoundId = fallsDef.soundId
+			sound.Volume = fallsDef.volume
+			sound.PlaybackSpeed = fallsDef.pitchMin
+			sound.Looped = true
+			sound.RollOffMode = Enum.RollOffMode.InverseTapered
+			sound.RollOffMinDistance = fallsDef.rollOffMin or Audio.VoiceBudget.defaultRollOffMin
+			sound.RollOffMaxDistance = fallsDef.rollOffMax or Audio.VoiceBudget.defaultRollOffMax
+			sound.SoundGroup = getSoundGroup(fallsDef.group)
+			sound.Parent = fallsPart
+			pcall(function()
+				sound:Play()
+			end)
+			table.insert(spatialAmbienceInstances, sound)
+		end
+	end
+
+	-- 2. Saltwater Abyss Ambience
+	local abyssDef = Audio.Get("AmbienceAbyss")
+	if abyssDef then
+		local abyssPart: BasePart? = nil
+		local abyss = map:FindFirstChild("Abyss")
+		if abyss then
+			local foam = abyss:FindFirstChild("Foam")
+			local waterfall = abyss:FindFirstChild("Waterfall")
+			if foam and foam:IsA("BasePart") then
+				abyssPart = foam
+			elseif waterfall and waterfall:IsA("BasePart") then
+				abyssPart = waterfall
+			elseif abyss:IsA("BasePart") then
+				abyssPart = abyss
+			end
+		end
+
+		if not abyssPart then
+			-- Fallback to saltwater fishing zone
+			local fishingZones = map:FindFirstChild("FishingZones")
+			if fishingZones then
+				for _, zone in fishingZones:GetChildren() do
+					if zone:IsA("BasePart") and zone:GetAttribute("Biome") == "Saltwater" then
+						abyssPart = zone
+						break
+					end
+				end
+			end
+		end
+
+		if abyssPart then
+			local sound = Instance.new("Sound")
+			sound.Name = "Spatial_Abyss"
+			sound.SoundId = abyssDef.soundId
+			sound.Volume = abyssDef.volume
+			sound.PlaybackSpeed = abyssDef.pitchMin
+			sound.Looped = true
+			sound.RollOffMode = Enum.RollOffMode.InverseTapered
+			sound.RollOffMinDistance = abyssDef.rollOffMin or Audio.VoiceBudget.defaultRollOffMin
+			sound.RollOffMaxDistance = abyssDef.rollOffMax or Audio.VoiceBudget.defaultRollOffMax
+			sound.SoundGroup = getSoundGroup(abyssDef.group)
+			sound.Parent = abyssPart
+			pcall(function()
+				sound:Play()
+			end)
+			table.insert(spatialAmbienceInstances, sound)
+		end
+	end
+
+	-- 3. Pond Water Ambience
+	local pondDef = Audio.Get("AmbiencePond")
+	if pondDef then
+		local pondsFolder = map:FindFirstChild("Ponds")
+		if pondsFolder then
+			for _, pond in pondsFolder:GetChildren() do
+				local water = pond:FindFirstChild("Water")
+				if water and water:IsA("BasePart") then
+					local sound = Instance.new("Sound")
+					sound.Name = "Spatial_Pond"
+					sound.SoundId = pondDef.soundId
+					sound.Volume = pondDef.volume
+					sound.PlaybackSpeed = pondDef.pitchMin
+					sound.Looped = true
+					sound.RollOffMode = Enum.RollOffMode.InverseTapered
+					sound.RollOffMinDistance = pondDef.rollOffMin or Audio.VoiceBudget.defaultRollOffMin
+					sound.RollOffMaxDistance = pondDef.rollOffMax or Audio.VoiceBudget.defaultRollOffMax
+					sound.SoundGroup = getSoundGroup(pondDef.group)
+					sound.Parent = water
+					pcall(function()
+						sound:Play()
+					end)
+					table.insert(spatialAmbienceInstances, sound)
+				end
+			end
+		end
+	end
+end
+
+-- Lifecycle -----------------------------------------------------------------------------
+
+function AudioController.Init()
+	ensureSoundGroups()
+end
+
+function AudioController.Start()
+	ensureSoundGroups()
+
+	-- Weather Ambience Rain Loop (2D, crossfaded on weather change)
+	local rainDef = Audio.Get("AmbienceRain")
+	if rainDef then
+		local rain = Instance.new("Sound")
+		rain.Name = "AmbienceRain"
+		rain.SoundId = rainDef.soundId
+		rain.Looped = true
+		rain.SoundGroup = getSoundGroup(rainDef.group)
+		rain.Parent = SoundService
+
+		local initialWeather = Workspace:GetAttribute("Weather")
+		local weatherKey = if typeof(initialWeather) == "string" then initialWeather else "Clear"
+		rain.Volume = Audio.WeatherRainVolumes[weatherKey] or 0.0
+
+		pcall(function()
+			rain:Play()
+		end)
+		rainSound = rain
+
+		if weatherConnection then
+			weatherConnection:Disconnect()
+		end
+		weatherConnection = Workspace:GetAttributeChangedSignal("Weather"):Connect(function()
+			local current = Workspace:GetAttribute("Weather")
+			local currentKey = if typeof(current) == "string" then current else "Clear"
+			local targetVolume = Audio.WeatherRainVolumes[currentKey] or 0.0
+			if rainSound then
+				local tween = TweenService:Create(
+					rainSound,
+					TweenInfo.new(Audio.WeatherCrossfadeTime, Enum.EasingStyle.Linear),
+					{ Volume = targetVolume }
+				)
+				tween:Play()
+			end
+		end)
+	end
+
+	-- Spatial Ambience from Map Landmarks
+	local existingMap = Workspace:FindFirstChild("Map")
+	if existingMap then
+		setupSpatialAmbience(existingMap)
+	end
+
+	if mapAddedConnection then
+		mapAddedConnection:Disconnect()
+	end
+	mapAddedConnection = Workspace.ChildAdded:Connect(function(child)
+		if child.Name == "Map" then
+			setupSpatialAmbience(child)
+		end
+	end)
+
+	if mapRemovedConnection then
+		mapRemovedConnection:Disconnect()
+	end
+	mapRemovedConnection = Workspace.ChildRemoved:Connect(function(child)
+		if child.Name == "Map" then
+			clearSpatialAmbience()
+		end
+	end)
+end
+
+-- Voice Budget & One-Shot Playback ------------------------------------------------------
+
+local function enforceVoiceCap()
+	while #activeOneShots >= Audio.VoiceBudget.maxOneShots do
+		local oldest = table.remove(activeOneShots, 1)
+		if oldest then
+			oldest.cleanup()
+		end
+	end
+end
+
+function AudioController.Play(eventName: string, pitchScale: number?, volumeScale: number?)
+	local def = Audio.Get(eventName)
+	if not def then
+		return
+	end
+
+	ensureSoundGroups()
+	enforceVoiceCap()
+
+	local pitch = rng:NextNumber(def.pitchMin, def.pitchMax) * (pitchScale or 1.0)
+	local volume = def.volume * (volumeScale or 1.0)
+
+	local sound = Instance.new("Sound")
+	sound.Name = eventName
+	sound.SoundId = def.soundId
+	sound.Volume = volume
+	sound.PlaybackSpeed = pitch
+	sound.Looped = false
+	sound.SoundGroup = getSoundGroup(def.group)
+	sound.Parent = SoundService
+
+	local cleaned = false
+	local function cleanup()
+		if cleaned then
+			return
+		end
+		cleaned = true
+		for i = #activeOneShots, 1, -1 do
+			if activeOneShots[i].sound == sound then
+				table.remove(activeOneShots, i)
+				break
+			end
+		end
+		pcall(function()
+			sound:Stop()
+		end)
+		sound:Destroy()
+	end
+
+	sound.Ended:Once(cleanup)
+	local timeout = if sound.TimeLength > 0
+		then math.max(Audio.VoiceBudget.fallbackDuration, sound.TimeLength + 1.0)
+		else Audio.VoiceBudget.fallbackDuration
+	task.delay(timeout, cleanup)
+
+	local ok = pcall(function()
+		sound:Play()
+	end)
+	if not ok then
+		cleanup()
+		return
+	end
+
+	table.insert(activeOneShots, { sound = sound, cleanup = cleanup })
+end
+
+function AudioController.PlayAt(eventName: string, position: Vector3, pitchScale: number?, volumeScale: number?)
+	local def = Audio.Get(eventName)
+	if not def then
+		return
+	end
+
+	ensureSoundGroups()
+	enforceVoiceCap()
+
+	local pitch = rng:NextNumber(def.pitchMin, def.pitchMax) * (pitchScale or 1.0)
+	local volume = def.volume * (volumeScale or 1.0)
+
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "AudioEmitter_" .. eventName
+	attachment.WorldPosition = position
+	attachment.Parent = getTerrain()
+
+	local sound = Instance.new("Sound")
+	sound.Name = eventName
+	sound.SoundId = def.soundId
+	sound.Volume = volume
+	sound.PlaybackSpeed = pitch
+	sound.Looped = false
+	sound.RollOffMode = Enum.RollOffMode.InverseTapered
+	sound.RollOffMinDistance = def.rollOffMin or Audio.VoiceBudget.defaultRollOffMin
+	sound.RollOffMaxDistance = def.rollOffMax or Audio.VoiceBudget.defaultRollOffMax
+	sound.SoundGroup = getSoundGroup(def.group)
+	sound.Parent = attachment
+
+	local cleaned = false
+	local function cleanup()
+		if cleaned then
+			return
+		end
+		cleaned = true
+		for i = #activeOneShots, 1, -1 do
+			if activeOneShots[i].sound == sound then
+				table.remove(activeOneShots, i)
+				break
+			end
+		end
+		pcall(function()
+			sound:Stop()
+		end)
+		attachment:Destroy()
+	end
+
+	sound.Ended:Once(cleanup)
+	local timeout = if sound.TimeLength > 0
+		then math.max(Audio.VoiceBudget.fallbackDuration, sound.TimeLength + 1.0)
+		else Audio.VoiceBudget.fallbackDuration
+	task.delay(timeout, cleanup)
+
+	local ok = pcall(function()
+		sound:Play()
+	end)
+	if not ok then
+		cleanup()
+		return
+	end
+
+	table.insert(activeOneShots, { sound = sound, cleanup = cleanup })
+end
+
+-- Persistent Looping Sounds -------------------------------------------------------------
+
+function AudioController.StartLoop(key: string, eventName: string, pitch: number?, volume: number?)
+	AudioController.StopLoop(key)
+
+	local def = Audio.Get(eventName)
+	if not def then
+		return
+	end
+
+	ensureSoundGroups()
+
+	local sound = Instance.new("Sound")
+	sound.Name = "Loop_" .. key
+	sound.SoundId = def.soundId
+	sound.Looped = true
+	sound.PlaybackSpeed = pitch or def.pitchMin
+	sound.Volume = volume or def.volume
+	sound.SoundGroup = getSoundGroup(def.group)
+	sound.Parent = SoundService
+
+	pcall(function()
+		sound:Play()
+	end)
+
+	activeLoops[key] = {
+		sound = sound,
+	}
+end
+
+function AudioController.SetLoopPitch(key: string, pitch: number)
+	local loop = activeLoops[key]
+	if loop and loop.sound then
+		loop.sound.PlaybackSpeed = pitch
+	end
+end
+
+function AudioController.StopLoop(key: string)
+	local loop = activeLoops[key]
+	if loop then
+		activeLoops[key] = nil
+		pcall(function()
+			loop.sound:Stop()
+		end)
+		loop.sound:Destroy()
+	end
+end
+
+-- Volume & Mute Controls ----------------------------------------------------------------
+
+function AudioController.SetMuted(muted: boolean)
+	ensureSoundGroups()
+	isMuted = muted
+	local master = soundGroups.Master
+	if master then
+		master.Volume = if muted then 0 else (Audio.GetGroup("Master").volume or 1.0)
+	end
+end
+
+function AudioController.IsMuted(): boolean
+	return isMuted
+end
+
+function AudioController.ApplySettings(settings: {
+	masterVolume: number?,
+	sfxVolume: number?,
+	ambienceVolume: number?,
+	sfxEnabled: boolean?,
+	ambienceEnabled: boolean?,
+})
+	ensureSoundGroups()
+	local masterVol = if type(settings.masterVolume) == "number"
+		then math.clamp(settings.masterVolume, 0, 1)
+		else (if isMuted then 0 else 1)
+	isMuted = masterVol <= 0.001
+	local master = soundGroups.Master
+	if master then
+		master.Volume = masterVol
+	end
+
+	local sfxVol = if type(settings.sfxVolume) == "number"
+		then math.clamp(settings.sfxVolume, 0, 1)
+		elseif settings.sfxEnabled == false then 0
+		else 1
+	local sfx = soundGroups.SFX
+	if sfx then
+		sfx.Volume = Audio.GetGroup("SFX").volume * sfxVol
+	end
+	local ui = soundGroups.UI
+	if ui then
+		ui.Volume = Audio.GetGroup("UI").volume * sfxVol
+	end
+
+	local ambVol = if type(settings.ambienceVolume) == "number"
+		then math.clamp(settings.ambienceVolume, 0, 1)
+		elseif settings.ambienceEnabled == false then 0
+		else 1
+	local amb = soundGroups.Ambience
+	if amb then
+		amb.Volume = Audio.GetGroup("Ambience").volume * ambVol
+	end
+	local music = soundGroups.Music
+	if music then
+		music.Volume = Audio.GetGroup("Music").volume * ambVol
+	end
+end
+
+-- Convenience Helpers -------------------------------------------------------------------
+
+function AudioController.PlayCatchRarity(rarity: string, position: Vector3?)
+	local eventName = Audio.CatchRarityMap[rarity] or "CatchCommon"
+	if position then
+		AudioController.PlayAt(eventName, position)
+	else
+		AudioController.Play(eventName)
+	end
+end
+
+return AudioController

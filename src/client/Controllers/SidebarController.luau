@@ -10,6 +10,7 @@ local Format = require(Shared.Util.Format)
 local Creatures = require(Shared.Config.Creatures)
 local Rarities = require(Shared.Config.Rarities)
 local ClientState = require(script.Parent.Parent.ClientState)
+local AudioController = require(script.Parent.AudioController)
 local Kit = require(script.Parent.Parent.UI.Kit)
 
 local WIDTH = 282
@@ -40,10 +41,16 @@ local bestList: Frame
 local bestPanel: Frame
 local resetLabel: TextLabel
 local toggle: TextButton
+local desktopCollapseBtn: TextButton
 local scroll: ScrollingFrame
 local openQuests = 0
 local collapsed = false
+local desktopCollapsed = false
+local hasBestCatches = false
 local compact = false
+local hasHydratedQuests = false
+local previousDoneById: { [string]: boolean } = {}
+local previousGuideId: string? = nil
 
 local function clearRows(frame: Frame)
 	for _, child in frame:GetChildren() do
@@ -59,7 +66,7 @@ local function section(
 	title: string,
 	order: number,
 	edge: Color3
-): (Frame, Frame, TextLabel)
+): (Frame, Frame, TextLabel, Frame)
 	local panel = Kit.Frame({
 		Name = name,
 		BackgroundColor3 = Color3.fromRGB(58, 70, 88),
@@ -79,8 +86,8 @@ local function section(
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = panel,
 	})
-	Kit.Padding(content, 5, 5)
-	Kit.List(content, Enum.FillDirection.Vertical, 3)
+	Kit.Padding(content, 8, 8)
+	Kit.List(content, Enum.FillDirection.Vertical, 6)
 
 	local header = Kit.Frame({
 		Name = "Header",
@@ -128,21 +135,45 @@ local function section(
 	})
 	Kit.Corner(list, 5)
 	Kit.Stroke(list, INK, 1)
-	Kit.Padding(list, 5, 5)
-	Kit.List(list, Enum.FillDirection.Vertical, 5)
-	return panel, list, note
+	Kit.Padding(list, 8, 8)
+	Kit.List(list, Enum.FillDirection.Vertical, 8)
+	return panel, list, note, header
 end
 
 local function updateToggle()
 	toggle.Visible = compact
 	scroll.Visible = not compact or not collapsed
-	toggle.Text = if collapsed then `QUESTS  ({openQuests})  +` else "CLOSE QUESTS  −"
+	toggle.Text = if collapsed then `QUESTS  ({openQuests})  +` else "CLOSE QUESTS  -"
+	if desktopCollapseBtn then
+		desktopCollapseBtn.Visible = not compact
+		desktopCollapseBtn.Text = if desktopCollapsed then "+" else "-"
+	end
+	if resetLabel then
+		resetLabel.Size = UDim2.new(0.48, if compact then -10 else -34, 1, 0)
+	end
+	local hideDesktopBody = (not compact) and desktopCollapsed
+	if questList then
+		questList.Visible = not hideDesktopBody
+	end
+	if bestPanel then
+		bestPanel.Visible = hasBestCatches and not hideDesktopBody
+	end
 end
 
 local function renderQuests(quests: { Types.QuestView })
 	clearRows(questList)
 	openQuests = 0
+	local completedAny = false
+	local nextDoneById: { [string]: boolean } = {}
+	local currentGuideId: string? = nil
 	for index, quest in quests do
+		nextDoneById[quest.id] = quest.done
+		if quest.kind == "Guide" then
+			currentGuideId = quest.id
+		end
+		if hasHydratedQuests and quest.done and previousDoneById[quest.id] == false then
+			completedAny = true
+		end
 		if not quest.done then
 			openQuests += 1
 		end
@@ -160,8 +191,8 @@ local function renderQuests(quests: { Types.QuestView })
 			if isGuide and not quest.done then Color3.fromRGB(134, 104, 46) else Color3.fromRGB(36, 48, 66),
 			1
 		)
-		Kit.Padding(row, 8, 6)
-		Kit.List(row, Enum.FillDirection.Vertical, 3)
+		Kit.Padding(row, 10, 8)
+		Kit.List(row, Enum.FillDirection.Vertical, 4)
 
 		local title = quest.title
 		if isGuide then
@@ -238,12 +269,22 @@ local function renderQuests(quests: { Types.QuestView })
 			})
 		end
 	end
+	if hasHydratedQuests and previousGuideId ~= nil and currentGuideId ~= previousGuideId then
+		completedAny = true
+	end
+	previousDoneById = nextDoneById
+	previousGuideId = currentGuideId
+	hasHydratedQuests = true
+	if completedAny then
+		AudioController.Play("QuestComplete")
+	end
 	updateToggle()
 end
 
 local function renderBest(catches: { Types.BestCatch })
 	clearRows(bestList)
-	bestPanel.Visible = #catches > 0
+	hasBestCatches = #catches > 0
+	bestPanel.Visible = hasBestCatches and not ((not compact) and desktopCollapsed)
 	for index, entry in catches do
 		local species = Creatures.Get(entry.speciesId)
 		local isSelf = entry.userId == Players.LocalPlayer.UserId
@@ -331,11 +372,13 @@ end
 function SidebarController.Init()
 	local gui = Kit.ScreenGui("Sidebar", 5)
 	local scale = Kit.AutoScale(gui)
+	compact = Kit.IsCompact()
+	collapsed = compact
 	local column = Kit.Frame({
 		Name = "Column",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(14, 12),
-		Size = UDim2.new(0, WIDTH + 8, 1, -160),
+		Position = UDim2.fromOffset(if compact then 10 else 20, if compact then 10 else 16),
+		Size = UDim2.new(0, WIDTH + 8, 1, -164),
 		Parent = gui,
 	})
 
@@ -370,11 +413,32 @@ function SidebarController.Init()
 	scroll.CanvasSize = UDim2.fromOffset(0, 0)
 	scroll.Parent = column
 	Kit.Padding(scroll, 3, 3)
-	local layout = Kit.List(scroll, Enum.FillDirection.Vertical, 8)
+	local layout = Kit.List(scroll, Enum.FillDirection.Vertical, 10)
 
-	local _, quests, reset = section(scroll, "Quests", "ACTIVE QUESTS", 1, BRASS)
+	local _, quests, reset, questHeader = section(scroll, "Quests", "ACTIVE QUESTS", 1, BRASS)
 	questList = quests
 	resetLabel = reset
+
+	desktopCollapseBtn = Kit.Button({
+		Name = "DesktopCollapse",
+		Text = "-",
+		Font = Kit.FontHeavy,
+		TextSize = 16,
+		TextColor3 = Color3.new(1, 1, 1),
+		TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -4, 0.5, 0),
+		Size = UDim2.fromOffset(22, 22),
+		ZIndex = questHeader.ZIndex + 2,
+		Parent = questHeader,
+	})
+	Kit.Corner(desktopCollapseBtn, 5)
+	Kit.Gradient(desktopCollapseBtn, Color3.fromRGB(78, 94, 118), Color3.fromRGB(34, 44, 62))
+	Kit.Stroke(desktopCollapseBtn, BRASS, 1.3)
+	Kit.TextStroke(desktopCollapseBtn, INK, 1.2)
+	Kit.HoverScale(desktopCollapseBtn, 1.08)
+
 	local best, bestRows = section(scroll, "BestCatches", "SERVER BEST CATCHES", 2, STEEL_EDGE)
 	bestPanel = best
 	bestList = bestRows
@@ -386,6 +450,7 @@ function SidebarController.Init()
 			compact = newCompact
 			collapsed = compact
 		end
+		column.Position = UDim2.fromOffset(if compact then 10 else 20, if compact then 10 else 16)
 		local top = if compact then 52 else 0
 		local available = math.max(0, column.AbsoluteSize.Y / scale.Scale - top)
 		local height = math.min(available, layout.AbsoluteContentSize.Y / scale.Scale + 8)
@@ -393,6 +458,11 @@ function SidebarController.Init()
 		scroll.Size = UDim2.new(1, 0, 0, height)
 		updateToggle()
 	end
+	desktopCollapseBtn.Activated:Connect(function()
+		desktopCollapsed = not desktopCollapsed
+		updateToggle()
+		resize()
+	end)
 	column:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
 	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(resize)
 	scale:GetPropertyChangedSignal("Scale"):Connect(resize)

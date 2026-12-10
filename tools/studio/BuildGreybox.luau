@@ -177,9 +177,19 @@ local function label(parent, name, text, face, textColor)
 	text_.BackgroundTransparency = 1
 	text_.Font = Enum.Font.GothamBlack
 	text_.TextScaled = true
+	text_.TextWrapped = true
 	text_.TextColor3 = textColor or Color3.new(1, 1, 1)
 	text_.Text = text
 	text_.Parent = gui
+	-- Derive UDim via UDim2 so headless Lune dryruns (which expose UDim2) stay compatible.
+	local pad = UDim2.fromScale(0.08, 0.1)
+	local padding = Instance.new("UIPadding")
+	padding.Name = "SignPadding"
+	padding.PaddingLeft = pad.X
+	padding.PaddingRight = pad.X
+	padding.PaddingTop = pad.Y
+	padding.PaddingBottom = pad.Y
+	padding.Parent = text_
 	return text_
 end
 
@@ -641,9 +651,10 @@ spawn.Size = Vector3.new(10, 1, 10)
 spawn.CFrame = CFrame.new(0, 0.5, 10)
 spawn.Anchored = true
 spawn.Neutral = true
-spawn.Color = COLOR.Stone
+spawn.Color = Color3.fromRGB(204, 186, 146)
 spawn.Material = Enum.Material.SmoothPlastic
 spawn.TopSurface = Enum.SurfaceType.Smooth
+spawn.CastShadow = false
 spawn.Parent = hub
 partCount += 1
 
