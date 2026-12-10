@@ -23,6 +23,13 @@ Net.Events = {
 	"Notify", -- (text: string, kind: string?) toast for one player
 	"Announce", -- (text: string, rarity: string?, userId: number?) server-wide banner
 	"BestCatches", -- (catches: { Types.BestCatch }) server best catches board
+	-- Phase 2.4/2.5 (SocialController): (kind: string, data: { [string]: any })
+	--   "Spectacle"     all clients: Mythic/Colossal catch { userId, rarity, colossal, radius, riders }
+	--   "StormSummoned" all clients: co-op Storm { names, biome, duration }
+	--   "OptInMoment"   one client: a good moment to offer notification opt-in { reason }
+	--   "Route"         one client: launchData route on join { destination }
+	--   "Referral"      one client: referral status / reward { role, gold?, baitId?, baitAmount?, name? }
+	"Social",
 }
 
 -- Client -> server
@@ -55,6 +62,7 @@ Net.Functions = {
 	"ClaimIndexReward",
 	"EquipBestPond",
 	"SaveSettings",
+	"NotifyOptIn", -- (action: "Shown" | "Accepted" | "Declined") -> { ok } opt-in card result (Phase 2.5)
 }
 
 -- QA-only request, created by the server only when it is running inside Studio

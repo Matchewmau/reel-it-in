@@ -592,6 +592,9 @@ do
 	)
 end
 
+-- 7. Social bonuses, co-op storms, referral, notifications (Phase 2.4 / 2.5) -----------------
+failures += require("./social").Run()
+
 print(if failures == 0 then "\nAll config checks passed." else `\n{failures} config check(s) FAILED.`)
 if failures > 0 then
 	error("config self-test failed")

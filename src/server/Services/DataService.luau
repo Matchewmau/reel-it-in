@@ -115,6 +115,9 @@ local function defaultProfile(): Profile
 		indexStats = {},
 		claimedIndexRewards = {},
 		settings = defaultSettings(),
+		-- Phase 2.4/2.5: referral (ReferralService) and notification opt-in (NotificationService)
+		referral = { referredBy = 0, inviteeRewarded = false, inviterRewards = 0, credited = {} },
+		notify = { promptedAt = 0 },
 	}
 end
 
@@ -154,6 +157,35 @@ local function reconcile(profile: Profile)
 	end
 	if type(profile.claimedIndexRewards) ~= "table" then
 		profile.claimedIndexRewards = {}
+	end
+	-- Phase 2.4/2.5: repair the referral / notify tables field by field (the top-level
+	-- loop above only adds them when missing entirely).
+	do
+		local referral: any = target.referral
+		if type(referral) ~= "table" then
+			referral = {}
+			target.referral = referral
+		end
+		if type(referral.referredBy) ~= "number" or referral.referredBy ~= referral.referredBy then
+			referral.referredBy = 0
+		end
+		if type(referral.inviteeRewarded) ~= "boolean" then
+			referral.inviteeRewarded = false
+		end
+		if type(referral.inviterRewards) ~= "number" or referral.inviterRewards ~= referral.inviterRewards then
+			referral.inviterRewards = 0
+		end
+		if type(referral.credited) ~= "table" then
+			referral.credited = {}
+		end
+		local notify: any = target.notify
+		if type(notify) ~= "table" then
+			notify = {}
+			target.notify = notify
+		end
+		if type(notify.promptedAt) ~= "number" or notify.promptedAt ~= notify.promptedAt then
+			notify.promptedAt = 0
+		end
 	end
 	-- Migrations go here: if profile.version < 2 then ... end
 	profile.version = PROFILE_VERSION
@@ -506,6 +538,13 @@ end
 -- Immediate save (used after Robux purchases). Returns success.
 function DataService.SaveNow(player: Player): boolean
 	return saveProfile(player, false)
+end
+
+-- Phase 2.4/2.5: true when profiles really persist (not Studio's in-memory mode), so
+-- services with their own DataStores (referral pending rewards, notification log)
+-- follow the same "Studio tests never touch real data" rule. Valid after Init.
+function DataService.IsPersistent(): boolean
+	return store ~= nil and not forceMock
 end
 
 function DataService.Init()

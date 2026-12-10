@@ -126,6 +126,19 @@ export type PlayerSettings = {
 	lowVfx: boolean,
 }
 
+-- Phase 2.4: Friend Referral System state (ReferralService).
+export type ReferralState = {
+	referredBy: number, -- inviter's UserId from GetJoinData().ReferredByPlayerId; 0 = not referred
+	inviteeRewarded: boolean, -- this account's one-time invitee reward was paid
+	inviterRewards: number, -- referral rewards collected as an inviter (capped, Social.Referral)
+	credited: { [string]: boolean }, -- invitee UserIds (as strings) already paid out to this inviter
+}
+
+-- Phase 2.5: Experience Notifications opt-in state (NotificationService).
+export type NotifyState = {
+	promptedAt: number, -- os.time() the opt-in card was last shown; 0 = never
+}
+
 -- Persisted player data (DataStore). Slot maps use string keys because
 -- DataStores and remotes both mangle sparse numeric keys.
 export type Profile = {
@@ -155,6 +168,9 @@ export type Profile = {
 	indexStats: { [string]: IndexSpeciesStat },
 	claimedIndexRewards: { [string]: boolean },
 	settings: PlayerSettings,
+	-- Phase 2.4/2.5
+	referral: ReferralState,
+	notify: NotifyState,
 }
 
 -- What the owning client receives over StateSync (profile + derived values).

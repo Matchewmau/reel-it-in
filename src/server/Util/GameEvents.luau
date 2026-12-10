@@ -32,6 +32,12 @@
 --   AutoSell     1      { gold, speciesId }  a catch overflowed the backpack and the cheapest
 --                                     unlocked creature was sold. Deliberately not "Sell":
 --                                     quests and the FirstSell funnel step count player choices only
+--   ReferralReward 1    { role, gold, baitId?, inviteeId?, inviterId? }   role = "Inviter" | "Invitee";
+--                                     Friend Referral System payout on the invitee's first catch (Phase 2.4)
+--   StormSummon  anglers { biome }    3+ anglers in one zone summoned a Storm (fired for each of them)
+--   RideAlong    1      { rarity, colossal, catcherId }   a nearby Mythic/Colossal catch lent Luck
+--   NotifyPrompt 1      { action }    notification opt-in card: "Shown" | "Accepted" | "Declined" (Phase 2.5)
+--   NotificationJoin 1  { route }     joined from an Experience Notification's launchData
 
 export type Context = { [string]: any }
 export type Listener = (player: Player, name: string, amount: number, context: Context) -> ()
@@ -60,6 +66,11 @@ GameEvents.NAMES = {
 	ReelResult = true,
 	CastBlocked = true,
 	AutoSell = true,
+	ReferralReward = true,
+	StormSummon = true,
+	RideAlong = true,
+	NotifyPrompt = true,
+	NotificationJoin = true,
 } :: { [string]: boolean }
 
 local listeners: { Listener } = {}
