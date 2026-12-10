@@ -53,6 +53,7 @@ local function requireNode(node: any): any
 		Random = RandomShim,
 		Color3 = (roblox :: any).Color3,
 		Enum = (roblox :: any).Enum,
+		NumberRange = (roblox :: any).NumberRange, -- Config/Monetization (Gold Aura)
 		warn = print,
 	}
 	local chunk = luau.load(fs.readFile(node._path), { debugName = node.Name, environment = env })

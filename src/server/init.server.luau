@@ -21,6 +21,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	require(Services.IndexService),
 	require(Services.FishingService),
 	require(Services.GachaService),
+	require(Services.MonetizationService), -- after Pond/Gacha: owns ProcessReceipt and passes
 	require(Services.TravelService),
 	require(Services.QuestService),
 	require(Services.DailyRewardService),

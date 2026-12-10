@@ -40,6 +40,13 @@
 --   RideAlong    1      { rarity, colossal, catcherId }   a nearby Mythic/Colossal catch lent Luck
 --   NotifyPrompt 1      { action }    notification opt-in card: "Shown" | "Accepted" | "Declined" (Phase 2.5)
 --   NotificationJoin 1  { route }     joined from an Experience Notification's launchData
+--   PurchasePrompt 1    { key, kind, category }  a validated PurchaseIntent: the client is about to
+--                                     show Roblox's purchase prompt (Phase 3.3)
+--   RobuxPurchase 1     { key, kind, category, robux }  a Robux purchase was granted: a product receipt
+--                                     (robux = CurrencySpent), a pass bought in this server or the Club
+--                                     starting in this server (robux = cached price, 0 if unknown)
+--   AdReward     1      { key, gold }  a rewarded video ad paid out (AdOfflineDouble: gold = the repeat
+--                                     of the last offline payout)
 
 export type Context = { [string]: any }
 export type Listener = (player: Player, name: string, amount: number, context: Context) -> ()
@@ -74,6 +81,10 @@ GameEvents.NAMES = {
 	RideAlong = true,
 	NotifyPrompt = true,
 	NotificationJoin = true,
+	-- Phase 3.3
+	PurchasePrompt = true,
+	RobuxPurchase = true,
+	AdReward = true,
 } :: { [string]: boolean }
 
 local listeners: { Listener } = {}

@@ -123,6 +123,10 @@ local function defaultProfile(): Profile
 		-- Phase 2.4/2.5: referral (ReferralService) and notification opt-in (NotificationService)
 		referral = { referredBy = 0, inviteeRewarded = false, inviterRewards = 0, credited = {} },
 		notify = { promptedAt = 0 },
+		-- Phase 3.3 (MonetizationService)
+		cosmetics = { rodSkin = "" },
+		club = { lastBaitDay = 0 },
+		lastOffline = { gold = 0, at = 0, doubled = false },
 	}
 end
 
@@ -153,7 +157,7 @@ local function reconcile(profile: Profile)
 			target[key] = value
 		end
 	end
-	for _, fixedKey in { "pity", "stats", "daily", "settings" } do
+	for _, fixedKey in { "pity", "stats", "daily", "settings", "cosmetics", "club", "lastOffline" } do
 		if type(target[fixedKey]) ~= "table" then
 			target[fixedKey] = template[fixedKey]
 		else
@@ -197,6 +201,27 @@ local function reconcile(profile: Profile)
 		end
 		if type(notify.promptedAt) ~= "number" or notify.promptedAt ~= notify.promptedAt then
 			notify.promptedAt = 0
+		end
+	end
+	-- Phase 3.3: repair the monetization tables field by field.
+	do
+		local cosmetics: any = target.cosmetics
+		if type(cosmetics.rodSkin) ~= "string" or #cosmetics.rodSkin > 32 then
+			cosmetics.rodSkin = ""
+		end
+		local club: any = target.club
+		if type(club.lastBaitDay) ~= "number" or club.lastBaitDay ~= club.lastBaitDay then
+			club.lastBaitDay = 0
+		end
+		local lastOffline: any = target.lastOffline
+		if type(lastOffline.gold) ~= "number" or lastOffline.gold ~= lastOffline.gold then
+			lastOffline.gold = 0
+		end
+		if type(lastOffline.at) ~= "number" or lastOffline.at ~= lastOffline.at then
+			lastOffline.at = 0
+		end
+		if type(lastOffline.doubled) ~= "boolean" then
+			lastOffline.doubled = false
 		end
 	end
 	-- Migrations go here: if profile.version < 2 then ... end

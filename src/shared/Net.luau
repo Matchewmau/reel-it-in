@@ -63,6 +63,12 @@ Net.Functions = {
 	"EquipBestPond",
 	"SaveSettings",
 	"NotifyOptIn", -- (action: "Shown" | "Accepted" | "Declined") -> { ok } opt-in card result (Phase 2.5)
+	-- Phase 3.3 (MonetizationService). Grants never come from these: only from receipts,
+	-- pass ownership and subscription status.
+	"GetStore", -- () -> { ok, items, paidRandomRestricted, randomOffered, skins, club, offlineDouble }
+	"PurchaseIntent", -- (key: string) -> { ok, kind, id?, subscriptionId? } validated; the client then prompts
+	"EquipRodSkin", -- (skinId: string) -> { ok, rodSkin } "" = no finish
+	"WatchOfflineAd", -- () -> { ok, result } shows a rewarded video; the reward comes from the receipt
 }
 
 -- QA-only request, created by the server only when it is running inside Studio

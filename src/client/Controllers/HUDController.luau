@@ -6,7 +6,6 @@
 -- and waits for the server's answer. Nothing is predicted locally.
 
 local Debris = game:GetService("Debris")
-local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -36,8 +35,10 @@ local DockArt = require(script.Parent.Parent.UI.DockArt)
 local GuideModal = require(script.Parent.Parent.UI.GuideModal)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ManagementPanel = require(script.Parent.Parent.UI.ManagementPanel)
+local OddsModal = require(script.Parent.Parent.UI.OddsModal)
 local SettingsModal = require(script.Parent.Parent.UI.SettingsModal)
 local SpectacleBanner = require(script.Parent.Parent.UI.SpectacleBanner)
+local StorePage = require(script.Parent.Parent.UI.StorePage)
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local FloatingText = require(script.Parent.Parent.Visual.FloatingText)
 local AudioController = require(script.Parent.AudioController)
@@ -114,6 +115,7 @@ local castSubStroke: UIStroke
 local toastHolder: Frame
 local panel: ManagementPanel.View
 local guideModal: GuideModal.Handle
+local oddsModal: OddsModal.Handle
 local settingsModal: SettingsModal.Handle
 local menuLabels: { [string]: TextLabel } = {}
 
@@ -1064,30 +1066,22 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 			},
 		})
 	end
-	for _, pass in PondConfig.Gamepasses do
-		local passId = pass.id
-		table.insert(rows, {
-			title = `{pass.name} • +{pass.slots} permanent slots`,
-			quality = "[EXPANSION PASS]",
-			color = Theme.Accent,
-			subtitle = if pass.goldAura
-				then "Premium expansion with a Gold Aura effect for your pond."
-				else "Premium expansion.",
-			buttons = {
-				{
-					text = `{pass.robux} Robux`,
-					color = Theme.Good,
-					onClick = function()
-						if passId == 0 then
-							HUDController.Toast("This expansion isn't on sale yet.", "info")
-						else
-							MarketplaceService:PromptGamePassPurchase(player, passId)
-						end
-					end,
-				},
+	-- Robux pond passes live in the Robux Store (Config/Monetization), apart from Gold items.
+	table.insert(rows, {
+		title = "More pond slots",
+		quality = "[ROBUX STORE]",
+		color = Theme.Accent,
+		subtitle = "Pond passes (+2 permanent slots each) and the Master Aquarium's Gold Aura are in the Robux Store.",
+		buttons = {
+			{
+				text = "Open Robux Store",
+				color = Theme.Accent,
+				onClick = function()
+					HUDController.OpenTab("Store")
+				end,
 			},
-		})
-	end
+		},
+	})
 
 	return rows,
 		`Total Income: {Format.Rate(snapshot.incomeTotal)} • {uniqueCount} unique species • Epic+ creatures project pond auras`
@@ -1105,9 +1099,12 @@ end
 
 local function shopRows(snapshot: Snapshot): ({ Row }, string)
 	local gacha = Rods.Gacha
+	local pity = snapshot.pity.rod
+	local untilPity = Rods.PullsUntilPity(pity)
 	local crateOdds: { string } = {}
-	for _, entry in Baits.Crate.Entries do
-		table.insert(crateOdds, `{Baits.Defs[entry.baitId].name} x{entry.amount} {entry.weight}%`)
+	for _, entry in Baits.GetCrateOdds() do
+		local def = Baits.Get(entry.baitId)
+		table.insert(crateOdds, `{if def then def.name else entry.baitId} x{entry.amount} {Format.Odds(entry.pct)}`)
 	end
 
 	-- The server has already granted the pulls; hand the results to the reveal
@@ -1122,8 +1119,22 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 			title = "Rod Gacha Shrine",
 			landmark = "Shrine",
 			color = Rarities.Get("Epic").color,
-			subtitle = `Odds: {oddsText(gacha.RarityWeights)}\nEpic+ guaranteed within {gacha.PityThreshold} pulls (pity {snapshot.pity.rod}/{gacha.PityThreshold}).`,
+			subtitle = `Odds: {oddsText(gacha.RarityWeights)}\n{if untilPity <= 1
+				then "Epic+ guaranteed on your next pull."
+				else `Epic+ guaranteed in {untilPity} pulls.`} Long-run Epic+ rate with pity: {Format.Odds(
+				Rods.ConsolidatedEpicRate() * 100
+			)} per pull.`,
 			buttons = {
+				{
+					text = "Odds",
+					color = Theme.Brass,
+					onClick = function()
+						oddsModal.Open(function()
+							local current = ClientState.Snapshot
+							return OddsModal.ShrineSheet(if current then current.pity.rod else pity)
+						end)
+					end,
+				},
 				{
 					-- Prices grow with Gold pulls bought; same shared formula the server charges.
 					text = `1 Pull ({Format.Number(Rods.GetPullCost(snapshot.rodPullsBought or 0))}g)`,
@@ -1147,6 +1158,13 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 			color = Theme.Good,
 			subtitle = "Odds: " .. table.concat(crateOdds, " · "),
 			buttons = {
+				{
+					text = "Odds",
+					color = Theme.Brass,
+					onClick = function()
+						oddsModal.Open(OddsModal.CrateSheet)
+					end,
+				},
 				{
 					text = `Open ({Format.Number(Baits.Crate.Cost)}g)`,
 					color = Theme.Gold,
@@ -1174,8 +1192,23 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 				},
 			},
 		},
+		{
+			title = "Robux Store",
+			quality = "[ROBUX]",
+			color = Color3.fromRGB(0, 176, 111),
+			subtitle = "Pond passes, rod finishes and the Angler's Club. Robux never buys Gold, Luck or odds.",
+			buttons = {
+				{
+					text = "Open Robux Store",
+					color = Color3.fromRGB(0, 176, 111),
+					onClick = function()
+						HUDController.OpenTab("Store")
+					end,
+				},
+			},
+		},
 	}
-	return rows, "All odds are shown above. Gold pulls only - no surprises."
+	return rows, "Tap Odds for every outcome. Shrine and crate use Gold only."
 end
 
 local function indexProgressCount(snapshot: Snapshot): (number, number)
@@ -1454,6 +1487,7 @@ local TABS: { [string]: { title: string, build: (Snapshot) -> ({ Row }, string) 
 	Index = { title = "FISH INDEX", build = indexRows },
 	Shop = { title = "SHOP", build = shopRows },
 	Travel = { title = "TRAVEL", build = travelRows },
+	Store = { title = "ROBUX STORE", build = StorePage.Rows }, -- Phase 3.3
 }
 local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop" }
 
@@ -1546,6 +1580,8 @@ function HUDController.OpenTab(tabName: string)
 	panel.list.CanvasPosition = Vector2.zero
 	if tabName == "Baits" then
 		fetchMerchantStock()
+	elseif tabName == "Store" then
+		StorePage.Fetch(ClientState.Snapshot)
 	end
 	refreshPanel()
 	maybeShowHandbook(tabName)
@@ -3021,6 +3057,19 @@ local function build()
 		onEquipBest = equipBestPond,
 	})
 	guideModal = GuideModal.Create(gui, HUDController.Toast)
+	oddsModal = OddsModal.Create(gui)
+	StorePage.SetHandlers({
+		toast = HUDController.Toast,
+		refresh = function()
+			if currentTab == "Store" then
+				refreshPanel()
+			end
+		end,
+		openTab = HUDController.OpenTab,
+		openOdds = function(buildSheet: () -> OddsModal.OddsSheet)
+			oddsModal.Open(buildSheet)
+		end,
+	})
 	settingsModal = SettingsModal.Create(gui)
 
 	refreshDailyButton(ClientState.Snapshot)
@@ -3090,6 +3139,13 @@ function HUDController.Start()
 	end)
 	Workspace:GetAttributeChangedSignal("WeatherNext"):Connect(refreshWeatherForecast)
 	ClientState.OnState(refreshFromState)
+	ClientState.OnState(function(snapshot: Snapshot)
+		StorePage.OnSnapshot(snapshot)
+		-- Odds follow live state (pity) while the sheet is open.
+		if oddsModal then
+			oddsModal.Refresh()
+		end
+	end)
 	player:GetAttributeChangedSignal("HeldUid"):Connect(function()
 		if currentTab == "Backpack" then
 			refreshPanel()

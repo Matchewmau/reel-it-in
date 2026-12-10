@@ -134,11 +134,11 @@ Rods.Stars = {
 
 -- Gacha -------------------------------------------------------------------------
 
-export type ProductDef = {
-	key: string,
-	id: number, -- developer product id; 0 = not yet created in Creator Hub (purchases disabled)
-	pulls: number,
-	guaranteeEpic: boolean,
+-- One outcome of a shrine pull, for the odds disclosure (Rods.GetPullOdds).
+export type PullOdds = {
+	rodId: string,
+	rarity: Rarity,
+	pct: number, -- percent; a table's entries sum to 100
 }
 
 -- Published odds (percent). Shown in the shop UI.
@@ -149,11 +149,6 @@ local GACHA_WEIGHTS: { [Rarity]: number } = {
 	Epic = 6.0,
 	Legendary = 1.7,
 	Mythic = 0.3,
-}
-
-local PRODUCTS: { ProductDef } = {
-	{ key = "GuaranteedEpicPull", id = 0, pulls = 1, guaranteeEpic = true },
-	{ key = "LuckyMultiPull", id = 0, pulls = 10, guaranteeEpic = true },
 }
 
 -- Shard fusion at the Rod Shrine: buy one shard for an owned rod with Gold instead
@@ -217,7 +212,7 @@ Rods.Gacha = {
 	-- Pity: an Epic+ rod is guaranteed once this many pulls pass without one.
 	PityThreshold = 40,
 	RarityWeights = GACHA_WEIGHTS,
-	Products = PRODUCTS,
+	-- Robux shrine pulls live in Config/Monetization (GuaranteedEpicPull, LuckyMultiPull).
 }
 
 -- Price of the next single Gold pull after `pullsBought` Gold pulls.
@@ -295,6 +290,61 @@ function Rods.RollPull(rng: Random, pity: number, guaranteeEpic: boolean?): (str
 
 	local newPity = if Rarities.IsAtLeast(rarity, "Epic") then 0 else pity + 1
 	return def.id, newPity
+end
+
+-- Odds of the next pull, from the same weights and pools RollPull uses, so the
+-- disclosure can never drift from the roll. `pity` = pulls since the last Epic+;
+-- when the next pull is the pity pull (or a guaranteed one) only Epic+ remains.
+function Rods.GetPullOdds(pity: number, guaranteeEpic: boolean?): { PullOdds }
+	local forceEpic = guaranteeEpic == true or pity + 1 >= Rods.Gacha.PityThreshold
+	local total = 0
+	for _, candidate: Rarity in Rarities.Order do
+		if rodsByRarity[candidate] and (not forceEpic or Rarities.IsAtLeast(candidate, "Epic")) then
+			total += GACHA_WEIGHTS[candidate]
+		end
+	end
+	local odds: { PullOdds } = {}
+	for _, candidate: Rarity in Rarities.Order do
+		local pool = rodsByRarity[candidate]
+		if pool and (not forceEpic or Rarities.IsAtLeast(candidate, "Epic")) then
+			local each = GACHA_WEIGHTS[candidate] / total * 100 / #pool
+			for _, def in pool do
+				table.insert(odds, { rodId = def.id, rarity = candidate, pct = each })
+			end
+		end
+	end
+	return odds
+end
+
+-- Chance (0-1) that an unforced pull is Epic or better.
+function Rods.EpicPlusChance(): number
+	local total, epic = 0, 0
+	for _, candidate: Rarity in Rarities.Order do
+		if rodsByRarity[candidate] then
+			total += GACHA_WEIGHTS[candidate]
+			if Rarities.IsAtLeast(candidate, "Epic") then
+				epic += GACHA_WEIGHTS[candidate]
+			end
+		end
+	end
+	return if total > 0 then epic / total else 0
+end
+
+-- Long-run ("consolidated") Epic+ rate per pull with pity included, as a fraction.
+-- The wait for the next Epic+ is capped at PityThreshold pulls, so the mean wait is
+-- sum_{k=0}^{T-1} (1-p)^k = (1 - (1-p)^T) / p and the consolidated rate is its inverse.
+function Rods.ConsolidatedEpicRate(): number
+	local p = Rods.EpicPlusChance()
+	local threshold = Rods.Gacha.PityThreshold
+	if p <= 0 then
+		return 1 / threshold
+	end
+	return p / (1 - (1 - p) ^ threshold)
+end
+
+-- Pulls left until the pity guarantee (1 = the next pull is guaranteed Epic+).
+function Rods.PullsUntilPity(pity: number): number
+	return math.max(1, Rods.Gacha.PityThreshold - pity)
 end
 
 -- Adds one duplicate shard to an owned rod, levelling stars as thresholds are met.

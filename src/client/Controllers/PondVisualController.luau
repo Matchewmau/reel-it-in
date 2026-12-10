@@ -1,7 +1,8 @@
 --!strict
 -- Client-side pond presentation: creature models swimming along cubic Bezier
 -- paths inside each pond's water volume, mutation / aura VFX, inspection cards
--- and pond event effects.
+-- and pond event effects. Phase 3.3: the Gold Aura (Master Aquarium pass) around an
+-- owner's water and the Angler's Club mark on the pond marker.
 --
 -- The server never simulates swimming. It only replicates which creatures are
 -- slotted (PondSync); every position here is cosmetic and local.
@@ -19,7 +20,9 @@ local Format = require(Shared.Util.Format)
 local Rarities = require(Shared.Config.Rarities)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
+local Monetization = require(Shared.Config.Monetization)
 
+local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local CreatureModel = require(script.Parent.Parent.Visual.CreatureModel)
@@ -73,6 +76,8 @@ type PondView = {
 	marker: BillboardGui?,
 	markerOwner: number,
 	markerSub: TextLabel?,
+	aura: Model?, -- Gold Aura (Phase 3.3); nil = off
+	auraSparkles: ParticleEmitter?,
 }
 
 local ANIMATE_DISTANCE = 320 -- ponds farther than this from the camera are frozen
@@ -510,8 +515,91 @@ local function updateMarker(view: PondView, pond: PondSnapshot)
 
 	local sub = view.markerSub
 	if sub then
-		sub.Text = if mine then `MY POND · {Format.Rate(pond.total)}` else Format.Rate(pond.total)
+		-- Angler's Club members get a CLUB mark (Phase 3.3, status only).
+		local owner = Players:GetPlayerByUserId(pond.ownerUserId)
+		local club = if owner and owner:GetAttribute("AnglersClub") == true then "CLUB · " else ""
+		sub.Text = if mine then `{club}MY POND · {Format.Rate(pond.total)}` else `{club}{Format.Rate(pond.total)}`
 	end
+end
+
+-- Gold Aura ------------------------------------------------------------------------------
+
+local function auraSparkleRate(): number
+	local cfg = Monetization.GoldAura
+	return if ClientSettings.Get().lowVfx then cfg.SparkleRateLowVfx else cfg.SparkleRate
+end
+
+local function auraPart(name: string, size: Vector3, cframe: CFrame, parent: Instance): Part
+	local cfg = Monetization.GoldAura
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Size = size
+	part.CFrame = cframe
+	part.Material = Enum.Material.Neon
+	part.Color = cfg.Color
+	part.Transparency = cfg.RimTransparency
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Parent = parent
+	return part
+end
+
+local function setGoldAura(view: PondView, enabled: boolean)
+	if not enabled then
+		if view.aura then
+			view.aura:Destroy()
+			view.aura = nil
+			view.auraSparkles = nil
+		end
+		return
+	end
+	if view.aura then
+		return
+	end
+	local cfg = Monetization.GoldAura
+	local water = view.water
+	local size = water.Size
+	local top = water.CFrame * CFrame.new(0, size.Y / 2 + cfg.RimHeight / 2, 0)
+	local model = Instance.new("Model")
+	model.Name = "GoldAura" .. view.plot
+	local t, h = cfg.RimThickness, cfg.RimHeight
+	local rims = {
+		auraPart("RimN", Vector3.new(size.X + t * 2, h, t), top * CFrame.new(0, 0, -size.Z / 2 - t / 2), model),
+		auraPart("RimS", Vector3.new(size.X + t * 2, h, t), top * CFrame.new(0, 0, size.Z / 2 + t / 2), model),
+		auraPart("RimW", Vector3.new(t, h, size.Z), top * CFrame.new(-size.X / 2 - t / 2, 0, 0), model),
+		auraPart("RimE", Vector3.new(t, h, size.Z), top * CFrame.new(size.X / 2 + t / 2, 0, 0), model),
+	}
+	local pulse = TweenInfo.new(cfg.PulseSeconds, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+	for _, rim in rims do
+		TweenService:Create(rim, pulse, { Transparency = cfg.PulseTransparency }):Play()
+	end
+
+	-- Sparkles rising off the water surface.
+	local emitterPart = auraPart("Sparkles", Vector3.new(size.X, 0.1, size.Z), top, model)
+	emitterPart.Transparency = 1
+	local sparkles = Instance.new("ParticleEmitter")
+	sparkles.Color = ColorSequence.new(cfg.Color)
+	sparkles.LightEmission = 1
+	sparkles.Lifetime = cfg.SparkleLifetime
+	sparkles.Speed = cfg.SparkleSpeed
+	sparkles.EmissionDirection = Enum.NormalId.Top
+	sparkles.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.35),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	sparkles.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.1),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	sparkles.Rate = auraSparkleRate()
+	sparkles.Parent = emitterPart
+
+	model.Parent = container
+	view.aura = model
+	view.auraSparkles = sparkles
 end
 
 local function applyPond(pond: PondSnapshot)
@@ -533,6 +621,8 @@ local function applyPond(pond: PondSnapshot)
 			marker = nil,
 			markerOwner = 0,
 			markerSub = nil,
+			aura = nil,
+			auraSparkles = nil,
 		}
 		views[pond.plot] = view
 	end
@@ -575,6 +665,7 @@ local function applyPond(pond: PondSnapshot)
 	end
 	updateSign(view, pond)
 	updateMarker(view, pond)
+	setGoldAura(view, pond.ownerUserId ~= 0 and pond.goldAura)
 end
 
 -- Animation -----------------------------------------------------------------------------
@@ -788,6 +879,14 @@ end
 function PondVisualController.Start()
 	styleAllExistingPondSigns()
 	ClientState.OnPond(applyPond)
+	ClientSettings.OnChanged(function()
+		local rate = auraSparkleRate()
+		for _, view in views do
+			if view.auraSparkles then
+				view.auraSparkles.Rate = rate
+			end
+		end
+	end)
 	Net.Event("PondEvent").OnClientEvent:Connect(onPondEvent)
 
 	-- PreSimulation is the step where Motor6D.Transform writes are picked up.

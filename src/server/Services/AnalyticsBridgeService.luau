@@ -14,6 +14,11 @@
 --     fields rarity / species); Phase 2.4/2.5 ReferralReward (role), StormSummon,
 --     RideAlong, NotifyPrompt (opt-in card action) and NotificationJoin (launchData
 --     route). Referral Gold is an economy source too.
+--   * Phase 3.3 monetization: PurchasePrompt (fields key / category; the prompt side of
+--     the Store conversion funnel), RobuxPurchase (value = Robux, fields key / category;
+--     the built-in Monetization dashboards count purchases, this adds the Store context)
+--     and the rewarded-ad offline bonus as a Gold source (TimedReward, SKU
+--     "AdOfflineDouble"). No Robux purchase grants Gold, so there is no IAP source.
 --
 -- AnalyticsService allows 120 + 20 x CCU calls per minute per server, 3 custom
 -- fields per event and 100 item SKUs per currency, so SKUs and fields here are
@@ -64,6 +69,7 @@ local TX_SHOP = "Shop"
 local TX_GAMEPLAY = "Gameplay"
 local TX_TIMED = "TimedReward"
 local TX_ONBOARDING = "Onboarding"
+local TX_IAP = "IAP"
 
 local AnalyticsBridgeService = {}
 
@@ -169,6 +175,13 @@ local function sourceFor(name: string, amount: number, context: { [string]: any 
 			return TX_ONBOARDING, "Referral_Invitee"
 		end
 		return TX_GAMEPLAY, "Referral_Inviter"
+	elseif name == "AdReward" then
+		-- Phase 3.3: rewarded video ad that repeats the last offline payout.
+		return TX_TIMED, tostring(context.key or "AdReward")
+	elseif name == "RobuxPurchase" then
+		-- Only the ad-only offline bonus can pay Gold, and only if it was bought with
+		-- Robux instead of earned from an ad (a misconfigured product); log it honestly.
+		return TX_IAP, tostring(context.key or "Unknown")
 	end
 	return nil, ""
 end
@@ -252,6 +265,18 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 		logCustom(player, "NotifyPrompt", 1, { tostring(context.action or "Unknown") })
 	elseif name == "NotificationJoin" then
 		logCustom(player, "NotificationJoin", 1, { tostring(context.route or "Unknown") })
+	-- Phase 3.3 monetization
+	elseif name == "PurchasePrompt" then
+		logCustom(player, "PurchasePrompt", 1, {
+			tostring(context.key or "Unknown"),
+			tostring(context.category or "Unknown"),
+		})
+	elseif name == "RobuxPurchase" then
+		local robux = if type(context.robux) == "number" then context.robux else 0
+		logCustom(player, "RobuxPurchase", robux, {
+			tostring(context.key or "Unknown"),
+			tostring(context.category or "Unknown"),
+		})
 	end
 end
 

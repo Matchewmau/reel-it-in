@@ -4,7 +4,6 @@
 -- All pulls roll on the server. Odds are published in the shared config so the
 -- shop UI can disclose them, and rod pulls carry a pity counter.
 
-local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -61,7 +60,13 @@ end
 
 -- Rods ------------------------------------------------------------------------------
 
-local function grantRodPulls(player: Player, profile: Profile, count: number, guaranteeEpic: boolean): { PullResult }
+local function grantRodPulls(
+	player: Player,
+	profile: Profile,
+	count: number,
+	guaranteeEpic: boolean,
+	paidWithRobux: boolean
+): { PullResult }
 	local results: { PullResult } = {}
 	for index = 1, count do
 		-- A guarantee applies to the first pull of the batch only.
@@ -78,11 +83,12 @@ local function grantRodPulls(player: Player, profile: Profile, count: number, gu
 		else
 			local duplicate = Rods.ApplyDuplicate(state, def)
 			result.starsGained = duplicate.starsGained
-			result.refundGold = duplicate.refundGold
+			-- Robux never turns into Gold: a duplicate past max stars from a Robux pull pays nothing.
+			result.refundGold = if paidWithRobux then 0 else duplicate.refundGold
 			result.stars = state.stars
-			if duplicate.refundGold > 0 then
-				DataService.AddGold(player, duplicate.refundGold)
-				GameEvents.Fire(player, "RodRefund", 1, { rodId = rodId, gold = duplicate.refundGold })
+			if result.refundGold > 0 then
+				DataService.AddGold(player, result.refundGold)
+				GameEvents.Fire(player, "RodRefund", 1, { rodId = rodId, gold = result.refundGold })
 			end
 		end
 		table.insert(results, result)
@@ -103,7 +109,7 @@ function GachaService.GrantFreeRodPull(player: Player): { PullResult }?
 	if not profile then
 		return nil
 	end
-	local results = grantRodPulls(player, profile, 1, false)
+	local results = grantRodPulls(player, profile, 1, false, false)
 	GameEvents.Fire(player, "RodPull", 1, { cost = 0, free = true })
 	return results
 end
@@ -130,7 +136,7 @@ local function handleRodPull(player: Player, count: any): { [string]: any }
 	-- Count the pulls before granting so the next price is set even if a grant errors.
 	profile.rodPullsBought += count
 
-	local results = grantRodPulls(player, profile, count, false)
+	local results = grantRodPulls(player, profile, count, false, false)
 	GameEvents.Fire(player, "RodPull", count, { cost = cost })
 	return {
 		ok = true,
@@ -376,44 +382,29 @@ end
 
 -- Robux products ----------------------------------------------------------------------
 
-local function processReceipt(receipt: { [string]: any }): Enum.ProductPurchaseDecision
-	local player = Players:GetPlayerByUserId(receipt.PlayerId)
-	local profile = if player then DataService.Get(player) else nil
-	if not player or not profile then
-		return Enum.ProductPurchaseDecision.NotProcessedYet
+-- Called only by MonetizationService from a validated, policy-checked receipt (the
+-- single ProcessReceipt lives there). Robux pulls don't advance `rodPullsBought`.
+function GachaService.GrantRobuxPulls(player: Player, count: number, guaranteeEpic: boolean): { PullResult }?
+	local profile = DataService.Get(player)
+	if not profile or count < 1 then
+		return nil
 	end
-
-	local purchaseId = tostring(receipt.PurchaseId)
-	if DataService.HasPurchase(player, purchaseId) then
-		return Enum.ProductPurchaseDecision.PurchaseGranted
-	end
-
-	for _, product: Rods.ProductDef in Rods.Gacha.Products do
-		if product.id ~= 0 and product.id == receipt.ProductId then
-			DataService.RecordPurchase(player, purchaseId)
-			local results = grantRodPulls(player, profile, product.pulls, product.guaranteeEpic)
-			-- Only confirm once the grant is safely stored; otherwise Roblox retries later
-			-- and the recorded purchase id stops a double grant.
-			if not DataService.SaveNow(player) then
-				return Enum.ProductPurchaseDecision.NotProcessedYet
-			end
-			local best = results[1]
-			for _, result in results do
-				local def = Rods.Get(result.rodId)
-				local bestDef = Rods.Get(best.rodId)
-				if def and bestDef and Rarities.Info[def.rarity].order > Rarities.Info[bestDef.rarity].order then
-					best = result
-				end
-			end
-			local bestDef = Rods.Get(best.rodId)
-			if bestDef then
-				Net.Event("Notify"):FireClient(player, `Shrine blessing received: {bestDef.name}!`, "good")
-			end
-			return Enum.ProductPurchaseDecision.PurchaseGranted
+	local results = grantRodPulls(player, profile, count, guaranteeEpic, true)
+	local best = results[1]
+	for _, result in results do
+		local def = Rods.Get(result.rodId)
+		local bestDef = Rods.Get(best.rodId)
+		if def and bestDef and Rarities.Info[def.rarity].order > Rarities.Info[bestDef.rarity].order then
+			best = result
 		end
 	end
-
-	return Enum.ProductPurchaseDecision.NotProcessedYet
+	local bestDef = if best then Rods.Get(best.rodId) else nil
+	if bestDef then
+		Net.Event("Notify"):FireClient(player, `Shrine blessing received: {bestDef.name}!`, "good")
+	end
+	-- Deliberately no "RodPull" event: quests pay Gold for pulls, and Robux must never
+	-- turn into Gold. MonetizationService fires "RobuxPurchase" instead.
+	return results
 end
 
 function GachaService.Init()
@@ -426,7 +417,6 @@ function GachaService.Init()
 end
 
 function GachaService.Start()
-	MarketplaceService.ProcessReceipt = processReceipt :: any
 	Players.PlayerRemoving:Connect(function(player: Player)
 		merchantPurchases[player] = nil
 	end)

@@ -2,7 +2,8 @@
 -- Rod-in-hand, fishing line, bobber and water effects for EVERY player in the
 -- server, so neighbours can see who is fishing and when someone has a bite.
 --
--- The server only replicates two Player attributes ("RodId", "FishingState").
+-- The server replicates the Player attributes "RodId", "FishingState" and "RodSkin"
+-- (Phase 3.3: a cosmetic finish from Config/Monetization; nil = none).
 -- Everything drawn here is local and cosmetic, positioned each frame from the
 -- character's hand: nothing is created or simulated on the server.
 --
@@ -17,6 +18,7 @@ local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Baits = require(Shared.Config.Baits)
+local Monetization = require(Shared.Config.Monetization)
 local CastPose = require(Shared.Config.CastPose)
 local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
@@ -26,6 +28,7 @@ local AudioController = require(script.Parent.AudioController)
 
 type Visual = {
 	rodId: string,
+	skinId: string, -- "" = no finish
 	folder: Folder,
 	rod: Model, -- parented to `folder` while shown
 	handle: BasePart, -- the anchored part we position each frame
@@ -352,7 +355,24 @@ local function updateDanglingBait(player: Player, visual: Visual, state: string,
 	baitModel:PivotTo(CFrame.new(baitPos) * CFrame.Angles(pitch, spin, roll))
 end
 
-local function build(player: Player, rodId: string): Visual
+-- Cosmetic rod finish: tint and material on every visible part, accent on Neon parts.
+local function applySkin(rod: Model, skin: Monetization.RodSkinDef)
+	for _, part in rod:GetDescendants() do
+		if part:IsA("BasePart") and part.Transparency < 1 then
+			if part.Material == Enum.Material.Neon then
+				part.Color = skin.accent
+			else
+				part.Color = skin.color
+				part.Material = skin.material
+			end
+			if part:IsA("MeshPart") then
+				part.TextureID = ""
+			end
+		end
+	end
+end
+
+local function build(player: Player, rodId: string, skinId: string): Visual
 	local folder = Instance.new("Folder")
 	folder.Name = "Fishing_" .. player.UserId
 	folder.Parent = container
@@ -361,8 +381,13 @@ local function build(player: Player, rodId: string): Visual
 	local bobber, bobberRoot, lineEnd = buildBobber()
 
 	local rodDef = Rods.Get(rodId)
-	local trailColor = if rodDef and rodDef.rarity ~= "Common"
-		then Rarities.Get(rodDef.rarity).color
+	local skin = Monetization.GetRodSkin(skinId)
+	if skin then
+		applySkin(rod, skin)
+	end
+	local trailColor = if skin
+		then skin.accent
+		elseif rodDef and rodDef.rarity ~= "Common" then Rarities.Get(rodDef.rarity).color
 		else CAST_TRAIL_DEFAULT_COLOR
 	local tipParent = tip.Parent
 	local castTrail: Effects.TrailHandle? = nil
@@ -421,6 +446,7 @@ local function build(player: Player, rodId: string): Visual
 
 	return {
 		rodId = rodId,
+		skinId = skinId,
 		folder = folder,
 		rod = rod,
 		handle = handle,
@@ -698,12 +724,14 @@ function FishingVisualController.Start()
 		for _, player in Players:GetPlayers() do
 			local rodId = player:GetAttribute("RodId")
 			if type(rodId) == "string" then
+				local rawSkin = player:GetAttribute("RodSkin")
+				local skinId = if type(rawSkin) == "string" then rawSkin else ""
 				local existing: Visual? = visuals[player]
-				if existing and existing.rodId == rodId then
+				if existing and existing.rodId == rodId and existing.skinId == skinId then
 					update(player, existing, now, dt)
 				else
 					destroy(player)
-					local created = build(player, rodId)
+					local created = build(player, rodId, skinId)
 					visuals[player] = created
 					update(player, created, now, dt)
 				end
