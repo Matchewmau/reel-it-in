@@ -121,109 +121,116 @@ local function clearSpatialAmbience()
 	table.clear(spatialAmbienceInstances)
 end
 
+-- Streaming: ambience sounds live on client-owned Attachments in Terrain (never streamed
+-- out), placed at the landmark's position. A landmark that has not streamed in yet falls
+-- back to its FishingZone (Persistent), and the sound moves to the landmark once it arrives.
+local landmarkWatch: RBXScriptConnection? = nil
+local rescanQueued = false
+
+local function anchoredLoop(def: Audio.SoundDef, name: string, position: Vector3)
+	local anchor = Instance.new("Attachment")
+	anchor.Name = name
+	anchor.WorldPosition = position
+	anchor.Parent = getTerrain()
+
+	local sound = Instance.new("Sound")
+	sound.Name = name
+	sound.SoundId = def.soundId
+	sound.Volume = def.volume
+	sound.PlaybackSpeed = def.pitchMin
+	sound.Looped = true
+	sound.RollOffMode = Enum.RollOffMode.InverseTapered
+	sound.RollOffMinDistance = def.rollOffMin or Audio.VoiceBudget.defaultRollOffMin
+	sound.RollOffMaxDistance = def.rollOffMax or Audio.VoiceBudget.defaultRollOffMax
+	sound.SoundGroup = getSoundGroup(def.group)
+	sound.Parent = anchor
+	pcall(function()
+		sound:Play()
+	end)
+	table.insert(spatialAmbienceInstances, anchor)
+end
+
+local function zoneOfBiome(map: Instance, biome: string): BasePart?
+	local fishingZones = map:FindFirstChild("FishingZones")
+	if fishingZones then
+		for _, zone in fishingZones:GetDescendants() do
+			if zone:IsA("BasePart") and zone:GetAttribute("Biome") == biome then
+				return zone
+			end
+		end
+	end
+	return nil
+end
+
+local function fallsLandmark(map: Instance): BasePart?
+	local cliffs = map:FindFirstChild("Cliffs")
+	local theFalls = (if cliffs then cliffs:FindFirstChild("TheFalls") else nil) or map:FindFirstChild("TheFalls")
+	if theFalls then
+		local foam = theFalls:FindFirstChild("Foam")
+		local cascade = theFalls:FindFirstChild("Cascade")
+		if foam and foam:IsA("BasePart") then
+			return foam
+		elseif cascade and cascade:IsA("BasePart") then
+			return cascade
+		elseif theFalls:IsA("BasePart") then
+			return theFalls
+		end
+	end
+	return nil
+end
+
+local function abyssLandmark(map: Instance): BasePart?
+	local abyss = map:FindFirstChild("Abyss")
+	if abyss then
+		local foam = abyss:FindFirstChild("Foam")
+		local waterfall = abyss:FindFirstChild("Waterfall")
+		if foam and foam:IsA("BasePart") then
+			return foam
+		elseif waterfall and waterfall:IsA("BasePart") then
+			return waterfall
+		elseif abyss:IsA("BasePart") then
+			return abyss
+		end
+	end
+	return nil
+end
+
 local function setupSpatialAmbience(map: Instance)
 	clearSpatialAmbience()
+	if landmarkWatch then
+		landmarkWatch:Disconnect()
+		landmarkWatch = nil
+	end
+	local missingLandmark = false
 
 	-- 1. Freshwater Waterfall Ambience
 	local fallsDef = Audio.Get("AmbienceWaterfall")
 	if fallsDef then
-		local fallsPart: BasePart? = nil
-		local cliffs = map:FindFirstChild("Cliffs")
-		local theFalls = (if cliffs then cliffs:FindFirstChild("TheFalls") else nil) or map:FindFirstChild("TheFalls")
-		if theFalls then
-			local foam = theFalls:FindFirstChild("Foam")
-			local cascade = theFalls:FindFirstChild("Cascade")
-			if foam and foam:IsA("BasePart") then
-				fallsPart = foam
-			elseif cascade and cascade:IsA("BasePart") then
-				fallsPart = cascade
-			elseif theFalls:IsA("BasePart") then
-				fallsPart = theFalls
-			end
-		end
-
+		local fallsPart = fallsLandmark(map)
 		if not fallsPart then
-			-- Fallback to freshwater fishing zone
-			local fishingZones = map:FindFirstChild("FishingZones")
-			if fishingZones then
-				for _, zone in fishingZones:GetChildren() do
-					if zone:IsA("BasePart") and zone:GetAttribute("Biome") == "Freshwater" then
-						fallsPart = zone
-						break
-					end
-				end
-			end
+			missingLandmark = true
+			fallsPart = zoneOfBiome(map, "Freshwater")
 		end
-
 		if fallsPart then
-			local sound = Instance.new("Sound")
-			sound.Name = "Spatial_Waterfall"
-			sound.SoundId = fallsDef.soundId
-			sound.Volume = fallsDef.volume
-			sound.PlaybackSpeed = fallsDef.pitchMin
-			sound.Looped = true
-			sound.RollOffMode = Enum.RollOffMode.InverseTapered
-			sound.RollOffMinDistance = fallsDef.rollOffMin or Audio.VoiceBudget.defaultRollOffMin
-			sound.RollOffMaxDistance = fallsDef.rollOffMax or Audio.VoiceBudget.defaultRollOffMax
-			sound.SoundGroup = getSoundGroup(fallsDef.group)
-			sound.Parent = fallsPart
-			pcall(function()
-				sound:Play()
-			end)
-			table.insert(spatialAmbienceInstances, sound)
+			anchoredLoop(fallsDef, "Spatial_Waterfall", fallsPart.Position)
 		end
 	end
 
 	-- 2. Saltwater Abyss Ambience
 	local abyssDef = Audio.Get("AmbienceAbyss")
 	if abyssDef then
-		local abyssPart: BasePart? = nil
-		local abyss = map:FindFirstChild("Abyss")
-		if abyss then
-			local foam = abyss:FindFirstChild("Foam")
-			local waterfall = abyss:FindFirstChild("Waterfall")
-			if foam and foam:IsA("BasePart") then
-				abyssPart = foam
-			elseif waterfall and waterfall:IsA("BasePart") then
-				abyssPart = waterfall
-			elseif abyss:IsA("BasePart") then
-				abyssPart = abyss
-			end
-		end
-
+		local abyssPart = abyssLandmark(map)
 		if not abyssPart then
-			-- Fallback to saltwater fishing zone
-			local fishingZones = map:FindFirstChild("FishingZones")
-			if fishingZones then
-				for _, zone in fishingZones:GetChildren() do
-					if zone:IsA("BasePart") and zone:GetAttribute("Biome") == "Saltwater" then
-						abyssPart = zone
-						break
-					end
-				end
-			end
+			missingLandmark = true
+			abyssPart = zoneOfBiome(map, "Saltwater")
 		end
-
 		if abyssPart then
-			local sound = Instance.new("Sound")
-			sound.Name = "Spatial_Abyss"
-			sound.SoundId = abyssDef.soundId
-			sound.Volume = abyssDef.volume
-			sound.PlaybackSpeed = abyssDef.pitchMin
-			sound.Looped = true
-			sound.RollOffMode = Enum.RollOffMode.InverseTapered
-			sound.RollOffMinDistance = abyssDef.rollOffMin or Audio.VoiceBudget.defaultRollOffMin
-			sound.RollOffMaxDistance = abyssDef.rollOffMax or Audio.VoiceBudget.defaultRollOffMax
-			sound.SoundGroup = getSoundGroup(abyssDef.group)
-			sound.Parent = abyssPart
-			pcall(function()
-				sound:Play()
-			end)
-			table.insert(spatialAmbienceInstances, sound)
+			anchoredLoop(abyssDef, "Spatial_Abyss", abyssPart.Position)
 		end
 	end
 
-	-- 3. Pond Water Ambience
+	-- 3. Pond Water Ambience (pond models are Persistent, but anchors keep this
+	-- correct in a place where they are not)
 	local pondDef = Audio.Get("AmbiencePond")
 	if pondDef then
 		local pondsFolder = map:FindFirstChild("Ponds")
@@ -231,24 +238,29 @@ local function setupSpatialAmbience(map: Instance)
 			for _, pond in pondsFolder:GetChildren() do
 				local water = pond:FindFirstChild("Water")
 				if water and water:IsA("BasePart") then
-					local sound = Instance.new("Sound")
-					sound.Name = "Spatial_Pond"
-					sound.SoundId = pondDef.soundId
-					sound.Volume = pondDef.volume
-					sound.PlaybackSpeed = pondDef.pitchMin
-					sound.Looped = true
-					sound.RollOffMode = Enum.RollOffMode.InverseTapered
-					sound.RollOffMinDistance = pondDef.rollOffMin or Audio.VoiceBudget.defaultRollOffMin
-					sound.RollOffMaxDistance = pondDef.rollOffMax or Audio.VoiceBudget.defaultRollOffMax
-					sound.SoundGroup = getSoundGroup(pondDef.group)
-					sound.Parent = water
-					pcall(function()
-						sound:Play()
-					end)
-					table.insert(spatialAmbienceInstances, sound)
+					anchoredLoop(pondDef, "Spatial_Pond", water.Position)
 				end
 			end
 		end
+	end
+
+	-- A landmark still streamed out: rebuild once a matching part arrives.
+	if missingLandmark then
+		landmarkWatch = map.DescendantAdded:Connect(function(instance: Instance)
+			if rescanQueued or not instance:IsA("BasePart") then
+				return
+			end
+			local name = instance.Name
+			if name == "Foam" or name == "Cascade" or name == "Waterfall" or name == "TheFalls" or name == "Abyss" then
+				rescanQueued = true
+				task.defer(function()
+					rescanQueued = false
+					if map.Parent == Workspace then
+						setupSpatialAmbience(map)
+					end
+				end)
+			end
+		end)
 	end
 end
 
@@ -469,6 +481,10 @@ function AudioController.Start()
 	mapRemovedConnection = Workspace.ChildRemoved:Connect(function(child)
 		if child.Name == "Map" then
 			clearSpatialAmbience()
+			if landmarkWatch then
+				landmarkWatch:Disconnect()
+				landmarkWatch = nil
+			end
 		end
 	end)
 

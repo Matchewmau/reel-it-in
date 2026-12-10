@@ -17,6 +17,11 @@ Travel.Cooldown = 3 -- seconds between teleports
 Travel.SeaRescueY = -8 -- characters below this height have fallen into the Abyss (ground is y = 0, the river bed -2.5)
 Travel.ArrivalHeight = 3 -- studs above a marker the character is placed
 Travel.ArrivalSpread = 2.5 -- random horizontal offset so arrivals don't stack
+-- Instance streaming (plan 3.5): before a teleport the server asks the client to stream
+-- in the destination (Player:RequestStreamAroundAsync), so players don't land on an
+-- unloaded area and fall or freeze. Capped so a slow phone still travels inside the 3 s
+-- cooldown; past the cap the move happens anyway and streaming catches up.
+Travel.StreamAroundTimeout = 2 -- seconds
 
 Travel.Destinations = {
 	{

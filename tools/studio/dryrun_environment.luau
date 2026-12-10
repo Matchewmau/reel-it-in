@@ -1088,6 +1088,37 @@ do
 	end
 end
 
+-- Instance streaming (plan 3.5) ---------------------------------------------------------------
+-- Animated props are moved by PivotTo and NPCs by per-part offsets: both must arrive whole.
+
+do
+	local Atomic = roblox.Enum.ModelStreamingMode.Atomic
+	local problems = {}
+	local checked = 0
+	for _, instance in animated do
+		if instance.ClassName == "Model" then
+			checked += 1
+			if instance.ModelStreamingMode ~= Atomic then
+				table.insert(problems, `{instance.Parent.Name}.{instance.Name}`)
+			end
+		end
+	end
+	local npcs = decor:FindFirstChild("Npcs")
+	for _, npc in if npcs then npcs:GetChildren() else {} do
+		if npc.ClassName == "Model" then
+			checked += 1
+			if npc.ModelStreamingMode ~= Atomic then
+				table.insert(problems, `Npcs.{npc.Name}`)
+			end
+		end
+	end
+	check(
+		`streaming: {checked} animated / NPC models are Atomic`,
+		checked > 0 and #problems == 0,
+		table.concat(problems, ", ")
+	)
+end
+
 print(if failures == 0 then "\nBuildEnvironment passed the dry run." else `\n{failures} dry-run check(s) FAILED.`)
 if failures > 0 then
 	error("dry run failed")

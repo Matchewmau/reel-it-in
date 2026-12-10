@@ -6,6 +6,11 @@
 --      and the Rod Gacha Shrine for the first pull (targets in GoalTracker).
 --   2. Soft translucent beacon pillar above the player's own Pond<n> when they are
 --      more than 55 studs away so they can always spot home across the Basin.
+--
+-- Streaming (plan 3.5): ponds, TravelPoints and FishingZones are Persistent, vendors
+-- stream in and out (Atomic). A landmark that is not streamed in right now falls back
+-- to the last position it was seen at, then to the Hub travel point, so the beam
+-- never points at a stale or missing instance. Tagged RII.Waypoint in the MicroProfiler.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,10 +19,12 @@ local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Types = require(Shared.Types)
+local Performance = require(Shared.Config.Performance)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local CameraController = require(script.Parent.CameraController)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 
 local AUTO_HIDE_DISTANCE = 14 -- studs: hide guide beam once player reaches landmark
 local TARGET_RESOLVE_INTERVAL = 1 -- seconds between map lookups for the beam target
@@ -56,6 +63,8 @@ local activeGuideTarget: GoalTracker.TargetKind? = nil
 local cachedTargetKind: GoalTracker.TargetKind? = nil
 local cachedTargetPos: Vector3? = nil
 local cachedTargetAt = 0
+-- Last exact position of each landmark, for while it is streamed out (they never move).
+local lastKnownTarget: { [string]: Vector3 } = {}
 
 -- Helpers -------------------------------------------------------------------------------
 
@@ -117,7 +126,7 @@ local function fishingSpot(map: Instance, biome: string): Vector3?
 end
 
 -- The vendor whose ProximityPrompt opens HUD panel `panel` (contract:
--- Workspace.Map.Vendors.* prompt attribute OpenPanel), falling back to the Hub.
+-- Workspace.Map.Vendors.* prompt attribute OpenPanel). Nil while it is streamed out.
 local function vendorSpot(map: Instance, panel: string): Vector3?
 	local vendors = map:FindFirstChild("Vendors")
 	if vendors then
@@ -129,15 +138,16 @@ local function vendorSpot(map: Instance, panel: string): Vector3?
 			end
 		end
 	end
+	return nil
+end
+
+local function hubSpot(map: Instance): Vector3?
 	local travelPoints = map:FindFirstChild("TravelPoints")
 	return positionOf(travelPoints and travelPoints:FindFirstChild("Hub"))
 end
 
-local function resolveGuideTarget(target: GoalTracker.TargetKind): Vector3?
-	local map = Workspace:FindFirstChild("Map")
-	if not map then
-		return nil
-	end
+-- The exact landmark position if it is in the world now, else nil.
+local function exactGuideTarget(map: Instance, target: GoalTracker.TargetKind): Vector3?
 	if target == "FreshwaterSpot" then
 		return fishingSpot(map, "Freshwater")
 	elseif target == "FishingSpot" then
@@ -155,6 +165,20 @@ local function resolveGuideTarget(target: GoalTracker.TargetKind): Vector3?
 		return vendorSpot(map, "Shop")
 	end
 	return nil
+end
+
+local function resolveGuideTarget(target: GoalTracker.TargetKind): Vector3?
+	local map = Workspace:FindFirstChild("Map")
+	if not map then
+		return nil
+	end
+	local exact = exactGuideTarget(map, target)
+	if exact then
+		lastKnownTarget[target] = exact
+		return exact
+	end
+	-- Streamed out (or not built): where it was last seen, else the Hub.
+	return lastKnownTarget[target] or hubSpot(map)
 end
 
 -- The world targets never move, so resolve at most once per TARGET_RESOLVE_INTERVAL
@@ -225,9 +249,8 @@ local function updateVisuals()
 		setBeaconVisible(false)
 		return
 	end
-	local character = localPlayer.Character
-	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
-	if not root or not root:IsA("BasePart") then
+	local root = Lod.LocalRoot()
+	if not root then
 		guideBeam.Enabled = false
 		setBeaconVisible(false)
 		return
@@ -365,7 +388,11 @@ function WaypointController.Start()
 		end
 	end)
 
-	RunService.PreRender:Connect(updateVisuals)
+	RunService.PreRender:Connect(function()
+		debug.profilebegin(Performance.ProfilerTags.Waypoint)
+		updateVisuals()
+		debug.profileend()
+	end)
 end
 
 function WaypointController.SetEnabled(enabled: boolean)

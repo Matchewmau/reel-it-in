@@ -14,7 +14,18 @@ local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local Rarities = require(Shared.Config.Rarities)
 
+local Lod = require(script.Parent.Lod)
 local PlaceholderRig = require(script.Parent.PlaceholderRig)
+
+-- The particle emitters and lights a creature carries (mutation aura, rarity
+-- sparkles), so distance LOD can switch them off and Low VFX can thin them out.
+export type Effects = {
+	emitters: { ParticleEmitter },
+	baseRates: { number }, -- authored Rate per emitter, same index
+	lights: { Light },
+	enabled: boolean,
+	rateScale: number,
+}
 
 export type Built = {
 	model: Model,
@@ -23,6 +34,7 @@ export type Built = {
 	species: Creatures.Species,
 	scale: number,
 	length: number, -- nose-to-tail length in studs at this scale
+	effects: Effects,
 }
 
 local SPARKLE_TEXTURE = "rbxasset://textures/particles/sparkles_main.dds"
@@ -445,11 +457,18 @@ function CreatureModel.Build(speciesId: string, weight: number, mutation: Types.
 	end
 
 	local joints: { [string]: Motor6D } = {}
+	local fx: Effects = { emitters = {}, baseRates = {}, lights = {}, enabled = true, rateScale = 1 }
 	for _, descendant in model:GetDescendants() do
 		if descendant:IsA("Motor6D") then
 			joints[descendant.Name] = descendant
+		elseif descendant:IsA("ParticleEmitter") then
+			table.insert(fx.emitters, descendant)
+			table.insert(fx.baseRates, descendant.Rate)
+		elseif descendant:IsA("Light") then
+			table.insert(fx.lights, descendant)
 		end
 	end
+	CreatureModel.SetEffects(fx, true, Lod.ParticleScale())
 
 	return {
 		model = model,
@@ -458,7 +477,28 @@ function CreatureModel.Build(speciesId: string, weight: number, mutation: Types.
 		species = species,
 		scale = scale,
 		length = species.length * scale,
+		effects = fx,
 	}
+end
+
+-- Switches a creature's particles and lights on or off and scales emitter rates
+-- (Config/Performance). Only writes when something changed, so it is safe per frame.
+function CreatureModel.SetEffects(effects: Effects, enabled: boolean, rateScale: number)
+	if effects.enabled == enabled and effects.rateScale == rateScale then
+		return
+	end
+	local rescale = effects.rateScale ~= rateScale
+	effects.enabled = enabled
+	effects.rateScale = rateScale
+	for index, emitter in effects.emitters do
+		emitter.Enabled = enabled
+		if rescale then
+			emitter.Rate = effects.baseRates[index] * rateScale
+		end
+	end
+	for _, light in effects.lights do
+		light.Enabled = enabled
+	end
 end
 
 local function setJoint(joints: { [string]: Motor6D }, name: string, transform: CFrame)

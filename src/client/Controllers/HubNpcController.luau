@@ -24,9 +24,11 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Types = require(Shared.Types)
 local Weather = require(Shared.Config.Weather)
+local Performance = require(Shared.Config.Performance)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 
 type NpcPartInfo = {
 	part: BasePart,
@@ -638,14 +640,15 @@ local function restoreAndCleanupEntry(entry: NpcEntry)
 		end
 		return
 	end
-	-- Restore Map.Decor vendor NPC parts cleanly to their exact authored CFrames.
-	if entry.model.Parent ~= nil then
-		local headWorld = entry.origin * entry.headPivotOffset
-		for _, info in entry.parts do
-			if info.part.Parent ~= nil then
-				local ref = if info.isHead then headWorld else entry.origin
-				info.part.CFrame = ref * info.offset
-			end
+	-- Restore Map.Decor vendor NPC parts cleanly to their exact authored CFrames. Also
+	-- when the NPC has streamed out (model parented to nil, parts still inside it): if
+	-- the engine keeps our local CFrames when it streams back in, they are the authored
+	-- ones, so the next scan never records a bobbing pose as the origin.
+	local headWorld = entry.origin * entry.headPivotOffset
+	for _, info in entry.parts do
+		if info.part.Parent ~= nil then
+			local ref = if info.isHead then headWorld else entry.origin
+			info.part.CFrame = ref * info.offset
 		end
 	end
 end
@@ -979,6 +982,16 @@ local function refreshBinding()
 		if decor then
 			table.insert(decorConnections, decor.ChildAdded:Connect(scheduleRescan))
 			table.insert(decorConnections, decor.ChildRemoved:Connect(scheduleRescan))
+			-- Streaming: vendor NPC models (Atomic) arrive and leave inside Decor.Npcs,
+			-- which the direct-child signals above do not see.
+			local function onNpcChange(instance: Instance)
+				local parent = instance.Parent
+				if parent and parent.Name == "Npcs" and parent.Parent == decor and instance:IsA("Model") then
+					scheduleRescan()
+				end
+			end
+			table.insert(decorConnections, decor.DescendantAdded:Connect(onNpcChange))
+			table.insert(decorConnections, decor.DescendantRemoving:Connect(onNpcChange))
 			scanVendorNpcs()
 		end
 	end
@@ -1089,7 +1102,8 @@ function HubNpcController.Start()
 	end)
 	Players.LocalPlayer:GetAttributeChangedSignal("Plot"):Connect(refreshPondGuide)
 
-	RunService.PreRender:Connect(function(dt: number)
+	-- The per-frame NPC pass, tagged RII.HubNpc in the MicroProfiler.
+	local function stepNpcs(dt: number)
 		updatePlazaFillLight()
 
 		local camera = Workspace.CurrentCamera
@@ -1098,10 +1112,8 @@ function HubNpcController.Start()
 		end
 		local cameraPos = camera.CFrame.Position
 
-		local localPlayer = Players.LocalPlayer
-		local character = localPlayer and localPlayer.Character
-		local hrp = if character then character:FindFirstChild("HumanoidRootPart") else nil
-		local playerPos: Vector3? = if hrp and hrp:IsA("BasePart") then hrp.Position else nil
+		local hrp = Lod.LocalRoot()
+		local playerPos: Vector3? = if hrp then hrp.Position else nil
 		local now = os.clock()
 
 		local pondGuide = pondGuideEntry
@@ -1119,6 +1131,11 @@ function HubNpcController.Start()
 		for _, entry in vendorEntries do
 			updateNpc(entry, dt, now, playerPos)
 		end
+	end
+	RunService.PreRender:Connect(function(dt: number)
+		debug.profilebegin(Performance.ProfilerTags.HubNpc)
+		stepNpcs(dt)
+		debug.profileend()
 	end)
 end
 

@@ -6,6 +6,18 @@
 --
 -- The server never simulates swimming. It only replicates which creatures are
 -- slotted (PondSync); every position here is cosmetic and local.
+--
+-- Performance (improvement plan 3.5, Config/Performance): every pond picks a LOD
+-- tier from the camera each frame. Near ponds animate fully; farther ones update
+-- joints at a reduced rate, then freeze joints and decimate the swim path, then
+-- freeze; small fish are hidden at a distance, and auras / Highlights switch off.
+-- Off-screen ponds only advance path time. The loop is tagged in the MicroProfiler
+-- as RII.PondSwim (with RII.CreatureJoints nested).
+--
+-- Streaming: the Pond<n> models are Persistent (BuildGreybox), so their Water part
+-- is always present. The code still tolerates a Water part leaving the world (map
+-- rebuilt, or a place without Persistent ponds): its fish are hidden until it is
+-- back, and a rebuilt pond is re-bound on the next retry.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,14 +33,15 @@ local Rarities = require(Shared.Config.Rarities)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local Monetization = require(Shared.Config.Monetization)
+local Performance = require(Shared.Config.Performance)
 
-local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local CreatureModel = require(script.Parent.Parent.Visual.CreatureModel)
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local HighlightPool = require(script.Parent.Parent.Visual.HighlightPool)
 local FloatingText = require(script.Parent.Parent.Visual.FloatingText)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 local AudioController = require(script.Parent.AudioController)
 
 local Theme = Kit.Theme
@@ -46,8 +59,15 @@ type FishVisual = {
 	model: Model,
 	root: BasePart,
 	joints: { [string]: Motor6D },
+	effects: CreatureModel.Effects,
 	card: TextLabel?,
-	highlightKey: string?,
+	highlightKey: string?, -- set while a pooled Highlight is held
+	highlightColor: Color3?, -- Mythic / Void / Storm fish get one when close enough
+	hideDistance: number, -- unscaled; bigger fish stay visible farther (Performance.Creature)
+	hidden: boolean, -- unparented by distance LOD
+	jointAccum: number, -- seconds since the last joint update (Mid tier)
+	pathAccum: number, -- seconds since the last root write (Far tier)
+	swimIntensity: number, -- from this frame's path pass, for the joint pass
 	quirk: SpeciesQuirk,
 	baseScale: number,
 	appliedScale: number,
@@ -71,6 +91,10 @@ type PondView = {
 	ownerUserId: number,
 	model: Instance,
 	water: BasePart,
+	inWorld: boolean, -- false while the Water part is out of the world (streamed out / rebuilt)
+	ancestryConnection: RBXScriptConnection?,
+	center: Vector3, -- bounding sphere for LOD (from the static Water part)
+	radius: number,
 	fish: { [string]: FishVisual },
 	starfallUntil: number,
 	marker: BillboardGui?,
@@ -80,7 +104,6 @@ type PondView = {
 	auraSparkles: ParticleEmitter?,
 }
 
-local ANIMATE_DISTANCE = 320 -- ponds farther than this from the camera are frozen
 local CARD_DISTANCE = 55
 local CARD_SIZE = Vector2.new(7.5, 3.4) -- studs
 local MAX_CARD_OFFSET_Y = 11 -- studs: clamps 12x Colossal fish so cards stay on-screen
@@ -112,12 +135,20 @@ local PUFFER_INFLATE_DAMPING = 10
 local PUFFER_DEFLATE_STIFFNESS = 48
 local PUFFER_DEFLATE_DAMPING = 11
 
+local Tags = Performance.ProfilerTags
+local CreatureLod = Performance.Creature
+
 local PondVisualController = {}
 
 local rng = Random.new()
 local views: { [number]: PondView } = {}
 local pending: { [number]: PondSnapshot } = {}
 local container: Folder
+
+-- Scratch buffers reused every frame by the swim loop (no per-frame allocation).
+local moveParts: { BasePart } = {}
+local moveCFrames: { CFrame } = {}
+local jointQueue: { FishVisual } = {}
 
 -- Inspection cards ---------------------------------------------------------------------
 
@@ -227,11 +258,16 @@ local function classifyQuirk(speciesId: string): SpeciesQuirk
 	return "None"
 end
 
-local function destroyFishVisual(visual: FishVisual)
-	if visual.highlightKey then
-		HighlightPool.Release(visual.highlightKey)
+local function releaseHighlight(visual: FishVisual)
+	local key = visual.highlightKey
+	if key then
 		visual.highlightKey = nil
+		HighlightPool.Release(key)
 	end
+end
+
+local function destroyFishVisual(visual: FishVisual)
+	releaseHighlight(visual)
 	visual.model:Destroy()
 end
 
@@ -303,6 +339,14 @@ local function createFish(view: PondView, fish: PondFish): FishVisual?
 		start = Vector3.new(start.X, -half.Y + rng:NextNumber(0, half.Y * 0.4), start.Z)
 	end
 
+	local highlightColor: Color3? = nil
+	if species.rarity == "Mythic" or fish.mutation == "VoidTouched" or fish.mutation == "StormCharged" then
+		highlightColor = if fish.mutation == "VoidTouched"
+			then VOID_HIGHLIGHT_COLOR
+			elseif fish.mutation == "StormCharged" then STORM_HIGHLIGHT_COLOR
+			else Rarities.Get(species.rarity).color
+	end
+
 	local stagger = ((fish.slot * 1.13) % GOLD_TICK_INTERVAL) + 0.6
 	local visual: FishVisual = {
 		uid = fish.uid,
@@ -313,8 +357,16 @@ local function createFish(view: PondView, fish: PondFish): FishVisual?
 		model = model,
 		root = root,
 		joints = joints,
+		effects = built.effects,
 		card = label,
 		highlightKey = nil,
+		highlightColor = highlightColor,
+		hideDistance = CreatureLod.HideDistance * math.max(1, length / CreatureLod.HideReferenceLength),
+		hidden = false,
+		-- Random starting offsets stagger reduced-rate updates across frames.
+		jointAccum = rng:NextNumber(0, 1 / CreatureLod.JointRateMid),
+		pathAccum = rng:NextNumber(0, 1 / CreatureLod.PathRateFar),
+		swimIntensity = 1,
 		quirk = quirk,
 		baseScale = scale,
 		appliedScale = scale,
@@ -334,17 +386,10 @@ local function createFish(view: PondView, fish: PondFish): FishVisual?
 	}
 	nextSegment(visual)
 	root.CFrame = view.water.CFrame * CFrame.new(start)
+	-- Auras and the Highlight start off; the swim loop's LOD pass turns them on when
+	-- the camera is close enough (Performance.Creature.AuraDistance / HighlightDistance).
+	CreatureModel.SetEffects(visual.effects, false, Lod.ParticleScale())
 	model.Parent = container
-
-	if species.rarity == "Mythic" or fish.mutation == "VoidTouched" or fish.mutation == "StormCharged" then
-		local key = `pond_{view.plot}_{fish.uid}`
-		local highlightColor = if fish.mutation == "VoidTouched"
-			then VOID_HIGHLIGHT_COLOR
-			elseif fish.mutation == "StormCharged" then STORM_HIGHLIGHT_COLOR
-			else Rarities.Get(species.rarity).color
-		HighlightPool.Acquire(key, model, highlightColor, highlightColor, 0.84, 0.12, "RarePond")
-		visual.highlightKey = key
-	end
 
 	return visual
 end
@@ -526,7 +571,7 @@ end
 
 local function auraSparkleRate(): number
 	local cfg = Monetization.GoldAura
-	return if ClientSettings.Get().lowVfx then cfg.SparkleRateLowVfx else cfg.SparkleRate
+	return if Lod.LowVfx() then cfg.SparkleRateLowVfx else cfg.SparkleRate
 end
 
 local function auraPart(name: string, size: Vector3, cframe: CFrame, parent: Instance): Part
@@ -602,8 +647,55 @@ local function setGoldAura(view: PondView, enabled: boolean)
 	view.auraSparkles = sparkles
 end
 
+local function setFishHidden(visual: FishVisual, hidden: boolean)
+	if visual.hidden == hidden then
+		return
+	end
+	visual.hidden = hidden
+	if hidden then
+		releaseHighlight(visual)
+		visual.model.Parent = nil
+	else
+		visual.model.Parent = container
+	end
+end
+
+-- Points a view at a (possibly new) Pond<n> model / Water part and tracks whether
+-- that Water part is in the world. Keeps the fish: their paths are in water space.
+local function bindWater(view: PondView, model: Instance, water: BasePart)
+	local previous = view.ancestryConnection
+	if previous then
+		previous:Disconnect()
+	end
+	view.model = model
+	view.water = water
+	view.center = water.Position
+	view.radius = water.Size.Magnitude * 0.5 + CreatureLod.ViewMargin
+	view.inWorld = water:IsDescendantOf(Workspace)
+	view.ancestryConnection = water.AncestryChanged:Connect(function()
+		view.inWorld = water:IsDescendantOf(Workspace)
+		if not view.inWorld then
+			for _, visual in view.fish do
+				setFishHidden(visual, true)
+			end
+		end
+	end)
+	local marker = view.marker
+	if marker then
+		marker.Adornee = water
+	end
+end
+
 local function applyPond(pond: PondSnapshot)
-	local view = views[pond.plot]
+	local existingView = views[pond.plot]
+	if existingView and not existingView.inWorld then
+		-- The Water part left the world. If the map was rebuilt, re-bind to the new one.
+		local model, water = findPlot(pond.plot)
+		if model and water and water ~= existingView.water then
+			bindWater(existingView, model, water)
+		end
+	end
+	local view = existingView
 	if not view then
 		local model, water = findPlot(pond.plot)
 		if not model or not water then
@@ -611,11 +703,15 @@ local function applyPond(pond: PondSnapshot)
 			pending[pond.plot] = pond
 			return
 		end
-		view = {
+		local created: PondView = {
 			plot = pond.plot,
 			ownerUserId = pond.ownerUserId,
 			model = model,
 			water = water,
+			inWorld = true,
+			ancestryConnection = nil,
+			center = water.Position,
+			radius = 0,
 			fish = {},
 			starfallUntil = 0,
 			marker = nil,
@@ -624,7 +720,9 @@ local function applyPond(pond: PondSnapshot)
 			aura = nil,
 			auraSparkles = nil,
 		}
-		views[pond.plot] = view
+		bindWater(created, model, water)
+		views[pond.plot] = created
+		view = created
 	end
 	assert(view, "pond view missing")
 	view.ownerUserId = pond.ownerUserId
@@ -678,12 +776,24 @@ local function bezier(visual: FishVisual, t: number): (Vector3, Vector3)
 	return position, tangent
 end
 
-local function animateFish(view: PondView, visual: FishVisual, dt: number, now: number, localPlayerPos: Vector3?)
+-- Path time always advances (cheap), so a frozen or off-screen fish resumes where
+-- it would have been instead of where it stopped.
+local function advancePath(visual: FishVisual, dt: number)
 	visual.t += dt / visual.duration
 	if visual.t >= 1 then
 		nextSegment(visual)
 	end
+end
 
+-- This frame's root CFrame (and the Puffer's inflation, only when `near`).
+local function poseRoot(
+	view: PondView,
+	visual: FishVisual,
+	dt: number,
+	now: number,
+	localPlayerPos: Vector3?,
+	near: boolean
+): CFrame
 	-- Ease along each segment so fish glide out of turns.
 	local eased = visual.t * visual.t * (3 - 2 * visual.t)
 	local position, tangent = bezier(visual, eased)
@@ -700,7 +810,7 @@ local function animateFish(view: PondView, visual: FishVisual, dt: number, now: 
 		-- Wide, serene banking glide.
 		rootCFrame = rootCFrame * CFrame.Angles(0, 0, math.sin(now * 1.1 + visual.phase) * 0.14)
 		swimIntensity = 0.75
-	elseif quirk == "Puffer" then
+	elseif quirk == "Puffer" and near then
 		-- Bouncy spring inflation when the local player approaches within 14 studs.
 		local nearby = if localPlayerPos
 			then (rootCFrame.Position - localPlayerPos).Magnitude <= PUFFER_TRIGGER_DISTANCE
@@ -722,8 +832,14 @@ local function animateFish(view: PondView, visual: FishVisual, dt: number, now: 
 		end
 	end
 
-	visual.root.CFrame = rootCFrame
-	CreatureModel.AnimateSwim(visual.joints, now * visual.tempo + visual.phase, now, visual.phase, swimIntensity)
+	visual.swimIntensity = swimIntensity
+	return rootCFrame
+end
+
+-- Fin / tail / jaw / lure joints (Motor6D.Transform; must run in PreSimulation).
+local function animateJoints(visual: FishVisual, now: number)
+	local quirk = visual.quirk
+	CreatureModel.AnimateSwim(visual.joints, now * visual.tempo + visual.phase, now, visual.phase, visual.swimIntensity)
 
 	if quirk == "Manta" then
 		local wingBeat = math.sin(now * 2.0 + visual.phase) * 0.45
@@ -754,6 +870,136 @@ local function animateFish(view: PondView, visual: FishVisual, dt: number, now: 
 			jaw.Transform = CFrame.Angles(snapAngle, 0, 0)
 		end
 	end
+end
+
+-- Per-frame LOD pass ---------------------------------------------------------------------
+
+-- Distance LOD for one fish's aura particles / lights and its pooled Highlight.
+local function updateFishEffects(
+	view: PondView,
+	visual: FishVisual,
+	distance: number,
+	distanceScale: number,
+	particleScale: number
+)
+	local auraDistance = (if Lod.LowVfx() then CreatureLod.AuraDistanceLowVfx else CreatureLod.AuraDistance)
+		* distanceScale
+	CreatureModel.SetEffects(visual.effects, distance <= auraDistance, particleScale)
+
+	local color = visual.highlightColor
+	if not color then
+		return
+	end
+	local wantHighlight = distance <= CreatureLod.HighlightDistance * distanceScale
+	if wantHighlight and not visual.highlightKey then
+		local key = `pond_{view.plot}_{visual.uid}`
+		if HighlightPool.Acquire(key, visual.model, color, color, 0.84, 0.12, "RarePond") then
+			visual.highlightKey = key
+		end
+	elseif not wantHighlight and visual.highlightKey then
+		releaseHighlight(visual)
+	end
+end
+
+-- The whole pond swim loop (tagged RII.PondSwim). Tiers are per pond, from the
+-- camera to the nearest edge of the pond's bounding sphere (Config/Performance):
+--   Near   path + joints every frame (Puffer inflation only here)
+--   Mid    path every frame, joints at JointRateMid
+--   Far    path at PathRateFar, joints frozen
+--   Frozen nothing written (path time still advances)
+-- Off-screen ponds beyond Near are treated as Frozen. Fish beyond their own hide
+-- distance are unparented; auras and Highlights switch off at their own distances.
+local function updateSwim(dt: number)
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	local cameraPosition = camera.CFrame.Position
+	local localRoot = Lod.LocalRoot()
+	local localPlayerPos: Vector3? = if localRoot then localRoot.Position else nil
+	local now = os.clock()
+
+	local distanceScale = Lod.DistanceScale()
+	local particleScale = Lod.ParticleScale()
+	local nearDistance = CreatureLod.NearDistance * distanceScale
+	local midDistance = CreatureLod.MidDistance * distanceScale
+	local farDistance = CreatureLod.FarDistance * distanceScale
+	local frozenDistance = CreatureLod.FrozenDistance * distanceScale
+	local jointInterval = 1 / CreatureLod.JointRateMid
+	local pathInterval = 1 / CreatureLod.PathRateFar
+	local hysteresis = CreatureLod.HideHysteresis
+
+	table.clear(moveParts)
+	table.clear(moveCFrames)
+	table.clear(jointQueue)
+
+	for _, view in views do
+		if not view.inWorld then
+			for _, visual in view.fish do
+				setFishHidden(visual, true)
+			end
+			continue
+		end
+		local distance = math.max((view.center - cameraPosition).Magnitude - view.radius, 0)
+		local visible = distance <= nearDistance or Lod.InView(camera, view.center, view.radius)
+		local near = distance <= nearDistance
+		local mid = distance <= midDistance
+		local far = distance <= farDistance
+		local animate = visible and distance <= frozenDistance
+
+		for _, visual in view.fish do
+			advancePath(visual, dt)
+
+			local hideAt = visual.hideDistance * distanceScale
+			if visual.hidden then
+				if distance < hideAt - hysteresis then
+					setFishHidden(visual, false)
+				end
+			elseif distance > hideAt then
+				setFishHidden(visual, true)
+			end
+			if visual.hidden then
+				continue
+			end
+			updateFishEffects(view, visual, distance, distanceScale, particleScale)
+			if not animate then
+				continue
+			end
+
+			local writePath = far
+			if not far then
+				visual.pathAccum += dt
+				if visual.pathAccum >= pathInterval then
+					visual.pathAccum %= pathInterval
+					writePath = true
+				end
+			end
+			if writePath then
+				table.insert(moveParts, visual.root)
+				table.insert(moveCFrames, poseRoot(view, visual, dt, now, localPlayerPos, near))
+			end
+
+			if near then
+				table.insert(jointQueue, visual)
+			elseif mid then
+				visual.jointAccum += dt
+				if visual.jointAccum >= jointInterval then
+					visual.jointAccum %= jointInterval
+					table.insert(jointQueue, visual)
+				end
+			end
+		end
+	end
+
+	if #moveParts > 0 then
+		Workspace:BulkMoveTo(moveParts, moveCFrames, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+
+	debug.profilebegin(Tags.CreatureJoints)
+	for _, visual in jointQueue do
+		animateJoints(visual, now)
+	end
+	debug.profileend()
 end
 
 -- Event VFX -----------------------------------------------------------------------------
@@ -829,7 +1075,7 @@ end
 
 local function onPondEvent(plot: number, kind: string, data: { [string]: any }?)
 	local view = views[plot]
-	if not view then
+	if not view or not view.inWorld then
 		return
 	end
 	if kind == "Starfall" then
@@ -879,7 +1125,7 @@ end
 function PondVisualController.Start()
 	styleAllExistingPondSigns()
 	ClientState.OnPond(applyPond)
-	ClientSettings.OnChanged(function()
+	Lod.OnChanged(function()
 		local rate = auraSparkleRate()
 		for _, view in views do
 			if view.auraSparkles then
@@ -889,24 +1135,21 @@ function PondVisualController.Start()
 	end)
 	Net.Event("PondEvent").OnClientEvent:Connect(onPondEvent)
 
-	-- PreSimulation is the step where Motor6D.Transform writes are picked up.
-	RunService.PreSimulation:Connect(function(dt: number)
-		local camera = Workspace.CurrentCamera
-		if not camera then
-			return
-		end
-		local cameraPosition = camera.CFrame.Position
-		local localCharacter = Players.LocalPlayer.Character
-		local localRoot = if localCharacter then localCharacter:FindFirstChild("HumanoidRootPart") else nil
-		local localPlayerPos: Vector3? = if localRoot and localRoot:IsA("BasePart") then localRoot.Position else nil
-		local now = os.clock()
-		for _, view in views do
-			if (view.water.Position - cameraPosition).Magnitude <= ANIMATE_DISTANCE then
-				for _, visual in view.fish do
-					animateFish(view, visual, dt, now, localPlayerPos)
-				end
+	Workspace.PersistentLoaded:Connect(function(player: Player)
+		-- Persistent pond models have all arrived: bind any pond still waiting for them.
+		if player == Players.LocalPlayer then
+			styleAllExistingPondSigns()
+			for _, pond in pending do
+				applyPond(pond)
 			end
 		end
+	end)
+
+	-- PreSimulation is the step where Motor6D.Transform writes are picked up.
+	RunService.PreSimulation:Connect(function(dt: number)
+		debug.profilebegin(Tags.PondSwim)
+		updateSwim(dt)
+		debug.profileend()
 	end)
 
 	task.spawn(function()
@@ -915,13 +1158,13 @@ function PondVisualController.Start()
 		local localPlayer = Players.LocalPlayer
 		while true do
 			local dt = task.wait(0.15)
+			debug.profilebegin(Tags.PondAmbient)
 			local now = os.clock()
-			local char = localPlayer.Character
-			local rootPart = if char then char:FindFirstChild("HumanoidRootPart") else nil
-			local playerPos: Vector3? = if rootPart and rootPart:IsA("BasePart") then rootPart.Position else nil
+			local rootPart = Lod.LocalRoot()
+			local playerPos: Vector3? = if rootPart then rootPart.Position else nil
 
 			for _, view in views do
-				if view.starfallUntil > now then
+				if view.starfallUntil > now and view.inWorld then
 					spawnStar(view)
 				end
 
@@ -932,7 +1175,7 @@ function PondVisualController.Start()
 						else false
 					for _, visual in view.fish do
 						if now >= visual.nextGoldTickAt then
-							if withinRange and visual.goldPerSec > 0 then
+							if withinRange and visual.goldPerSec > 0 and not visual.hidden then
 								visual.nextGoldTickAt = now + GOLD_TICK_INTERVAL
 								local tickGold = math.max(1, visual.goldPerSec * GOLD_TICK_INTERVAL)
 								FloatingText.Spawn(
@@ -962,7 +1205,7 @@ function PondVisualController.Start()
 					if camera then
 						local cameraPosition = camera.CFrame.Position
 						for _, view in views do
-							if (view.water.Position - cameraPosition).Magnitude <= RIPPLE_DISTANCE then
+							if view.inWorld and (view.water.Position - cameraPosition).Magnitude <= RIPPLE_DISTANCE then
 								local count = if storm then rng:NextInteger(1, 2) else 1
 								for _ = 1, count do
 									spawnPondRipple(view, storm)
@@ -982,7 +1225,15 @@ function PondVisualController.Start()
 				for _, pond in pending do
 					applyPond(pond)
 				end
+				-- Re-bind ponds whose Water part left the world (e.g. the map was rebuilt).
+				for plot, view in views do
+					local pond = ClientState.Ponds[plot]
+					if not view.inWorld and pond then
+						applyPond(pond)
+					end
+				end
 			end
+			debug.profileend()
 		end
 	end)
 end

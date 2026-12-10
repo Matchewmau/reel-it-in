@@ -16,6 +16,7 @@ local Weather = require(Shared.Config.Weather)
 
 local AudioController = require(script.Parent.AudioController)
 local CameraController = require(script.Parent.CameraController)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 
 type WeatherId = Types.WeatherId
 
@@ -31,6 +32,7 @@ local atmosphere: Atmosphere? = nil
 local clouds: Clouds? = nil
 local rainPart: Part? = nil
 local rainEmitter: ParticleEmitter? = nil
+local rainBaseRate = 0 -- the weather's authored rate; the emitter gets it x Lod.ParticleScale()
 
 local activeTweens: { Tween } = {}
 local lightningTween: Tween? = nil
@@ -283,7 +285,8 @@ local function applyWeather(id: WeatherId, instant: boolean)
 
 	local emitter = rainEmitter
 	if emitter then
-		emitter.Rate = visual.rainRate
+		rainBaseRate = visual.rainRate
+		emitter.Rate = rainBaseRate * Lod.ParticleScale()
 		emitter.Speed = NumberRange.new(visual.rainSpeedMin, visual.rainSpeedMax)
 		emitter.Acceleration = Vector3.new(visual.rainWindX, 0, 0)
 	end
@@ -321,6 +324,14 @@ function WeatherVisualController.Start()
 		local nextWeather: WeatherId = parseWeather(Workspace:GetAttribute("Weather"))
 		if nextWeather ~= currentWeather then
 			applyWeather(nextWeather, false)
+		end
+	end)
+
+	-- Low VFX / low-end devices thin the rain (Performance.Particles.LowVfxRateScale).
+	Lod.OnChanged(function()
+		local emitter = rainEmitter
+		if emitter then
+			emitter.Rate = rainBaseRate * Lod.ParticleScale()
 		end
 	end)
 

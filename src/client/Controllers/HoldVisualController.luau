@@ -7,6 +7,12 @@
 -- and makes it flop. Small catches are cradled in front of the chest; anything
 -- longer than BIG_LENGTH is hoisted overhead. A fish that came straight off the
 -- line leaps out of the water into the player's hands first.
+--
+-- Performance / streaming (plan 3.5, Config/Performance.Hold): another player's
+-- character may stream out while they still hold a fish, so the model is shown only
+-- while their HumanoidRootPart is in the world. Beyond Hold.HideDistance the fish is
+-- hidden, beyond Mid its joints freeze, beyond AuraDistance its particles stop. The
+-- loop is tagged RII.HoldVisual in the MicroProfiler.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -19,10 +25,12 @@ local Format = require(Shared.Util.Format)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local Rarities = require(Shared.Config.Rarities)
+local Performance = require(Shared.Config.Performance)
 
 local CreatureModel = require(script.Parent.Parent.Visual.CreatureModel)
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local HighlightPool = require(script.Parent.Parent.Visual.HighlightPool)
+local Lod = require(script.Parent.Parent.Visual.Lod)
 local AudioController = require(script.Parent.AudioController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
 
@@ -36,6 +44,9 @@ type Held = {
 	phase: number,
 	leapTrail: Effects.TrailHandle?,
 	posedArms: boolean,
+	jointAccum: number, -- seconds since the last joint update (Mid tier)
+	highlightColor: Color3?, -- Rare+ or mutated catches get a pooled Highlight while shown
+	highlighted: boolean,
 }
 
 local BIG_LENGTH = 5 -- studs: >= this is carried overhead
@@ -52,6 +63,8 @@ local COLOSSAL_GOLD = Color3.fromRGB(255, 208, 72)
 local CARD_GOLD_BORDER = Color3.fromRGB(214, 174, 92)
 local MUTATION_IDS: { Types.MutationId } =
 	{ "Normal", "Albino", "Golden", "Bioluminescent", "StormCharged", "VoidTouched" }
+
+local HoldLod = Performance.Hold
 
 local HoldVisualController = {}
 
@@ -288,8 +301,19 @@ local function create(player: Player, seq: number, speciesId: string, weight: nu
 
 	built.model.Parent = container
 
+	local highlightColor: Color3? = nil
+	local highlighted = false
 	if Rarities.IsAtLeast(built.species.rarity, "Rare") or mutation ~= "Normal" then
-		HighlightPool.Acquire("hold_" .. player.UserId, built.model, rarityColor, rarityColor, 0.78, 0.15, "Flex")
+		highlightColor = rarityColor
+		highlighted = HighlightPool.Acquire(
+			"hold_" .. player.UserId,
+			built.model,
+			rarityColor,
+			rarityColor,
+			0.78,
+			0.15,
+			"Flex"
+		) ~= nil
 	end
 
 	return {
@@ -302,7 +326,36 @@ local function create(player: Player, seq: number, speciesId: string, weight: nu
 		phase = (player.UserId % 628) / 100,
 		leapTrail = leapTrail,
 		posedArms = false,
+		jointAccum = 0,
+		highlightColor = highlightColor,
+		highlighted = highlighted,
 	}
+end
+
+-- Unparenting releases the pooled Highlight (HighlightPool watches ancestry).
+local function hideModel(entry: Held)
+	if entry.built.model.Parent ~= nil then
+		entry.built.model.Parent = nil
+	end
+	entry.highlighted = false
+end
+
+local function showModel(player: Player, entry: Held)
+	if entry.built.model.Parent ~= container then
+		entry.built.model.Parent = container
+	end
+	local color = entry.highlightColor
+	if color and not entry.highlighted then
+		entry.highlighted = HighlightPool.Acquire(
+			"hold_" .. player.UserId,
+			entry.built.model,
+			color,
+			color,
+			0.78,
+			0.15,
+			"Flex"
+		) ~= nil
+	end
 end
 
 -- Two-hand procedural arm posing: cradles small catches (< 5 studs) at chest
@@ -343,15 +396,34 @@ local function poseArms(character: Model, overhead: boolean, now: number, phase:
 	end
 end
 
-local function update(player: Player, entry: Held, now: number)
+local function update(player: Player, entry: Held, now: number, dt: number)
+	-- Only while the character is streamed in: a streamed-out character keeps its last
+	-- position, and the fish would hang in the air where it was.
+	local root = Lod.CharacterRoot(player)
 	local character = player.Character
-	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
-	if not character or not root or not root:IsA("BasePart") then
-		entry.built.model.Parent = nil
+	if not character or not root then
+		hideModel(entry)
 		return
 	end
-	if entry.built.model.Parent ~= container then
-		entry.built.model.Parent = container
+
+	local distanceScale = Lod.DistanceScale()
+	local distance = Lod.CameraDistance(root.Position)
+	local hideAt = HoldLod.HideDistance * distanceScale * math.max(1, entry.built.length / HoldLod.HideReferenceLength)
+	if distance > hideAt and player ~= Players.LocalPlayer then
+		hideModel(entry)
+		return
+	end
+	showModel(player, entry)
+	CreatureModel.SetEffects(entry.built.effects, distance <= HoldLod.AuraDistance * distanceScale, Lod.ParticleScale())
+	-- Joints: every frame when near, JointRateMid when mid, frozen beyond.
+	local animateJoints = distance <= HoldLod.NearDistance * distanceScale
+	if not animateJoints and distance <= HoldLod.MidDistance * distanceScale then
+		entry.jointAccum += dt
+		local interval = 1 / HoldLod.JointRateMid
+		if entry.jointAccum >= interval then
+			entry.jointAccum %= interval
+			animateJoints = true
+		end
 	end
 
 	-- Carried sideways (the fish's length across the body), head to the player's left.
@@ -374,7 +446,9 @@ local function update(player: Player, entry: Held, now: number)
 			local eased = 1 - (1 - t) ^ 2
 			local position = from:Lerp(carry.Position, eased) + Vector3.new(0, math.sin(t * math.pi) * LEAP_ARC, 0)
 			entry.built.root.CFrame = CFrame.new(position) * carry.Rotation * CFrame.Angles(0, 0, t * math.pi * 2)
-			CreatureModel.AnimateSwim(entry.built.joints, now * FLOP_TEMPO * 1.6, now, entry.phase, 2)
+			if animateJoints then
+				CreatureModel.AnimateSwim(entry.built.joints, now * FLOP_TEMPO * 1.6, now, entry.phase, 2)
+			end
 			return
 		end
 		entry.arrived = true
@@ -385,7 +459,9 @@ local function update(player: Player, entry: Held, now: number)
 	-- A little struggle so it reads as alive, not a prop.
 	local wiggle = CFrame.Angles(0, math.sin(now * 5 + entry.phase) * 0.08, math.sin(now * 3.2 + entry.phase) * 0.06)
 	entry.built.root.CFrame = carry * wiggle
-	CreatureModel.AnimateSwim(entry.built.joints, now * FLOP_TEMPO + entry.phase, now, entry.phase, FLOP_INTENSITY)
+	if animateJoints then
+		CreatureModel.AnimateSwim(entry.built.joints, now * FLOP_TEMPO + entry.phase, now, entry.phase, FLOP_INTENSITY)
+	end
 	poseArms(character, overhead, now, entry.phase)
 	entry.posedArms = true
 end
@@ -400,7 +476,8 @@ function HoldVisualController.Start()
 	Players.PlayerRemoving:Connect(destroy)
 
 	-- PreSimulation: after the Animator, and where Motor6D.Transform writes are picked up.
-	RunService.PreSimulation:Connect(function()
+	RunService.PreSimulation:Connect(function(dt: number)
+		debug.profilebegin(Performance.ProfilerTags.HoldVisual)
 		local now = os.clock()
 		for _, player in Players:GetPlayers() do
 			local speciesId = player:GetAttribute("HeldSpecies")
@@ -418,10 +495,11 @@ function HoldVisualController.Start()
 					end
 				end
 				if existing then
-					update(player, existing, now)
+					update(player, existing, now, dt)
 				end
 			end
 		end
+		debug.profileend()
 	end)
 end
 

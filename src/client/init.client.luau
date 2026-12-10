@@ -4,6 +4,7 @@
 local Controllers = script.Controllers
 local ClientState = require(script.ClientState)
 local ClientSettings = require(script.ClientSettings)
+local Lod = require(script.Visual.Lod)
 
 local AudioController = require(Controllers.AudioController)
 local CameraController = require(Controllers.CameraController)
@@ -78,9 +79,15 @@ LeaderboardController.OnOpen(HUDController.ClosePanel)
 -- Wire live player settings to visual/world controllers.
 ClientSettings.OnChanged(function(settings)
 	WaypointController.SetEnabled(settings.waypointBeam)
-	WaterfallVisualController.SetLowVfx(settings.lowVfx)
+	WaterfallVisualController.SetLowVfx(settings.lowVfx or Lod.LowVfx())
 	HubNpcController.SetReducedMotion(settings.reducedMotion)
 end)
+-- Low-end devices (phones, low saved graphics quality) get Low VFX by default
+-- (Config/Performance LowEnd.ImpliesLowVfx); Lod also fires when the setting flips.
+Lod.OnChanged(function()
+	WaterfallVisualController.SetLowVfx(Lod.LowVfx())
+end)
+WaterfallVisualController.SetLowVfx(Lod.LowVfx())
 
 -- Start listening for server state only once every controller has subscribed.
 ClientState.Start()

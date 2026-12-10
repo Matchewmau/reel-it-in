@@ -79,6 +79,20 @@ local function getAliveRoot(player: Player): BasePart?
 	return nil
 end
 
+-- With StreamingEnabled, load the destination on the player's client before moving them
+-- (yields up to Travel.StreamAroundTimeout). A no-op when streaming is off.
+local function streamAround(player: Player, position: Vector3)
+	if not Workspace.StreamingEnabled then
+		return
+	end
+	local ok, err = pcall(function()
+		player:RequestStreamAroundAsync(position, Travel.StreamAroundTimeout)
+	end)
+	if not ok then
+		warn(`[TravelService] RequestStreamAroundAsync failed for {player.Name}: {err}`)
+	end
+end
+
 local function move(player: Player, target: CFrame): boolean
 	local character = player.Character
 	local root = getAliveRoot(player)
@@ -99,6 +113,7 @@ function TravelService.SendHome(player: Player): boolean
 	if not target then
 		return false
 	end
+	streamAround(player, target.Position)
 	return move(player, target)
 end
 
@@ -157,10 +172,23 @@ local function handleTeleport(player: Player, kind: any, plot: any): { [string]:
 	if not target then
 		return fail("That destination isn't available yet.")
 	end
-	if not move(player, target) then
+	-- Claim the cooldown before the streaming yield so a second request can't slip in,
+	-- then re-check what may have changed while waiting.
+	local previous = lastTravel[player]
+	lastTravel[player] = now
+	streamAround(player, target.Position)
+	if player.Parent ~= Players then
+		lastTravel[player] = nil -- left during the yield; PlayerRemoving already ran
 		return fail("You can't travel right now.")
 	end
-	lastTravel[player] = now
+	if FishingService.IsFishing(player) then
+		lastTravel[player] = previous
+		return fail("Reel in your line first.")
+	end
+	if not move(player, target) then
+		lastTravel[player] = previous
+		return fail("You can't travel right now.")
+	end
 	return { ok = true, name = name }
 end
 

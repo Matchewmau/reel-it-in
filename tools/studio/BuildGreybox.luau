@@ -43,6 +43,12 @@
 	  Workspace.Map.Vendors.<Vendor>          ProximityPrompt attribute OpenPanel = HUD tab
 	  Fishable water is CanCollide = false and queryable (the bobber raycast
 	  relies on it); pond water, rails and barriers are CanQuery = false.
+
+	Instance streaming (plan 3.5; works with Workspace.StreamingEnabled on or off):
+	  Ponds.Pond<n>, FishingZones and TravelPoints are Persistent Models (always on
+	  every client: ~80 parts the HUD, waypoint, audio and pond visuals read from
+	  anywhere on the map); Vendors.<Vendor> are Atomic (prompt, sign and PrimaryPart
+	  arrive together). Everything else streams per part.
 ]]
 
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
@@ -144,9 +150,12 @@ local function folder(name, parent)
 	return f
 end
 
-local function model(name, parent)
+local function model(name, parent, streamingMode)
 	local m = Instance.new("Model")
 	m.Name = name
+	if streamingMode then
+		m.ModelStreamingMode = streamingMode
+	end
 	m.Parent = parent
 	return m
 end
@@ -802,7 +811,9 @@ spawn.Parent = hub
 partCount += 1
 
 -- Fishing zones: invisible volumes the server tests the player's position against.
-local zones = folder("FishingZones", map)
+-- A Persistent Model (not a Folder) so the zones stay on every client with streaming on:
+-- the HUD cast check and the waypoint/audio fallbacks read them from anywhere.
+local zones = model("FishingZones", map, Enum.ModelStreamingMode.Persistent)
 local function zone(name, biome, size, position)
 	local z = part(zones, name, size, CFrame.new(position), COLOR.Fresh, {
 		Transparency = 1,
@@ -823,7 +834,7 @@ zone("ThermalSprings", "Thermal", Vector3.new(60, 24, 68), Vector3.new(-70, 8, -
 
 -- Fast-travel arrival markers (TravelService). Named by Travel.luau destination id;
 -- the character arrives above the marker, facing the marker's -Z.
-local travelPoints = folder("TravelPoints", map)
+local travelPoints = model("TravelPoints", map, Enum.ModelStreamingMode.Persistent)
 local function travelPoint(id, position, lookAt)
 	local at = Vector3.new(position.X, 0.5, position.Z)
 	return part(
@@ -856,7 +867,7 @@ end
 local vendors = folder("Vendors", map)
 
 local function vendor(name, title, panel, position, build)
-	local v = model(name, vendors)
+	local v = model(name, vendors, Enum.ModelStreamingMode.Atomic)
 	-- A vendor's front (prompt side) is its local -Z; this yaw points it at the origin.
 	local origin = CFrame.new(position) * CFrame.Angles(0, math.atan2(position.X, position.Z), 0)
 	build(v, origin)
@@ -933,7 +944,9 @@ for plot, center in pondCenters do
 	local toHub = -center.Unit
 	local side = Vector3.new(-toHub.Z, 0, toHub.X)
 
-	local pond = model("Pond" .. plot, ponds)
+	-- Persistent: the swim volume, owner sign and map-wide owner markers are drawn by
+	-- every client wherever the camera is (PondVisualController).
+	local pond = model("Pond" .. plot, ponds, Enum.ModelStreamingMode.Persistent)
 	pond:SetAttribute("Plot", plot)
 	pond:SetAttribute("OwnerUserId", 0)
 	pond:SetAttribute("OwnerName", "")
