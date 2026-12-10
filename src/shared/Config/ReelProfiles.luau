@@ -167,6 +167,19 @@ ReelProfiles.BySpecies = {
 	AbyssalAngler = "Diver", -- deep-sea dweller
 	PhantomMantaRay = "Drifter", -- wide wing glides
 	CelestialLeviathan = "Diver", -- sounds into the deep
+	-- Plan 3.2 species: each reels differently from its tier sibling.
+	ReedLoach = "Diver", -- hugs the bottom
+	SunburstPerch = "Darter", -- quick panfish flicks
+	BrambleSturgeon = "Thrasher", -- armoured heavyweight rolls on the line
+	GlowmossTurtle = "Lurker", -- tucks into its shell, then bolts
+	AuricArowana = "Darter", -- leaping surface hunter
+	LotusElder = "Drifter", -- ancient and unhurried
+	CoralShrimp = "Darter", -- tail-flick escapes
+	PlumedLionfish = "Drifter", -- slow hover behind its fans
+	IronheadHammerhead = "Zigzag", -- sweeps its head side to side
+	AuroraJelly = "Drifter", -- pulsing drift
+	StormsailMarlin = "Darter", -- fastest thing in the Abyss
+	MaelstromKraken = "Thrasher", -- every arm pulls a different way
 } :: { [string]: string }
 
 function ReelProfiles.Get(profileId: string): ReelProfile

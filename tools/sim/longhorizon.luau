@@ -8,6 +8,10 @@
 --            --cheapest   buy the cheaper of next slot / next pull first (default: slots first)
 --            --clear      always clear daytime weather (default: the real weather chain + day/night)
 --            --noindex    leave out permanent Index Luck (the pre-Phase 2.1 model)
+--            --daily H    hours of play per calendar day (1): maps play time onto the UTC
+--                         calendar for seasonal species (Config/Seasons.luau); each run
+--                         starts at a random point of the two-week rotation
+--            --norotate   every species is always in season (the rotation's effect)
 --
 -- economy.luau checks the first hour (slot pacing). This one follows a player past
 -- slot 8 into rods and fusion, and checks the targets below. The model is greedy
@@ -48,6 +52,7 @@ local PondConfig = requireNode(shared.Config.PondConfig)
 local Weather = requireNode(shared.Config.Weather)
 local IndexRewards = requireNode(shared.Config.IndexRewards)
 local MutationIndex = requireNode(shared.Config.MutationIndex)
+local Seasons = requireNode(shared.Config.Seasons)
 local ReelMastery = requireNode(shared.Config.ReelMastery)
 
 -- Pacing targets ---------------------------------------------------------------------
@@ -72,8 +77,10 @@ local TARGETS = {
 -- 200 runs: the Mythic rod is a ~0.31%-per-pull roll and about half of all runs own it
 -- by hour 10, so with 60 runs the median jumped between ~7 h and "never" by seed (Phase 2
 -- merge); 200 runs (~30 s) keeps --strict stable across seeds 1-5.
-local options = { runs = 200, hours = 10, reel = 0.85, cycle = 22, seed = 1, perfect = 0.3 }
-local flags = { strict = false, cheapest = false, clear = false, noindex = false }
+-- daily: a dedicated player at 1 h a day (the plan's typical day is 17-35 min), so 10 h
+-- of play spans 10 calendar days and crosses at least one season change.
+local options = { runs = 200, hours = 10, reel = 0.85, cycle = 22, seed = 1, perfect = 0.3, daily = 1 }
+local flags = { strict = false, cheapest = false, clear = false, noindex = false, norotate = false }
 do
 	local args = process.args
 	local index = 1
@@ -94,6 +101,7 @@ do
 	end
 	assert(options.reel > 0 and options.reel <= 1, "--reel must be in (0, 1]")
 	assert(options.perfect >= 0 and options.perfect <= 1, "--perfect must be in [0, 1]")
+	assert(options.daily > 0 and options.daily <= 24, "--daily must be in (0, 24]")
 end
 
 math.randomseed(options.seed)
@@ -156,6 +164,27 @@ local function runOnce(): RunResult
 	local bestRod = Rods.Starter
 	local checkpoint = 1
 	local combo = 0 -- consecutive Perfects (ReelMastery.Combo)
+
+	-- Seasonal species: play time maps onto the UTC calendar at --daily hours a day,
+	-- from a random point of the longest rotation cycle.
+	local longestCycle = 1
+	for _, rotation in Seasons.List do
+		longestCycle = math.max(longestCycle, rotation.periodSeconds)
+	end
+	local calendarStart = Seasons.Anchor + rng:NextNumber() * longestCycle
+	local calendarPerPlaySecond = 24 / options.daily
+	local function rollSpecies(biome: any, rarity: any, time: number): any
+		if flags.norotate then
+			-- Every species always in its pool (the roster without the rotation).
+			for index = Rarities.Info[rarity].order, 1, -1 do
+				local pool = Creatures.GetPool(biome, Rarities.Order[index])
+				if #pool > 0 then
+					return pool[rng:NextInteger(1, #pool)]
+				end
+			end
+		end
+		return Creatures.RollSpecies(rng, biome, rarity, calendarStart + time * calendarPerPlaySecond)
+	end
 
 	-- Server weather and clock, as WeatherService runs them on a fresh server.
 	local weather = Weather.Calm
@@ -256,7 +285,7 @@ local function runOnce(): RunResult
 					rng,
 					{ luck = stats.luck * (1 + indexLuck), rarePlusBonus = weatherDef.rarePlusBonus }
 				)
-				local species = Creatures.RollSpecies(rng, biome, rarity)
+				local species = rollSpecies(biome, rarity, time)
 				local ratio, colossal = Creatures.RollWeightRatio(rng, stats.weight)
 				if rng:NextNumber() < options.perfect then
 					combo = ReelMastery.NextCombo(combo)
@@ -430,7 +459,7 @@ end
 
 print(
 	string.format(
-		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success (%.0f%% Perfect), a cast every %ds, seed %d, %s, %s, %s ==",
+		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success (%.0f%% Perfect), a cast every %ds, seed %d, %s, %s, %s, %s ==",
 		options.runs,
 		options.hours,
 		options.reel * 100,
@@ -439,7 +468,8 @@ print(
 		options.seed,
 		if flags.cheapest then "cheapest-first buying" else "slots-first buying",
 		if flags.clear then "always clear daytime" else "real weather + day/night",
-		if flags.noindex then "no Index Luck" else "Index Luck on"
+		if flags.noindex then "no Index Luck" else "Index Luck on",
+		if flags.norotate then "no seasons" else `seasons at {options.daily} h of play a day`
 	)
 )
 

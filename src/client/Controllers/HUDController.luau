@@ -27,6 +27,7 @@ local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
 local IndexRewards = require(Shared.Config.IndexRewards)
+local Seasons = require(Shared.Config.Seasons)
 local Travel = require(Shared.Config.Travel)
 local WeatherConfig = require(Shared.Config.Weather)
 
@@ -1306,7 +1307,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 				color = if discoveredCount >= totalSpecies then Theme.Gold else Theme.Good,
 			},
 			color = Theme.Brass,
-			subtitle = "Discover all 12 Freshwater & Saltwater species to claim Gold milestones and permanent Luck bonuses!",
+			subtitle = `Discover all {totalSpecies} species to claim Gold milestones and permanent Luck bonuses!`,
 		},
 	}
 
@@ -1391,12 +1392,15 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 		end
 	end
 
-	-- All 12 Species Entries (discovered = spinning 3D preview + records; undiscovered = dark silhouette)
+	-- Every species (discovered = spinning 3D preview + records; undiscovered = dark silhouette)
+	local now = workspace:GetServerTimeNow()
 	for _, species in Creatures.List do
 		local entry: any = if type(entriesMap) == "table" then entriesMap[species.id] else nil
 		local discovered = snapshot.discovered[species.id] == true
 			or (type(entry) == "table" and entry.discovered ~= false)
 		local rarityInfo = Rarities.Get(species.rarity)
+		local season = Seasons.Describe(species.id, now)
+		local seasonSuffix = if season ~= "" then `\nSeasonal: {season}` else ""
 
 		if discovered then
 			local bestWeight = if type(entry) == "table"
@@ -1428,7 +1432,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 				preview = { kind = "Creature", id = species.id, mutation = "Normal" },
 				spinPreview = true,
 				color = rarityInfo.color,
-				subtitle = `{table.concat(statsParts, " · ")}\n{species.description}`,
+				subtitle = `{table.concat(statsParts, " · ")}\n{species.description}{seasonSuffix}`,
 			})
 		else
 			local biomeHint = if species.biome == "Freshwater"
@@ -1440,7 +1444,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 				pills = { biomePillFor(species.biome) },
 				silhouette = true,
 				color = Color3.fromRGB(96, 110, 130),
-				subtitle = `Undiscovered species — {biomeHint}`,
+				subtitle = `Undiscovered species — {biomeHint}{seasonSuffix}`,
 			})
 		end
 	end
@@ -3186,6 +3190,10 @@ function HUDController.Start()
 				else
 					refreshPanel()
 				end
+			elseif currentTab == "Index" and #Seasons.List > 0 then
+				-- Seasonal countdowns; the panel diffs rows and only rebuilds the grid
+				-- when a countdown's minute changes.
+				refreshPanel()
 			end
 		end
 	end)

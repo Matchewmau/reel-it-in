@@ -378,7 +378,8 @@ local function handleCast(player: Player): { [string]: any }
 		rarityMultipliers = if baitDef then baitDef.rarityMultipliers else nil,
 		rarePlusBonus = bonuses.rarePlusBonus + WeatherService.GetRarePlusBonus(),
 	})
-	local species = Creatures.RollSpecies(rng, biome, rarity)
+	-- Seasonal species (Config/Seasons.luau) roll only in their published UTC window.
+	local species = Creatures.RollSpecies(rng, biome, rarity, os.time())
 	local ratio, colossal = Creatures.RollWeightRatio(rng, weightPower, if baitDef then baitDef.minWeightRatio else nil)
 	local mutation: MutationId = Mutations.Roll(rng, {
 		mutationBonus = mutationBonus,

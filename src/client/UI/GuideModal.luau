@@ -91,7 +91,7 @@ local PAGES: { GuidePage } = {
 	{
 		tag = "CHAPTER VI  •  MASTERY",
 		title = "Rods, Fusion & Fish Index",
-		body = "Spend Gold at the Rod Gacha Shrine to unlock stronger rods with higher Luck, Weight power, and wider catch bars (Epic+ guaranteed within 40 pulls).\n\nFuse shards directly in the Rods tab to ascend owned rods from ★1 up to ★5, and fill out all 12 species in the Fish Index for permanent Luck bonuses and Gold milestones!",
+		body = "Spend Gold at the Rod Gacha Shrine to unlock stronger rods with higher Luck, Weight power, and wider catch bars (Epic+ guaranteed within 40 pulls).\n\nFuse shards directly in the Rods tab to ascend owned rods from ★1 up to ★5, and fill out every species in the Fish Index (seasonal ones return every other week) for permanent Luck bonuses and Gold milestones!",
 		tip = "PRO TIP: Every rod star above ★1 adds +8% Luck and +4% Weight power!",
 		accent = Color3.fromRGB(255, 110, 126),
 		preview = { kind = "Rod", id = "ChronosSovereignRod" },
