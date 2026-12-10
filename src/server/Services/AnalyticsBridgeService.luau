@@ -11,7 +11,9 @@
 --     (SKU "AutoSell", separate from player sales).
 --   * Custom events: ReelResult (outcome / rarity / rod), CastBlocked (reason),
 --     Mythic and Colossal catches, neighbour blessings, PerfectCatch (value = combo,
---     fields rarity / species).
+--     fields rarity / species); Phase 2.4/2.5 ReferralReward (role), StormSummon,
+--     RideAlong, NotifyPrompt (opt-in card action) and NotificationJoin (launchData
+--     route). Referral Gold is an economy source too.
 --
 -- AnalyticsService allows 120 + 20 x CCU calls per minute per server, 3 custom
 -- fields per event and 100 item SKUs per currency, so SKUs and fields here are
@@ -161,6 +163,12 @@ local function sourceFor(name: string, amount: number, context: { [string]: any 
 		return TX_GAMEPLAY, "IndexMilestone_" .. tostring(context.milestoneId or "Unknown")
 	elseif name == "RodRefund" then
 		return TX_GAMEPLAY, "RodRefund_" .. tostring(context.rodId or "Unknown")
+	elseif name == "ReferralReward" then
+		-- Phase 2.4: Friend Referral System payout; the invitee's is part of onboarding.
+		if context.role == "Invitee" then
+			return TX_ONBOARDING, "Referral_Invitee"
+		end
+		return TX_GAMEPLAY, "Referral_Inviter"
 	end
 	return nil, ""
 end
@@ -230,6 +238,20 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 			tostring(context.rarity or "Unknown"),
 			tostring(context.speciesId or "Unknown"),
 		})
+	-- Phase 2.4/2.5 co-play, referral and notification events
+	elseif name == "ReferralReward" then
+		logCustom(player, "ReferralReward", 1, { tostring(context.role or "Unknown") })
+	elseif name == "StormSummon" then
+		logCustom(player, "StormSummon", amount, { tostring(context.biome or "Unknown") })
+	elseif name == "RideAlong" then
+		logCustom(player, "RideAlong", 1, {
+			tostring(context.rarity or "Unknown"),
+			if context.colossal == true then "Colossal" else "Normal",
+		})
+	elseif name == "NotifyPrompt" then
+		logCustom(player, "NotifyPrompt", 1, { tostring(context.action or "Unknown") })
+	elseif name == "NotificationJoin" then
+		logCustom(player, "NotificationJoin", 1, { tostring(context.route or "Unknown") })
 	end
 end
 
