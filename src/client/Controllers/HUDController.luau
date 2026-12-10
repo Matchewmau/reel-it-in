@@ -2079,7 +2079,7 @@ local function refreshBuffs()
 	end
 	local friendBonus = player:GetAttribute("FriendBonusPct")
 	if type(friendBonus) == "number" and friendBonus > 0 then
-		table.insert(parts, `+{math.floor(friendBonus + 0.5)}% FRIENDS`)
+		table.insert(parts, `+{math.floor(friendBonus + 0.5)}% SOCIAL`)
 	end
 	buffLabel.Text = table.concat(parts, "\n")
 	local visible = #parts > 0

@@ -18,7 +18,7 @@ luau-lsp analyze --sourcemap sourcemap.json --definitions <globalTypes.d.luau> -
 selene src
 stylua src tools
 lune run tools/sim/economy.luau      # config self-test + balance simulation (runs the real configs)
-lune run tools/sim/longhorizon.luau --strict  # 10-hour Gold ladder; fails if a pacing target is missed
+lune run tools/sim/longhorizon.luau --strict  # 10-hour Gold ladder, 200 runs (~30 s); fails if a pacing target is missed
 lune run tools/studio/dryrun.luau    # headless check of the map + creature builders
 lune run tools/studio/dryrun_gear.luau         # rods, baits, bobber
 lune run tools/studio/dryrun_environment.luau  # set-dressing (runs BuildGreybox first)
@@ -35,16 +35,19 @@ default.project.json   Rojo map. Only the three src/ folders are managed; Worksp
 src/shared  -> ReplicatedStorage.Shared
   Types.luau           All shared types (Profile, Snapshot, CreatureInstance, PondSnapshot)
   Net.luau             The only place remotes are declared, created and looked up
-  Config/              Rarities, Creatures, Mutations, Rods, Baits, Weather, PondConfig, Travel, Quests
+  Config/              Rarities, Creatures, Mutations, Rods, Baits, Weather, PondConfig, Travel, Quests,
+                       MutationIndex, ReelProfiles, ReelMastery, LiveEvents, DailyRewards, Social, CastPose, Audio
   Util/                Weighted (RNG picks), Format (display strings)
 src/server  -> ServerScriptService.Server   (init.server.luau = bootstrap only)
   Services/            DataService, WeatherService, PondService, FishingService, GachaService,
                        TravelService (spawn at your pond, fast travel, sea rescue),
                        QuestService (guide chain + dailies), BestCatchService (server board),
                        ShowcaseService (which creature each player is carrying),
-                       DailyRewardService (7-day login streak), IndexService (Fish Index milestones),
+                       DailyRewardService (pausing weekly login ladder), IndexService (Fish Index milestones + Mutation Index),
                        LeaderboardService (persistent OrderedDataStore boards, Friends board, leaderstats), SocialBonusService
-                       (friends-in-server bonus), LiveConfigService (ConfigService live multipliers),
+                       (friends + party bonus, ride-along Luck), LiveConfigService (ConfigService multipliers,
+                       event calendar, weekly update slot, ScaleGold), CoopService (storm summon), ReferralService
+                       (Friend Referral rewards), NotificationService (Experience Notification opt-in/sending),
                        AnalyticsBridgeService (GameEvents -> AnalyticsService funnel/economy/custom events),
                        DevService (Studio-only QA commands; never active in a live game)
   Util/                RateLimiter, GameEvents (server-side gameplay event bus, incl. AutoSell)
@@ -56,13 +59,17 @@ src/client  -> StarterPlayer.StarterPlayerScripts.Client   (init.client.luau = b
                        HoldVisualController (creatures carried in hand), AmbientController (map decor motion),
                        SidebarController (Active Quests + Server Best Catches panels),
                        GachaRevealController (pull reveal animation),
-                       LeaderboardController (all-time boards + Friends filter for Heaviest)
+                       LeaderboardController (all-time boards + Friends filter for Heaviest),
+                       LiveEventController (live-event / next-update chip), SocialController (spectacle, ride-along,
+                       storm-summon pills, opt-in card, launchData routing), CastPoseController (procedural cast/reel
+                       body pose for every player, from FishingState), AudioController (Sound SFX + Audio API music)
   UI/                  Kit (UI builders + theme), ModelPreview (3D item icons: creature / rod / bait)
   Visual/              CreatureModel (the one creature factory: species + weight + mutation -> model),
                        Effects (blocky splashes, bursts, line snap), PlaceholderRig (stand-in when art is missing)
 tools/                 NOT synced by Rojo
   sim/economy.luau     Offline balance sim + config assertions (first hour: slot pacing)
   sim/longhorizon.luau Long-horizon sim: 10 h of slots, rods and fusion against the pacing targets
+  sim/social.luau      Social bonus cap, ride-along uptime, storm summons, referral (run from economy.luau)
   sim/loader.luau      Loads the real src/ modules under Lune for both sims
   studio/Build*.luau   World/rig builders to run through Studio MCP `execute_luau` (no scripts created):
                        BuildGreybox (the basin map), BuildEnvironment (set-dressing in Map.Decor),
@@ -178,6 +185,12 @@ Game code finds world content by these names and attributes. Change both sides t
 | Player attributes `RodId`, `FishingState` (`Idle` / `Waiting` / `Biting`) | set by the server; drive rod, line and bobber visuals for every player | FishingService, FishingVisualController |
 | Workspace attributes `Weather`, `WeatherEndsAt`, `WeatherNext` | set by WeatherService; `WeatherNext` is the id that starts at `WeatherEndsAt` (rolled when the current weather starts, so the forecast is always true) | WeatherVisualController, HUDController (forecast chip) |
 | Player `leaderstats` (`Best Catch` NumberValue kg, `Gold Earned` IntValue) | maintained by LeaderboardService for the built-in player list | Roblox player list |
+| Workspace attributes `LiveEvent`, `LiveEventEndsAt`, `LiveEventKind`, `LiveEventSpecies`, `LiveEventBait`, `LiveEventNext`, `LiveEventNextAt`, `LiveLuck`, `LiveGold`, `LiveMutation`, `NextUpdateAt` | set by LiveConfigService from ConfigService (`EventCalendar`, `UpdateSchedule`); nil = none; server time | LiveEventController |
+| Workspace `WeatherEvent`, `StormSummonReadyAt` | source of the running weather event (nil on the normal chain); next co-op summon time. Weather events go through `WeatherService.StartEvent(id, seconds, source)` (priority Dev > LiveEvent/UpdateBoost > others) and keep `WeatherNext` true | WeatherService, CoopService, SocialController |
+| Player attributes `FriendBonusPct` (friends + party), `PartyCount`, `RideAlongLuckPct`, `RideAlongLuckUntil`, `CoopAnglers`, `CoopSummonProgress`, `IndexTitle` | set by SocialBonusService / CoopService / IndexService | HUDController, SocialController |
+| `Bite` payload `motion`, `combo`, `assisted`; `ReelFinish(castId, success, perfect?)` | server builds the reel (Config/ReelProfiles + ReelMastery); a Perfect is accepted only if MinReelTime <= elapsed <= MinReelTime + 2 s | FishingService, ReelController |
+| `SoundService.Music` | AudioPlayer per mood -> `MusicBus` AudioFader -> AudioDeviceOutput (Audio API); tracks in `Audio.Music` | AudioController |
+| `ServerScriptService.OpenCloud` (optional, Creator Store package) | `V2.UserNotification`, used only when `Social.Notifications.SendEnabled` | NotificationService |
 | Fishable water (river, lagoon, Abyss) | `CanCollide = false` and queryable, so the bobber raycast can tell water from ground; pond water, rails and barriers are `CanQuery = false` | FishingVisualController |
 
 If the map is missing, casting falls back to the equipped bait's biome and ponds work without visuals, so systems stay testable in an empty place.
@@ -218,12 +231,19 @@ If the map is missing, casting falls back to the equipped bait's biome and ponds
 | Full backpack | 30 cap refuses casts | casting works when full; an overflowing catch auto-sells the cheapest unlocked, unslotted, not-held creature (backpack plus the new catch) at the Appraiser price and fires `AutoSell` (not `Sell`, so quests ignore it); the cast is refused only if every backpack creature is locked | Removes a management interrupt from the core loop (plan 1.7) without selling the player's chosen fish. |
 | Guide presence + goals | not in GDD | Deckhand Wren stands at the player's own pond until the guide is done, each guide step has a one-tap action and a waypoint target (all 7 steps), handbook pages auto-open the first time a system is opened (judged from server state, once per session), and a NEXT GOALS block (next purchase with Gold to go and ETA, nearest Index milestone) follows the guide | Spawn-to-first-catch target is under 60 s, and players need a visible next goal after the 7-step guide runs out (plan 1.1, 1.3). |
 | Leaderboards | HUD reference only | all-time Heaviest / Gold Earned / Mythics boards, Friends filter on Heaviest (`GetFriendsWhoPlayedAsync` + `BatchGetAsync`), and leaderstats | Progress as social currency; friends boards give a reason to come back and compare (plan 1.6). |
+| Mutation Index | none | 12 species x 6 mutation cells plus a Colossal mark each; Bronze/Silver/Gold at 2/4/6 cells give +0.5/+0.5/+1% permanent Luck per species (+24% grid; all Index Luck capped at +50%, `MutationIndex.PermanentLuckCap`); 7 titles on the `IndexTitle` attribute; personal-best and new-cell toasts; per-species conditions in the Index | Collection ran out by ~hour 2; plan 2.1 asks for status that outlives the unlocks without Gold. `economy.luau`: full Index = x1.32 Mythic odds (under a Rare rod's x1.5); `longhorizon.luau` with/without (`--noindex`): no measurable pacing change. |
+| Reel mastery | one reel per rarity tier | species movement personalities (`Config/ReelProfiles`, strength 0.4 Common to 1.0 Legendary+, fish speed within +/-20% of the rarity base); Perfect (never left the zone) +3% weight, +1% per combo step, max +7%, capped at 6.0x for non-Colossals; `reelAssist` setting (+25% zone, x0.75 speed and drain, half Perfect reward); catch reveal escalates by rarity (Commons unchanged at 0.8 s) | Plan 2.2/2.7: reward skill without gating the collection (Stardew's Perfect). `longhorizon.luau --perfect 0 / 0.3 / 1`: slot 8 2.5 / 2.5 / 2.4 h. No sourced retention data, so values are placeholders. |
+| Live ops | none | ConfigService `EventCalendar` (UTC windows, weather override, featured species/bait, luck/gold/mutation 1-3x, effective capped at 5x) and `UpdateSchedule` (default Saturday 14:00 UTC with a Storm hour before it); the live Gold multiplier now scales every activity source (pond, offline, sells, auto-sell, quests, daily) but not Index milestones | Plan 2.3: a weekly beat with truthful countdowns. `economy.luau` 28-day walk: 0 forecast misses in 4,355 transitions; the Storm hour moves Storm from 12.5% to 13.0% of server time. The "next update" countdown is honest only if updates ship on the slot: set `UpdateSchedule.enabled = false` in weeks without one. |
+| Login ladder | 7-day streak that resets after 48 h, Day 7 Free Rod Pull | never resets (a missed day just doesn't advance); repeating 7-day week, Gold = max(flat, income x 45-300 s) x (1 + 0.10 per week, max 1.5x); Day 7 "Captain's Chest" of premium bait instead of the pull | Plan 2.6: "having to" play predicts tension. `economy.luau`: 28 claims = 10.3% of 28 sessions' pond income (target 5-12%); a week of floors (67.5k) stays under the first Gold slot. |
+| Co-play and referral | passive friend bonus (+5% each, cap 25%) | +5% per friend and per party member (`Player.PartyId`), combined cap 30%; Mythic/Colossal catches give players within 60 studs +15% Luck for 60 s; 3+ anglers in one zone for 20 s summon a 4 min Storm (30 min server cooldown); Friend Referral pays both players on the invitee's first catch (invitee 15k + 5 Glowing Firefly, inviter max(25k, 10 min income) + 1 Starlight Roe, 20 per inviter) | Plan 2.4: co-play days are a ranking signal. `social.luau`: worst-case social Luck x1.495 (under a Rare rod's x1.5); ride-along uptime 26% in a full server (36% at the first draft's 90 s); summons can lift Storm to at most 25.8% of server time; slot 8 at the 30% cap 141 min (>= 2 h). |
+| Experience Notifications | none | opt-in card after the first offline payout or a Rare+ catch (once per session, once per 30 days, only when `CanPromptOptInAsync` allows); launchData routes to pond or zone; sending (vault-full notice, one per user per day) is built but off (`Social.Notifications.SendEnabled = false`) | Plan 2.5. Policy: 13+ only, opt-in, no false urgency, never gates progress. Needs Creator Hub setup first (see "Not built yet"). |
+| Cast/reel body pose | plan 2.7: Animation Graphs | procedural pose layer (`CastPoseController` + `Config/CastPose`): offsets multiplied into Motor6D / AnimationConstraint `Transform` in PreSimulation on top of Animate, for every player within 110 studs | No authored animation asset exists and none can be uploaded from this pipeline; swap-in steps are in `Config/CastPose.luau`. |
 | Quests | HUD reference only | a 7-step guide chain (catch, place, sell, gacha, expand) plus 3 random daily quests; rewards are granted automatically and pay the larger of a flat amount and N seconds of pond income, with premium bait on the harder ones | Gives new players a next step at all times and keeps rewards meaningful as income grows. Guide steps count lifetime totals, so doing a later step early is never wasted. |
 | Server Best Catches | HUD reference only | each player's heaviest catch this server session, top 5, in memory only | Social flex board; not persisted. |
 | Weather / day-night | implied by mutations | `WeatherService` + `Config/Weather.luau` + `WeatherVisualController`. Chain: a 9-13 min Clear spell, then one event (Rain 60% / Storm 40%, 4-6 min each), then Clear again; the next weather is rolled when the current one starts and published as `WeatherNext`. Rain 1.5x mutations / +12% Rare+, Storm 2.5x / +35% Rare+ (was 2.0x / +25%), Storm-Charged 6%/15% | The old no-repeat chain kept Rain + Storm on ~71% of server time (Clear 29 / Rain 43 / Storm 28%), so storms were routine. Now (`Weather.TimeShares`, asserted in `economy.luau`): Clear ~69 / Rain ~19 / Storm ~12%; a ~16 min cycle, so a 17-35 min session sees one or two events, and a richer storm about every 40 min. The pre-rolled forecast is always what happens. |
 
 ## Not built yet
 
-Creator Hub task (needs the published game): register the `TotalGold_v1` OrderedDataStore (integer, keyed by `tostring(UserId)`) as the active leaderboard to get the player-list Friends/Global tabs. A persisted "handbook page seen" flag (today handbook pages can reappear in a later session if the player opened a tab but never acted).
+Creator Hub task (needs the published game): register the `TotalGold_v1` OrderedDataStore (integer, keyed by `tostring(UserId)`) as the active leaderboard to get the player-list Friends/Global tabs. Creator Hub setup for Phase 2: Referral Rewards banner (Engagement > Referral Rewards); an Experience Notification string from `Social.Notifications.Messages.PondVault.text` with its asset id in `messageId`, the Creator Store Open Cloud package at `ServerScriptService.OpenCloud`, then `SendEnabled = true`; paste an `EventCalendar` into Configs when an event is planned. Featured species/bait in live events are display-only (no odds or price effect yet). No HUD Invite button (`SocialController.PromptInvite()` is ready) and no trigger for the `FriendRecord` notification. Nothing renders the `IndexTitle` attribute in the world yet. A persisted "handbook page seen" flag (today handbook pages can reappear in a later session if the player opened a tab but never acted).
 
-A character cast/reel animation (the rod is posed, the body is not); Robux product/gamepass ids (all `0` placeholders; the dev products have receipt handling but no purchase button, and the pond pass advertises a Gold Aura nothing renders yet); poaching and pond locks; music (`AudioController` has a music bus but no tracks). Creature, rod and bait models are a first design pass (blocky, 8-64 parts each): finer voxel detail and per-species idle animations are still to do.
+An authored Animation Graph for the cast/reel (a procedural pose stands in); Robux product/gamepass ids (all `0` placeholders; the dev products have receipt handling but no purchase button, and the pond pass advertises a Gold Aura nothing renders yet); poaching and pond locks; music tracks are APM Creator Store picks (`Audio.Music`) not yet auditioned; no catch or gacha music stingers. Creature, rod and bait models are a first design pass (blocky, 8-64 parts each): finer voxel detail and per-species idle animations are still to do.

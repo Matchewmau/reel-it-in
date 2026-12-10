@@ -16,7 +16,7 @@
 --   RodPull      pulls  { cost?, free? }
 --   BuyBait      1      { baitId, cost? }
 --   BaitCrate    crates { cost? }
---   DailyClaim   streak { gold, baitId?, freeRodPull? }
+--   DailyClaim   weekDay { gold, baitId?, ladderDay, week }   login ladder claim (1-7 within the repeating week)
 --   MerchantBuy  1      { baitId, bundles, cost }
 --   RodFuse      1      { rodId, cost, stars, starsGained }
 --   IndexClaim   1      { milestoneId, gold, baitId?, luckBonus, freeRodPull? }

@@ -3,7 +3,7 @@
 --
 --   lune run tools/sim/longhorizon.luau                 report against the pacing targets
 --   lune run tools/sim/longhorizon.luau --strict        exit 1 if any target is missed
---   options: --runs N (60)  --hours H (10)  --reel P (0.85 reel success)  --cycle S (22)  --seed N (1)
+--   options: --runs N (200)  --hours H (10)  --reel P (0.85 reel success)  --cycle S (22)  --seed N (1)
 --            --perfect P (0.3: share of landed catches that are Perfect; 1 = every catch, max combo)
 --            --cheapest   buy the cheaper of next slot / next pull first (default: slots first)
 --            --clear      always clear daytime weather (default: the real weather chain + day/night)
@@ -69,7 +69,10 @@ local TARGETS = {
 -- perfect: no live data yet; 0.3 assumes a practised player keeps ~1 reel in 3 clean
 -- (Commons are most catches and the easiest to keep in the zone). Run --perfect 1 for
 -- the ceiling.
-local options = { runs = 60, hours = 10, reel = 0.85, cycle = 22, seed = 1, perfect = 0.3 }
+-- 200 runs: the Mythic rod is a ~0.31%-per-pull roll and about half of all runs own it
+-- by hour 10, so with 60 runs the median jumped between ~7 h and "never" by seed (Phase 2
+-- merge); 200 runs (~30 s) keeps --strict stable across seeds 1-5.
+local options = { runs = 200, hours = 10, reel = 0.85, cycle = 22, seed = 1, perfect = 0.3 }
 local flags = { strict = false, cheapest = false, clear = false, noindex = false }
 do
 	local args = process.args
