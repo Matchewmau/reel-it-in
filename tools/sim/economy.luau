@@ -1484,6 +1484,132 @@ do
 	)
 end
 
+-- 6b. Monetization policy (Phase 3.3) --------------------------------------------------------
+
+print("\n== Monetization: catalog policy and odds disclosure ==")
+do
+	local Monetization = requireNode(shared.Config.Monetization)
+
+	-- Nothing sold for Robux may grant Gold, Luck, rarity or mutation odds.
+	for _, item in Monetization.Items do
+		local reason = Monetization.AuditItem(item)
+		check(`{item.key}: grants only allowed things`, reason == nil, reason)
+		check(`{item.key}: id {item.id} is a placeholder (0) until Creator Hub setup`, item.id == 0)
+		if not item.isRandom and not item.adOnly then
+			local g = item.grants
+			check(
+				`{item.key}: deterministic, no Gold / Luck / odds`,
+				g.rodPulls == nil and g.guaranteeEpic == nil and g.offlineDouble == nil
+			)
+			check(`{item.key}: has a positive fallback price`, item.fallbackRobux > 0)
+		end
+		if item.kind == "Subscription" then
+			check(`{item.key}: subscription price >= 49 Robux`, item.fallbackRobux >= 49)
+		end
+		if item.adOnly then
+			check(
+				`{item.key}: ad reward is a non-random developer product`,
+				item.kind == "Product" and not item.isRandom
+			)
+		end
+	end
+	-- Rod finishes carry no stats: the skin table has only cosmetic fields.
+	local cosmeticFields = {
+		id = true,
+		name = true,
+		color = true,
+		material = true,
+		accent = true,
+		clubOnly = true,
+		description = true,
+	}
+	for skinId, skin in Monetization.RodSkins do
+		local extra = nil
+		for field in skin do
+			if not cosmeticFields[field] then
+				extra = field
+			end
+		end
+		check(`rod finish {skinId}: cosmetic fields only`, extra == nil, extra)
+	end
+	-- Club daily bait: everyday Common bait with no luck, rarity or mutation effect.
+	for baitId, amount in Monetization.Club.DailyBait do
+		local def = Baits.Get(baitId)
+		check(`Club bait {baitId} exists`, def ~= nil)
+		if def then
+			check(
+				`Club bait {baitId} is a starter Common bait (no luck/odds effect)`,
+				def.rarity == "Common" and Baits.Starter[baitId] ~= nil,
+				`rarity {def.rarity}`
+			)
+		end
+		check(`Club bait {baitId}: small daily amount`, amount > 0 and amount <= 20, tostring(amount))
+	end
+	check("paid random items ship disabled (SellRandomItems = false)", Monetization.SellRandomItems == false)
+
+	-- Odds disclosure: every outcome listed, chances sum to 100%, and they match the roll.
+	local function sum(list: { any }): number
+		local total = 0
+		for _, entry in list do
+			total += entry.pct
+		end
+		return total
+	end
+	for _, case in { { 0, false }, { 20, false }, { Rods.Gacha.PityThreshold - 1, false }, { 0, true } } do
+		local odds = Rods.GetPullOdds(case[1], case[2])
+		check(
+			`shrine odds sum to 100% (pity {case[1]}, guaranteed {case[2]})`,
+			near(sum(odds), 100, 1e-9),
+			tostring(sum(odds))
+		)
+	end
+	check("crate odds sum to 100%", near(sum(Baits.GetCrateOdds()), 100, 1e-9), tostring(sum(Baits.GetCrateOdds())))
+	local allRods = 0
+	for _ in Rods.Defs do
+		allRods += 1
+	end
+	check("shrine odds list every rod", #Rods.GetPullOdds(0, false) == allRods, tostring(#Rods.GetPullOdds(0, false)))
+
+	-- Monte Carlo: the disclosed per-rod odds match RollPull (unforced, at pity 0).
+	local pulls = 400_000
+	local counts: { [string]: number } = {}
+	for _ = 1, pulls do
+		local rodId = Rods.RollPull(rng, 0)
+		counts[rodId] = (counts[rodId] or 0) + 1
+	end
+	local worst = 0
+	for _, entry in Rods.GetPullOdds(0, false) do
+		local observed = (counts[entry.rodId] or 0) / pulls * 100
+		worst = math.max(worst, math.abs(observed - entry.pct))
+	end
+	check("disclosed shrine odds match RollPull (max error < 0.25 pp)", worst < 0.25, string.format("%.3f", worst))
+
+	-- Consolidated Epic+ rate (pity included) matches a long simulated run.
+	local pity, epics = 0, 0
+	local runs = 400_000
+	for _ = 1, runs do
+		local rodId, newPity = Rods.RollPull(rng, pity)
+		pity = newPity
+		if Rarities.IsAtLeast(Rods.Defs[rodId].rarity, "Epic") then
+			epics += 1
+		end
+	end
+	local observedRate = epics / runs
+	print(
+		string.format(
+			"  Epic+ per pull: %.3f%% before pity, consolidated %.3f%% (observed %.3f%%)",
+			Rods.EpicPlusChance() * 100,
+			Rods.ConsolidatedEpicRate() * 100,
+			observedRate * 100
+		)
+	)
+	check(
+		"consolidated Epic+ rate matches simulation",
+		near(observedRate, Rods.ConsolidatedEpicRate(), 0.002),
+		string.format("%.4f vs %.4f", observedRate, Rods.ConsolidatedEpicRate())
+	)
+end
+
 -- 7. Social bonuses, co-op storms, referral, notifications (Phase 2.4 / 2.5) -----------------
 failures += require("./social").Run()
 

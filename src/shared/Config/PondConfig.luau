@@ -96,26 +96,8 @@ for slot, cost in GDD_SLOT_COSTS do
 end
 PondConfig.SlotCosts = slotCosts
 
--- Gamepasses. Id 0 = not yet created in Creator Hub (ownership checks skipped).
-PondConfig.Gamepasses = {
-	{
-		key = "PondExpansionI",
-		name = "Pond Expansion I",
-		id = 0,
-		robux = 199,
-		slots = 2,
-		goldAura = false,
-	},
-	{
-		key = "MasterAquarium",
-		name = "Master Aquarium Expansion",
-		id = 0,
-		robux = 499,
-		slots = 2,
-		goldAura = true, -- cosmetic gold aura VFX on the pond
-	},
-}
-
+-- Robux pond passes (Pond Expansion I, Master Aquarium) live in Config/Monetization
+-- with every other paid item; MaxSlots leaves room for both (+2 each).
 PondConfig.MaxSlots = PondConfig.MaxGoldSlots + 4
 
 -- Selling -------------------------------------------------------------------------

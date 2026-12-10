@@ -4,7 +4,6 @@
 -- The server owns every number here. Clients only receive PondSync snapshots
 -- (for swimming visuals and inspection cards) and PondEvent VFX cues.
 
-local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -21,6 +20,7 @@ local Prestige = require(Shared.Config.Prestige)
 local DataService = require(script.Parent.DataService)
 local SocialBonusService = require(script.Parent.SocialBonusService)
 local LiveConfigService = require(script.Parent.LiveConfigService)
+local MonetizationService = require(script.Parent.MonetizationService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
@@ -29,8 +29,7 @@ type CreatureInstance = Types.CreatureInstance
 
 type State = {
 	plot: number,
-	passes: { [string]: boolean },
-	passSlots: number,
+	passSlots: number, -- from MonetizationService.GetPondGrants (Robux passes)
 	goldAura: boolean,
 	income: PondConfig.IncomeBreakdown,
 	fishing: PondConfig.FishingModifiers,
@@ -668,36 +667,11 @@ end
 
 -- Lifecycle -----------------------------------------------------------------------
 
-local function ownsPass(player: Player, passId: number): boolean
-	if passId == 0 then
-		return false
-	end
-	local ok, owns = pcall(function(): boolean
-		return MarketplaceService:UserOwnsGamePassAsync(player.UserId, passId)
-	end)
-	return ok and owns
-end
-
-local function applyPasses(state: State)
-	local slots = 0
-	local goldAura = false
-	for _, pass in PondConfig.Gamepasses do
-		if state.passes[pass.key] then
-			slots += pass.slots
-			goldAura = goldAura or pass.goldAura
-		end
-	end
+-- Pass slots and the Gold Aura come from MonetizationService (Config/Monetization).
+local function applyPasses(player: Player, state: State)
+	local slots, aura = MonetizationService.GetPondGrants(player)
 	state.passSlots = slots
-	state.goldAura = goldAura
-end
-
-local function refreshPasses(player: Player, state: State)
-	for _, pass in PondConfig.Gamepasses do
-		if ownsPass(player, pass.id) then
-			state.passes[pass.key] = true
-		end
-	end
-	applyPasses(state)
+	state.goldAura = aura
 end
 
 local function claimPlot(player: Player): number
@@ -747,7 +721,6 @@ end
 local function onProfileLoaded(player: Player, profile: Profile)
 	local state: State = {
 		plot = claimPlot(player),
-		passes = {},
 		passSlots = 0,
 		goldAura = false,
 		income = PondConfig.ComputeIncome({}),
@@ -764,16 +737,11 @@ local function onProfileLoaded(player: Player, profile: Profile)
 	player:SetAttribute("Plot", state.plot)
 	setPlotOwner(state.plot, player)
 
+	applyPasses(player, state)
 	PondService.Recompute(player)
 	grantOfflineEarnings(player, profile, state)
-
-	-- Gamepass checks are web calls; don't hold up the rest of the load.
-	task.spawn(function()
-		refreshPasses(player, state)
-		if states[player] == state and state.passSlots > 0 then
-			PondService.Recompute(player)
-		end
-	end)
+	-- Pass ownership is checked by MonetizationService (web calls, off the load path);
+	-- OnEntitlementsChanged below applies it when it lands.
 end
 
 -- Reports the passive income paid since the last report (see PondConfig.IncomeReportSeconds).
@@ -880,23 +848,13 @@ function PondService.Start()
 		end
 	end)
 
-	-- Grant straight from the purchase event: UserOwnsGamePassAsync is cached and
-	-- can still report false right after a purchase.
-	MarketplaceService.PromptGamePassPurchaseFinished:Connect(
-		function(player: Player, passId: number, purchased: boolean)
-			local state = states[player]
-			if not purchased or not state or passId == 0 then
-				return
-			end
-			for _, pass in PondConfig.Gamepasses do
-				if pass.id == passId then
-					state.passes[pass.key] = true
-					applyPasses(state)
-					PondService.Recompute(player)
-				end
-			end
+	MonetizationService.OnEntitlementsChanged(function(player: Player)
+		local state = states[player]
+		if state then
+			applyPasses(player, state)
+			PondService.Recompute(player)
 		end
-	)
+	end)
 end
 
 return PondService

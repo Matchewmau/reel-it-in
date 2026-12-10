@@ -66,6 +66,12 @@ Net.Functions = {
 	-- Phase 3.1 Tide Reset (PrestigeService)
 	"TideReset", -- (confirm: true, expectedLevel: number) -> { ok, pearls, level, currency }
 	"BuyTideUpgrade", -- (upgradeId: string) -> { ok, upgradeId, level, currency }
+	-- Phase 3.3 (MonetizationService). Grants never come from these: only from receipts,
+	-- pass ownership and subscription status.
+	"GetStore", -- () -> { ok, items, paidRandomRestricted, randomOffered, skins, club, offlineDouble }
+	"PurchaseIntent", -- (key: string) -> { ok, kind, id?, subscriptionId? } validated; the client then prompts
+	"EquipRodSkin", -- (skinId: string) -> { ok, rodSkin } "" = no finish
+	"WatchOfflineAd", -- () -> { ok, result } shows a rewarded video; the reward comes from the receipt
 }
 
 -- QA-only request, created by the server only when it is running inside Studio

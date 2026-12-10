@@ -177,6 +177,19 @@ function Baits.IsCompatible(baitId: string, biome: Biome): boolean
 	return def ~= nil and (def.biome == nil or def.biome == biome)
 end
 
+-- Crate odds as percentages (summing to 100), from the same entries RollCrate uses.
+function Baits.GetCrateOdds(): { { baitId: string, amount: number, pct: number } }
+	local total = 0
+	for _, entry in Baits.Crate.Entries do
+		total += entry.weight
+	end
+	local odds: { { baitId: string, amount: number, pct: number } } = {}
+	for _, entry in Baits.Crate.Entries do
+		table.insert(odds, { baitId = entry.baitId, amount = entry.amount, pct = entry.weight / total * 100 })
+	end
+	return odds
+end
+
 function Baits.RollCrate(rng: Random): CrateEntry
 	return Weighted.Pick(rng, Baits.Crate.Entries, function(entry: CrateEntry): number
 		return entry.weight

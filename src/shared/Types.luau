@@ -199,6 +199,35 @@ export type PrestigeView = {
 	nextPearlAt: number, -- lifetimeSinceReset at which `pending` goes up by one
 }
 
+-- Phase 3.3: cosmetic choices. The rod skin is only worn while the player is
+-- entitled to it (pass owned / Club active); the choice itself persists.
+export type CosmeticsState = {
+	rodSkin: string, -- Monetization.RodSkins key; "" = none
+}
+
+-- Phase 3.3: Angler's Club bookkeeping.
+export type ClubState = {
+	lastBaitDay: number, -- UTC day number (os.time() // 86400) of the last daily bait; 0 = never
+}
+
+-- Phase 3.3: the last offline payout, so a rewarded ad can pay it once more.
+export type LastOfflineState = {
+	gold: number,
+	at: number, -- os.time() of the payout; 0 = none
+	doubled: boolean,
+}
+
+-- What the Store needs from the snapshot (MonetizationService). Prices and items
+-- come from the GetStore remote; this is the small, frequently-changing part.
+export type StoreView = {
+	rodSkin: string, -- worn now ("" = none)
+	ownedSkins: { [string]: boolean },
+	ownedKeys: { [string]: boolean }, -- passes owned + "AnglersClub" while subscribed
+	club: boolean,
+	offlineDoubleGold: number, -- > 0 while an ad can double the last offline payout
+	offlineDoubleEndsIn: number, -- seconds left on that offer
+}
+
 -- Persisted player data (DataStore). Slot maps use string keys because
 -- DataStores and remotes both mangle sparse numeric keys.
 export type Profile = {
@@ -233,6 +262,10 @@ export type Profile = {
 	notify: NotifyState,
 	-- Phase 3.1
 	prestige: PrestigeState,
+	-- Phase 3.3 (MonetizationService)
+	cosmetics: CosmeticsState,
+	club: ClubState,
+	lastOffline: LastOfflineState,
 }
 
 -- What the owning client receives over StateSync (profile + derived values).
@@ -268,6 +301,8 @@ export type Snapshot = {
 	index: IndexView?,
 	-- Added by PrestigeService (Phase 3.1)
 	prestige: PrestigeView?,
+	-- Added by MonetizationService (Phase 3.3)
+	store: StoreView?,
 }
 
 -- All-time leaderboards (LeaderboardService). `value` is in display units:
