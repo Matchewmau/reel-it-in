@@ -50,6 +50,8 @@
 --                                     starting in this server (robux = cached price, 0 if unknown)
 --   AdReward     1      { key, gold }  a rewarded video ad paid out (AdOfflineDouble: gold = the repeat
 --                                     of the last offline payout)
+--   AdminGrant   1      { gold, command, adminId }  an admin command added Gold (AdminService /
+--                                     DevService); its own SKU so the Economy dashboard can leave it out
 
 export type Context = { [string]: any }
 export type Listener = (player: Player, name: string, amount: number, context: Context) -> ()
@@ -90,6 +92,7 @@ GameEvents.NAMES = {
 	PurchasePrompt = true,
 	RobuxPurchase = true,
 	AdReward = true,
+	AdminGrant = true,
 } :: { [string]: boolean }
 
 local listeners: { Listener } = {}

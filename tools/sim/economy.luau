@@ -23,6 +23,7 @@ local DailyRewards = requireNode(shared.Config.DailyRewards)
 local IndexRewards = requireNode(shared.Config.IndexRewards)
 local MutationIndex = requireNode(shared.Config.MutationIndex)
 local Weather = requireNode(shared.Config.Weather)
+local Biomes = requireNode(shared.Config.Biomes)
 local ReelProfiles = requireNode(shared.Config.ReelProfiles)
 local ReelMastery = requireNode(shared.Config.ReelMastery)
 local Audio = requireNode(shared.Config.Audio)
@@ -1494,7 +1495,16 @@ do
 	for _, item in Monetization.Items do
 		local reason = Monetization.AuditItem(item)
 		check(`{item.key}: grants only allowed things`, reason == nil, reason)
-		check(`{item.key}: id {item.id} is a placeholder (0) until Creator Hub setup`, item.id == 0)
+		-- 0 = not created in Creator Hub yet; otherwise a real (positive, whole) asset id.
+		check(
+			`{item.key}: id {item.id} is 0 or a Creator Hub id`,
+			item.id == 0 or (item.id > 0 and item.id == math.floor(item.id))
+		)
+		check(
+			`{item.key}: subscription id is "" or EXP-...`,
+			item.subscriptionId == ""
+				or (item.kind == "Subscription" and string.sub(item.subscriptionId, 1, 4) == "EXP-")
+		)
 		if not item.isRandom and not item.adOnly then
 			local g = item.grants
 			check(
@@ -1608,6 +1618,193 @@ do
 		near(observedRate, Rods.ConsolidatedEpicRate(), 0.002),
 		string.format("%.4f vs %.4f", observedRate, Rods.ConsolidatedEpicRate())
 	)
+end
+
+-- 6b. Catch odds disclosure (HUD plan step 4) -----------------------------------------------
+-- GetCatchOdds and Cast both build their context with FishingService.BuildRollContext, which
+-- resolves the server state into Creatures.RollFactors and composes them here. These
+-- contexts are built the same way, from the same configs, and the disclosed figures must
+-- equal Creatures.GetRarityOdds (what RollRarity draws from) and sum to 100.
+print("\n== Catch odds disclosure (GetCatchOdds) ==")
+do
+	local EPSILON = 1e-9
+	local cases = {
+		{
+			name = "starter rod + Earthworm, Clear, Freshwater",
+			rodId = Rods.Starter,
+			stars = 1,
+			baitId = "Earthworm" :: string?,
+			weather = "Clear",
+			biome = "Freshwater",
+			pond = { luck = 0, rarePlus = 0 },
+			index = 0,
+			social = 1,
+			live = 1,
+		},
+		{
+			name = "Tidebreaker ★3 + Glowing Firefly, Storm, aura + Index + friends + 2x event",
+			rodId = "TidebreakerRod",
+			stars = 3,
+			baitId = "GlowingFirefly" :: string?,
+			weather = "Storm",
+			biome = "Freshwater",
+			pond = { luck = 0.15, rarePlus = 0.1 },
+			index = 0.12,
+			social = 1.15,
+			live = 2,
+		},
+		{
+			name = "Chronos ★5 + Starlight Roe, Storm, Saltwater",
+			rodId = "ChronosSovereignRod",
+			stars = Rods.Stars.Max,
+			baitId = "StarlightRoe" :: string?,
+			weather = "Storm",
+			biome = "Saltwater",
+			pond = { luck = 0, rarePlus = 0 },
+			index = 0.5,
+			social = 1,
+			live = 1,
+		},
+		{
+			name = "starter rod + Mineral Geode, Rain, Thermal",
+			rodId = Rods.Starter,
+			stars = 1,
+			baitId = "MineralGeode" :: string?,
+			weather = "Rain",
+			biome = "Thermal",
+			pond = { luck = 0, rarePlus = 0 },
+			index = 0,
+			social = 1,
+			live = 1,
+		},
+		{
+			name = "bare hook, Clear, Thermal",
+			rodId = Rods.Starter,
+			stars = 1,
+			baitId = nil :: string?,
+			weather = "Clear",
+			biome = "Thermal",
+			pond = { luck = 0, rarePlus = 0 },
+			index = 0,
+			social = 1,
+			live = 1,
+		},
+	}
+	for _, case in cases do
+		local bait = if case.baitId then Baits.Get(case.baitId) else nil
+		local rodStats = Rods.GetStats(case.rodId, case.stars)
+		local weatherBonus = Weather.Get(case.weather).rarePlusBonus
+		local factors = {
+			rodLuck = rodStats.luck,
+			pondLuckBonus = case.pond.luck,
+			indexLuckBonus = case.index,
+			baitLuck = if bait then bait.luck else Baits.NoBaitLuck,
+			rarityMultipliers = if bait then bait.rarityMultipliers else nil,
+			socialLuck = case.social,
+			liveLuck = case.live,
+			pondRarePlusBonus = case.pond.rarePlus,
+			weatherRarePlusBonus = weatherBonus,
+		}
+		local ctx = Creatures.ComposeRollContext(factors)
+		-- The cast's pre-extraction inline formula, so the refactor is provably identical.
+		local inlineLuck = rodStats.luck
+			* (1 + case.pond.luck + case.index)
+			* (if bait then bait.luck else Baits.NoBaitLuck)
+			* case.social
+			* case.live
+		local identical = ctx.luck == inlineLuck
+			and ctx.rarePlusBonus == case.pond.rarePlus + weatherBonus
+			and ctx.rarityMultipliers == (if bait then bait.rarityMultipliers else nil)
+
+		local report = Creatures.GetCatchOddsReport(ctx, case.biome, Seasons.Anchor)
+		local truth = Creatures.GetRarityOdds(ctx)
+		local base = Creatures.GetRarityOdds({ luck = 1 })
+		local equal, sum, baseSum, speciesOk = true, 0, 0, true
+		local parts = {}
+		for _, rarity in Rarities.Order do
+			equal = equal
+				and report.odds[rarity] == truth[rarity] * 100
+				and report.baseOdds[rarity] == base[rarity] * 100
+			sum += report.odds[rarity]
+			baseSum += report.baseOdds[rarity]
+			local ids = report.species[rarity]
+			speciesOk = speciesOk and #ids > 0
+			for _, id in ids do
+				local species = Creatures.Get(id)
+				speciesOk = speciesOk
+					and species ~= nil
+					and species.biome == case.biome
+					and species.rarity == rarity
+					and Seasons.IsInSeason(id, Seasons.Anchor)
+			end
+			table.insert(parts, string.format("%s %.4f%%", rarity, report.odds[rarity]))
+		end
+		print(`  {case.name}: ` .. table.concat(parts, " | "))
+		check(`{case.name}: context matches the cast's inline formula`, identical)
+		check(`{case.name}: odds and base odds equal Creatures.GetRarityOdds`, equal)
+		check(
+			`{case.name}: odds and base odds sum to 100`,
+			near(sum, 100, EPSILON) and near(baseSum, 100, EPSILON),
+			string.format("(%.12f / %.12f)", sum, baseSum)
+		)
+		check(`{case.name}: every tier lists its in-season {case.biome} species`, speciesOk)
+	end
+
+	-- The roll itself draws from the disclosed table (Monte Carlo on the boosted case).
+	local stormCase = cases[2]
+	local stormBait = Baits.Get(stormCase.baitId :: string)
+	local stormCtx = Creatures.ComposeRollContext({
+		rodLuck = Rods.GetStats(stormCase.rodId, stormCase.stars).luck,
+		pondLuckBonus = stormCase.pond.luck,
+		indexLuckBonus = stormCase.index,
+		baitLuck = stormBait.luck,
+		rarityMultipliers = stormBait.rarityMultipliers,
+		socialLuck = stormCase.social,
+		liveLuck = stormCase.live,
+		pondRarePlusBonus = stormCase.pond.rarePlus,
+		weatherRarePlusBonus = Weather.Get(stormCase.weather).rarePlusBonus,
+	})
+	local disclosed = Creatures.GetCatchOddsReport(stormCtx, stormCase.biome, Seasons.Anchor).odds
+	local counts: { [string]: number } = {}
+	local rolls = 300_000
+	for _ = 1, rolls do
+		local rarity = Creatures.RollRarity(rng, stormCtx)
+		counts[rarity] = (counts[rarity] or 0) + 1
+	end
+	local worst = 0
+	for _, rarity in Rarities.Order do
+		worst = math.max(worst, math.abs((counts[rarity] or 0) / rolls * 100 - disclosed[rarity]))
+	end
+	check("disclosed catch odds match RollRarity (max error < 0.25 pp)", worst < 0.25, string.format("%.3f", worst))
+
+	-- No tier is ever empty across a full season cycle, so RollSpecies never steps a tier
+	-- down and the tier odds are the catch odds in every water.
+	local emptyAt: string? = nil
+	for hour = 0, 14 * 24, 6 do
+		local now = Seasons.Anchor + hour * 3600
+		for _, biome in Biomes.Order do
+			for _, rarity in Rarities.Order do
+				if #Creatures.GetAvailablePool(biome, rarity, now) == 0 then
+					emptyAt = emptyAt or `{biome} {rarity} at +{hour} h`
+				end
+			end
+		end
+	end
+	check("every water has an in-season species at every tier for 14 days", emptyAt == nil, emptyAt)
+
+	-- D2: item prose states multipliers, never "odds" (percentages live only in the pop-up).
+	local proseWithOdds: string? = nil
+	for id, def in Baits.Defs do
+		if string.find(string.lower(def.description), "odds", 1, true) then
+			proseWithOdds = proseWithOdds or id
+		end
+	end
+	for id, def in Rods.Defs do
+		if string.find(string.lower(def.description), "odds", 1, true) then
+			proseWithOdds = proseWithOdds or id
+		end
+	end
+	check('bait and rod descriptions never say "odds" (D2)', proseWithOdds == nil, proseWithOdds)
 end
 
 -- 7. Social bonuses, co-op storms, referral, notifications (Phase 2.4 / 2.5) -----------------

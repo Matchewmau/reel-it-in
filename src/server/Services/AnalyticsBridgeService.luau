@@ -6,6 +6,15 @@
 --     Cast, First Catch, First Pond Slot, First Pond Income, First Sell, First Rod
 --     Pull, First Slot Expansion. "Joined" is logged as the profile loads, so
 --     players who leave before their first cast show up as drop-off.
+--     Every funnel step carries CustomField01 = "HudQuests - Popup" | "HudQuests - Sidebar",
+--     the player's arm of the HUD quests A/B flag (LiveConfigService.WaitHudQuestsMode), so
+--     the funnel can be split by variant. The funnel dashboard segments on the first step's
+--     fields, so "Joined" waits for the assignment before it is logged.
+--   * Guide completion: each guide reward (QuestReward, kind Guide, an Onboarding economy
+--     source with SKU Guide_<step>) carries the same field, so guide completion compares by
+--     variant on the Economy dashboard; the last guide step's SKU is "guide finished". No
+--     separate GuideCompleted custom event (that would double-log the same moment). D1 per
+--     variant comes from the ConfigService experiment's own goal metric.
 --   * Economy events for every Gold source and sink, including batched passive
 --     pond income (see PondConfig.IncomeReportSeconds) and backpack-full auto-sales
 --     (SKU "AutoSell", separate from player sales).
@@ -37,6 +46,7 @@ local Shared = ReplicatedStorage.Shared
 local Types = require(Shared.Types)
 
 local DataService = require(script.Parent.DataService)
+local LiveConfigService = require(script.Parent.LiveConfigService)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
 type Profile = Types.Profile
@@ -82,6 +92,14 @@ local AnalyticsBridgeService = {}
 local analyticsService: any = nil
 local loggedSteps: { [Player]: { [number]: boolean } } = {}
 
+-- { CustomField01 = "HudQuests - <arm>" } for the player's HUD quests A/B arm. Yields until the
+-- arm is assigned (bounded by LiveConfigService), so call it from a spawned thread.
+local function hudVariantFields(player: Player): { [string]: string }
+	local mode = LiveConfigService.WaitHudQuestsMode(player)
+	local keys = (Enum :: any).AnalyticsCustomFieldKeys
+	return { [keys.CustomField01.Name] = `HudQuests - {mode}` }
+end
+
 local function logOnboardingStep(player: Player, step: number, stepName: string)
 	-- The table exists from profile load until PlayerRemoving; events fired outside
 	-- that window (the final income report on leave) are not funnel progress.
@@ -94,8 +112,13 @@ local function logOnboardingStep(player: Player, step: number, stepName: string)
 	if not analyticsService then
 		return
 	end
-	pcall(function()
-		analyticsService:LogOnboardingFunnelStepEvent(player, step, stepName)
+	-- Gameplay services fire GameEvents synchronously, so the wait for the variant runs in its
+	-- own thread and never holds up the action that completed the step.
+	task.spawn(function()
+		local fields = hudVariantFields(player)
+		pcall(function()
+			analyticsService:LogOnboardingFunnelStepEvent(player, step, stepName, fields)
+		end)
 	end)
 end
 
@@ -106,7 +129,8 @@ local function logEconomy(
 	endingBalance: number,
 	transactionType: string,
 	itemSku: string,
-	currency: string?
+	currency: string?,
+	customFields: { [string]: string }?
 )
 	if not analyticsService or amount <= 0 then
 		return
@@ -121,7 +145,8 @@ local function logEconomy(
 			math.floor(amount),
 			math.floor(endingBalance),
 			transactionType,
-			itemSku
+			itemSku,
+			customFields
 		)
 	end)
 end
@@ -185,6 +210,10 @@ local function sourceFor(name: string, amount: number, context: { [string]: any 
 	elseif name == "AdReward" then
 		-- Phase 3.3: rewarded video ad that repeats the last offline payout.
 		return TX_TIMED, tostring(context.key or "AdReward")
+	elseif name == "AdminGrant" then
+		-- Gold an admin command added (AdminService). Logged so the Gold total reconciles;
+		-- filter the SKU out of the Economy dashboard to see player-earned Gold only.
+		return TX_GAMEPLAY, "AdminGrant"
 	elseif name == "RobuxPurchase" then
 		-- Only the ad-only offline bonus can pay Gold, and only if it was bought with
 		-- Robux instead of earned from an ad (a misconfigured product); log it honestly.
@@ -229,7 +258,18 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 		local transactionType, sku = sourceFor(name, amount, context)
 		local gold = contextGold(context)
 		if transactionType and gold > 0 then
-			logEconomy(player, true, gold, profile.gold, transactionType, sku)
+			if name == "QuestReward" and context.kind == "Guide" then
+				-- Guide completion, tagged with the HUD quests arm. The balance is read now, not
+				-- after the (normally instant) wait for the arm.
+				local balance = profile.gold
+				local guideTx: string = transactionType
+				task.spawn(function()
+					local fields = hudVariantFields(player)
+					logEconomy(player, true, gold, balance, guideTx, sku, nil, fields)
+				end)
+			else
+				logEconomy(player, true, gold, profile.gold, transactionType, sku)
+			end
 		end
 	end
 

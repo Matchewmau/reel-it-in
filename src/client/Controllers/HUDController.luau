@@ -1,6 +1,11 @@
 --!strict
--- Exploration HUD: nautical brass gold card, dynamic riveted-steel weather banner,
--- focus [E] CAST CTA, illustrated navigation tray, and management panels.
+-- Exploration HUD: driftwood-and-brass Gold card, weather chip, Kelp [E] CAST CTA,
+-- illustrated navigation tray, and management panels.
+--
+-- Colour follows the lagoon design system (UI/Tokens.luau; reports/Reel It In UI redesign.md,
+-- "Give every colour a job"): Sun = Gold earned or spent, Kelp = go, Lagoon = navigation and
+-- info, Coral = alerts / cancel / remove, Robux = paid only; panels Abyss on Ink, frames
+-- Driftwood with Brass trim.
 --
 -- Everything shown here comes from ClientState; every button sends a request
 -- and waits for the server's answer. Nothing is predicted locally.
@@ -10,6 +15,7 @@ local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
+local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
@@ -39,10 +45,14 @@ local GuideModal = require(script.Parent.Parent.UI.GuideModal)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ManagementPanel = require(script.Parent.Parent.UI.ManagementPanel)
 local OddsModal = require(script.Parent.Parent.UI.OddsModal)
+local CatchOdds = require(script.Parent.Parent.UI.CatchOdds)
 local SettingsModal = require(script.Parent.Parent.UI.SettingsModal)
 local SpectacleBanner = require(script.Parent.Parent.UI.SpectacleBanner)
 local TidePage = require(script.Parent.Parent.UI.TidePage)
 local StorePage = require(script.Parent.Parent.UI.StorePage)
+local PondFullModal = require(script.Parent.Parent.UI.PondFullModal)
+local Modal = require(script.Parent.Parent.UI.Modal)
+local Tokens = require(script.Parent.Parent.UI.Tokens)
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local FloatingText = require(script.Parent.Parent.Visual.FloatingText)
 local AudioController = require(script.Parent.AudioController)
@@ -54,6 +64,7 @@ type CreatureInstance = Types.CreatureInstance
 type Rarity = Types.Rarity
 type MutationId = Types.MutationId
 type WeatherId = Types.WeatherId
+type Role = Tokens.Role
 
 type RowButton = ManagementPanel.Action
 type RowPill = ManagementPanel.Pill
@@ -81,7 +92,14 @@ type MerchantStock = {
 	remaining: number,
 }
 
-local Theme = Kit.Theme
+local Color = Kit.Color
+local TextSize = Tokens.Text
+local Radius = Tokens.Radius
+local Stroke = Tokens.Stroke
+local Space = Tokens.Space
+-- Neutral white: the base under a UIGradient (the gradient carries the colour) and
+-- white highlight overlays. Not a palette colour.
+local WHITE = Color3.new(1, 1, 1)
 local player = Players.LocalPlayer
 local rng = Random.new()
 
@@ -105,14 +123,26 @@ local weatherLeftWing: Frame
 local weatherRightWing: Frame
 local weatherSirenGlow: Frame
 local weatherPulseTweens: { Tween } = {}
+local weatherHolder: Frame
+local weatherPanel: Frame
+local weatherCenterWidth = 300 -- build() sets the layout's base chip width
+local weatherWingWidth = 46
 local buffPanel: Frame
 local buffLabel: TextLabel
 local teleportPanel: Frame
+-- Compact only: the destination list opens as a flyout beside the right column (below the
+-- header it would run into the CAST button on a phone).
+local teleportFlyout: Frame? = nil
+local hudScale: UIScale
+local menuTopFromBottom = 110 -- design px from the screen bottom to the dock tray's top edge
+local refreshTeleportLocks: () -> () = function() end
+local layoutTeleportFlyout: () -> () = function() end
+-- Coral "!" dots on dock tiles (milestone to claim, backpack full), apart from the count.
+local alertDots: { [string]: TextLabel } = {}
 local dailyButton: TextButton
-local dailyGradient: UIGradient
-local dailyStroke: UIStroke
 local dailyGlow: Frame
 local dailyLabel: TextLabel
+local dailyLabelStroke: UIStroke
 local castButton: TextButton
 local castSubLabel: TextLabel
 local castSubStroke: UIStroke
@@ -120,6 +150,7 @@ local toastHolder: Frame
 local panel: ManagementPanel.View
 local guideModal: GuideModal.Handle
 local oddsModal: OddsModal.Handle
+local pondFullModal: PondFullModal.Handle? = nil
 local settingsModal: SettingsModal.Handle
 local menuLabels: { [string]: TextLabel } = {}
 
@@ -143,26 +174,47 @@ local rightMargin = 20
 local rightWidth = 226
 local stackGap = 10
 local rightStackTopY = 124
+local utilityRowFrame: Frame? = nil
 local ZONE_PADDING = 6 -- Mirrors FishingService.ZONE_PADDING
+local BUFF_LINE_HEIGHT = TextSize.Caption + Space.XS -- one buff line at Caption size
 
-local MUTATION_BADGE_COLORS: { [MutationId]: Color3 } = {
-	Normal = Color3.fromRGB(168, 180, 198),
-	Albino = Color3.fromRGB(238, 232, 255),
-	Golden = Color3.fromRGB(255, 208, 68),
-	Bioluminescent = Color3.fromRGB(62, 234, 255),
-	StormCharged = Color3.fromRGB(130, 188, 255),
-	VoidTouched = Color3.fromRGB(196, 104, 255),
-}
+-- Smallest size a fitted label may shrink to: the Caption floor (14 authored, ~10 px at the
+-- 0.72 compact scale). Was 9, which put the compact dock labels at ~6.5 px. Layouts that
+-- cannot fit at the floor shorten their text or grow their box instead of shrinking.
+local MIN_FIT_TEXT = TextSize.Caption
+-- The CAST title on desktop: fills the 244-wide CTA; Display (40) overflows "[E] CANCEL".
+local CAST_TITLE_DESKTOP = 36
+-- Desktop width of the tray count badges ("30/30"), widened from 36 so Caption text fits
+-- (grows further if the measured sample needs it).
+local TRAY_BADGE_WIDTH = 48
+local TRAY_BADGE_HEIGHT = 20 -- both layouts (compact was 15: Caption text needs 20)
+-- Desktop dock tile width; grows if the longest tile label needs more at Caption.
+local TRAY_TILE_DESKTOP = 74
+local TRAY_TILE_COMPACT = 52 -- fixed: six tiles must fit between the thumbstick and jump
+-- Teleport destination buttons: Compact.ButtonHeight on phones, 32 on desktop.
+local TELEPORT_BUTTON_DESKTOP = 32
+local CRATE_MULTI = 10 -- Bait Crate multi-open; GachaService accepts 1-10 per request
+local TELEPORT_DOT = 12 -- biome swatch on each destination button
+local LOCK_GLYPH = "🔒"
+local WEATHER_TIMER_WIDTH = 48 -- "10:00" at Caption size, widened from 42
+-- Weather chip text column = chip width - 12 (interior inset) - this (icon 42 + timer + gap).
+local WEATHER_TEXT_INSET = 42 + WEATHER_TIMER_WIDTH + Space.S
+-- Widest the weather chip may grow to fit its note at Caption (base: 300 desktop, 224 phone).
+local WEATHER_MAX_WIDTH_DESKTOP = 440
+local WEATHER_MAX_WIDTH_COMPACT = 300
+local GOLD_POP_SCALE = 1.1
 
 local COIN_SOUND_COOLDOWN = 1.2
 local GOLD_POP_TWEEN = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local RATE_FILL_TWEEN = TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
-local CLEAR_PALETTE = { top = Color3.fromRGB(86, 174, 238), bottom = Color3.fromRGB(168, 218, 248) }
+-- Weather chip interior: a bright lagoon sky when clear, sinking through Shoal to Ink as the
+-- weather turns, so the chip reads the sky at a glance.
+local CLEAR_PALETTE = { top = Color.Lagoon, bottom = Color.Lagoon:Lerp(Color.Foam, 0.45) }
 local WEATHER_PALETTES: { [WeatherId]: { top: Color3, bottom: Color3 } } = {
 	Clear = CLEAR_PALETTE,
-	Rain = { top = Color3.fromRGB(54, 82, 118), bottom = Color3.fromRGB(26, 40, 64) },
-	Storm = { top = Color3.fromRGB(36, 48, 72), bottom = Color3.fromRGB(16, 23, 38) },
+	Rain = { top = Color.Shoal, bottom = Color.Deep },
+	Storm = { top = Color.Deep, bottom = Color.Ink },
 }
 
 local WEATHER_ICONS: { [WeatherId]: string } = {
@@ -183,37 +235,79 @@ local HANDBOOK_PAGE_FOR_TAB: { [string]: number } = {
 }
 local handbookShown: { [number]: boolean } = {}
 
-local TRAVEL_COLORS: { [string]: Color3 } = {
-	Hub = Color3.fromRGB(196, 144, 72),
-	Freshwater = Color3.fromRGB(56, 170, 244),
-	Saltwater = Color3.fromRGB(88, 114, 242),
+-- Travel destinations are navigation, so every button is Lagoon; the place is named by a small
+-- swatch on the left (the waters use their Config/Biomes colour, matching the biome pills;
+-- the hub is driftwood like its signs, your pond Foam). Was a full button face per
+-- destination, which borrowed Sun (pond brass), Epic (Abyss violet) and Coral (Hot Springs).
+local TRAVEL_DOTS: { [string]: Color3 } = {
+	MyPond = Color.Foam,
+	Hub = Color.Driftwood,
+	Freshwater = Biomes.Get("Freshwater").color,
+	Saltwater = Biomes.Get("Saltwater").color,
 	Thermal = Biomes.Get("Thermal").color,
 }
 
+-- Is a Travel destination open at the player's Tide level (Prestige.BiomeUnlocks)? Display
+-- only: the server enforces the gate and refuses with its own message.
+local function travelUnlocked(destinationId: string): boolean
+	local tide = player:GetAttribute("TideLevel")
+	return Prestige.IsBiomeUnlocked(if type(tide) == "number" then tide else 0, destinationId)
+end
+
+-- Dynamic single-line text: shrinks to fit its box, never past `maxSize` nor under the
+-- Caption floor. Callers size the box so their longest text fits at the floor.
+local function fitToBox(label: TextLabel, maxSize: number)
+	label.TextWrapped = false
+	label.TextTruncate = Enum.TextTruncate.None
+	label.TextScaled = true
+	local constraint = Instance.new("UITextSizeConstraint")
+	constraint.MaxTextSize = maxSize
+	constraint.MinTextSize = math.min(MIN_FIT_TEXT, maxSize)
+	constraint.Parent = label
+end
+
+-- Width of `text` on one line at `size` in `font` (design pixels).
+local function textWidth(text: string, size: number, font: Enum.Font): number
+	return TextService:GetTextSize(text, size, font, Vector2.new(math.huge, math.huge)).X
+end
+
 -- Toasts ------------------------------------------------------------------------------
+
+-- Toast rim by kind: good = Kelp, bad = Coral (alerts), anything else (info) = Lagoon.
+local function toastRim(kind: string?): Color3
+	if kind == "good" then
+		return Color.Kelp
+	elseif kind == "bad" then
+		return Color.Coral
+	end
+	return Color.Lagoon
+end
 
 function HUDController.Toast(text: string, kind: string?)
 	if not toastHolder then
 		return
 	end
-	local color = if kind == "good" then Theme.Good elseif kind == "bad" then Theme.Bad else Theme.Brass
 	local toast = Kit.Label({
 		Text = text,
-		TextSize = 15,
+		Font = Kit.Font,
+		TextSize = TextSize.Body,
+		TextColor3 = Color.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		BackgroundColor3 = Theme.Panel,
+		BackgroundColor3 = Color.Abyss,
 		BackgroundTransparency = 0.05,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = toastHolder,
 	})
-	Kit.Corner(toast, 8)
-	Kit.Stroke(toast, color, 2)
-	Kit.Padding(toast, 12, 8)
+	Kit.Corner(toast, Radius.S)
+	local outline = Kit.Stroke(toast, toastRim(kind), Stroke.Rim)
+	Kit.Padding(toast, Space.M, Space.S)
 
 	task.delay(3.5, function()
-		local tween =
-			TweenService:Create(toast, TweenInfo.new(0.4), { TextTransparency = 1, BackgroundTransparency = 1 })
+		local fade = TweenInfo.new(0.4)
+		-- Fade the outline with the text and fill; otherwise an empty outlined box lingers.
+		TweenService:Create(outline, fade, { Transparency = 1 }):Play()
+		local tween = TweenService:Create(toast, fade, { TextTransparency = 1, BackgroundTransparency = 1 })
 		tween:Play()
 		tween.Completed:Wait()
 		toast:Destroy()
@@ -230,7 +324,7 @@ local function announce(text: string, rarity: string?, userId: number?)
 			end
 		end
 	end
-	local rarityColor = if info then info.color else Theme.Gold
+	local rarityColor = if info then info.color else Color.Brass
 	local title = if info then `★ {string.upper(info.id)} CATCH! ★` else "★ RARE DISCOVERY! ★"
 	SpectacleBanner.Show(title, text, rarityColor, 4.4)
 	AudioController.Play("CatchEpic", nil, 0.45)
@@ -262,20 +356,30 @@ end
 
 -- Text helpers ------------------------------------------------------------------------
 
-local function creatureTitle(creature: CreatureInstance): (string, Color3, string)
+-- A creature's name, rarity colour, rarity, and its tag pill text: only the Colossal and
+-- mutation tags ("Colossal · Golden", "Storm-Charged"), nil for a Normal non-Colossal. The
+-- rarity goes in the row's `rarity` field (the panel draws its own rarity pill and pips), so
+-- one pill never mixes rarity and mutation.
+local function creatureTitle(creature: CreatureInstance): (string, Color3, Rarity?, string?)
 	local species = Creatures.Get(creature.speciesId)
 	if not species then
-		return "Unknown", Theme.Text, ""
+		return "Unknown", Color.Foam, nil, nil
 	end
-	local tags = ""
+	local tags: { string } = {}
 	if creature.colossal then
-		tags ..= " · ★ COLOSSAL"
+		table.insert(tags, "Colossal")
 	end
 	if creature.mutation ~= "Normal" then
-		tags ..= " · " .. Mutations.Get(creature.mutation).name
+		table.insert(tags, Mutations.Get(creature.mutation).name)
 	end
-	local rarityInfo = Rarities.Get(species.rarity)
-	return species.name, rarityInfo.color, `[{species.rarity}]{tags}`
+	local rarity: Rarity = species.rarity
+	local rarityInfo = Rarities.Get(rarity)
+	return species.name, rarityInfo.color, rarity, if #tags > 0 then table.concat(tags, " · ") else nil
+end
+
+-- "1.14M Gold" on buttons and labels: a bare "1.14Mg" reads as megagrams.
+local function goldText(amount: number): string
+	return `{Format.Number(amount)} Gold`
 end
 
 local function slottedUids(snapshot: Snapshot): { [string]: string }
@@ -518,7 +622,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 	local visibleLockedCount = 0
 	local rows: { Row } = {}
 	for _, creature in list do
-		local title, color, quality = creatureTitle(creature)
+		local title, color, rarity: Rarity?, quality = creatureTitle(creature)
 		local uid = creature.uid
 		local sellValue = Prestige.SellValue(snapshot.prestige, creature) -- Phase 3.1 Appraiser's Favour
 		local fishIncome = Creatures.BaseIncome(creature)
@@ -536,23 +640,23 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 		if emptySlotCount > 0 then
 			if locked then
 				contextNote = `LOCKED · ▲ Open Pond Slot ({Format.Rate(fishIncome)})`
-				contextColor = Theme.Gold
+				contextColor = Color.Brass
 			else
 				contextNote = `▲ Open Pond Slot ({Format.Rate(fishIncome)})`
-				contextColor = Theme.Good
+				contextColor = Color.Kelp
 			end
 		elseif lowestPondIncome ~= nil and fishIncome > lowestPondIncome then
 			local delta = fishIncome - lowestPondIncome
 			if locked then
 				contextNote = `LOCKED · ▲ {Format.Rate(delta)} Pond Upgrade!`
-				contextColor = Theme.Gold
+				contextColor = Color.Brass
 			else
 				contextNote = `▲ {Format.Rate(delta)} Pond Upgrade!`
-				contextColor = Theme.Good
+				contextColor = Color.Kelp
 			end
 		elseif locked then
 			contextNote = "LOCKED - Protected from Bulk Sell"
-			contextColor = Theme.Gold
+			contextColor = Color.Brass
 		end
 
 		table.insert(rows, {
@@ -564,26 +668,21 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 			contextColor = contextColor,
 			title = title,
 			quality = quality,
+			rarity = rarity,
 			color = color,
 			subtitle = `{Format.Weight(creature.weight)} · {Format.Rate(fishIncome)}`,
 			preview = { kind = "Creature", id = creature.speciesId, mutation = creature.mutation },
 			buttons = {
 				{
 					text = "Place",
-					color = Theme.Good,
+					color = Color.Kelp,
 					onClick = function()
-						local latest = ClientState.Snapshot
-						local slot = if latest then firstEmptySlot(latest) else nil
-						if not slot then
-							HUDController.Toast("Your pond is full. Remove a fish or unlock a slot.", "bad")
-							return
-						end
-						request("PondPlace", nil, uid, slot)
+						task.spawn(HUDController.PlaceCreature, uid)
 					end,
 				},
 				{
 					text = if locked then "Unlock" else "Lock",
-					color = if locked then Theme.Brass else Theme.PanelLight,
+					color = Color.Lagoon,
 					onClick = function()
 						request("ToggleLock", nil, uid)
 					end,
@@ -591,7 +690,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 				{
 					-- Carry it in your hands so other players can see it at full size.
 					text = if holding then "Put Away" else "Show Off",
-					color = if holding then Theme.PanelLight else Theme.Accent,
+					color = Color.Lagoon,
 					onClick = function()
 						if holding then
 							request("Hold", nil, false)
@@ -603,8 +702,8 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 					end,
 				},
 				{
-					text = if locked then "Locked" else `Sell {Format.Number(sellValue)}g`,
-					color = if locked then Theme.PanelLight else Theme.Gold,
+					text = if locked then "Locked" else `Sell {goldText(sellValue)}`,
+					color = if locked then Color.Disabled else Color.Sun,
 					disabled = locked,
 					onClick = function()
 						if locked then
@@ -621,7 +720,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 	end
 
 	visibleUnlockedUids = nextUnlockedUids
-	local unlockedValText = `{Format.Number(visibleUnlockedGold)}g`
+	local unlockedValText = goldText(visibleUnlockedGold)
 	local summaryText = if #list == unslottedTotal
 		then `{unslottedTotal} fish · {visibleLockedCount} Locked · {unlockedValText}`
 		else `Showing {#list} of {unslottedTotal} · {visibleLockedCount} Locked · {unlockedValText}`
@@ -673,14 +772,14 @@ local function rodRows(snapshot: Snapshot): ({ Row }, string)
 		local pills: { RowPill } = {
 			{
 				text = if maxed then "★5 MAXED" else `★{state.stars} → ★{state.stars + 1}`,
-				color = if maxed then Theme.Gold else Theme.Brass,
+				color = if maxed then Color.Brass else Color.Lagoon,
 			},
 		}
 
 		local buttons: { RowButton } = {
 			{
 				text = if equipped then "Equipped" else "Equip",
-				color = if equipped then Theme.PanelLight else Theme.Accent,
+				color = if equipped then Color.Disabled else Color.Kelp,
 				onClick = function()
 					if not equipped then
 						request("Equip", nil, "Rod", rodId)
@@ -690,8 +789,8 @@ local function rodRows(snapshot: Snapshot): ({ Row }, string)
 		}
 		if not maxed then
 			table.insert(buttons, {
-				text = `Fuse +1 Shard ({Format.Number(fuseCost)}g)`,
-				color = Theme.Gold,
+				text = `Fuse +1 Shard ({goldText(fuseCost)})`,
+				color = Color.Sun,
 				onClick = function()
 					request("FuseRod", function(response: { [string]: any })
 						local gained = if type(response.starsGained) == "number" then response.starsGained else 0
@@ -712,7 +811,7 @@ local function rodRows(snapshot: Snapshot): ({ Row }, string)
 
 		table.insert(rows, {
 			title = `{def.name}  {string.rep("★", state.stars)}{string.rep("☆", Rods.Stars.Max - state.stars)}`,
-			quality = `[{def.rarity}]`,
+			rarity = def.rarity,
 			pills = pills,
 			progress = {
 				current = if maxed then 1 else state.shards,
@@ -720,7 +819,7 @@ local function rodRows(snapshot: Snapshot): ({ Row }, string)
 				label = if maxed
 					then "MAX ★5 (+32% Luck · +16% Weight)"
 					else `Shards {state.shards}/{needed}  (+8% Luck & +4% Weight per ★)`,
-				color = if maxed then Theme.Gold else rarityInfo.color,
+				color = if maxed then Color.Brass else rarityInfo.color,
 			},
 			preview = { kind = "Rod", id = def.id },
 			color = rarityInfo.color,
@@ -742,13 +841,116 @@ end
 local function biomePillFor(biome: Types.Biome?): RowPill
 	if biome then
 		local def = Biomes.Get(biome)
-		return { text = `[{def.name}]`, color = def.color }
+		return { text = def.name, color = def.color }
 	end
-	return { text = "[All Waters]", color = Theme.Gold }
+	return { text = "All Waters", color = Color.Brass }
+end
+
+-- Catch odds (HUD plan step 4) -----------------------------------------------------------
+-- The sheet renders the latest GetCatchOdds response; the server owns every modifier, so
+-- it is refetched (not recomputed) when the weather, the live Luck multiplier or the
+-- equipped bait changes while the sheet is open.
+local CATCH_ODDS_REFETCH_DELAY = 1.25 -- GetCatchOdds allows one call per second, plus latency slack
+local catchOddsData: { [string]: any }? = nil
+local catchOddsOpen = false -- our sheet was the last one opened (cleared once the modal closes)
+local catchOddsQueued = false
+local catchOddsWired = false
+
+-- The water the sheet describes: the fishing zone the player stands in when the equipped
+-- bait works there, else the equipped bait's own water, else Freshwater. (Same zone test as
+-- getCurrentWaterBiome further down, which is declared after these rows.)
+local function catchOddsBiome(): Types.Biome
+	local baitId = player:GetAttribute("BaitId") -- "" when no bait is left (bare hook)
+	local baitDef = if type(baitId) == "string" then Baits.Get(baitId) else nil
+	local zoneBiome: Types.Biome? = nil
+	local character = player.Character
+	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	local map = Workspace:FindFirstChild("Map")
+	local zones = if map then map:FindFirstChild("FishingZones") else nil
+	if root and root:IsA("BasePart") and zones then
+		for _, zone in zones:GetChildren() do
+			if zone:IsA("BasePart") then
+				local rel = zone.CFrame:PointToObjectSpace(root.Position)
+				local half = zone.Size / 2 + Vector3.one * ZONE_PADDING
+				if math.abs(rel.X) <= half.X and math.abs(rel.Y) <= half.Y and math.abs(rel.Z) <= half.Z then
+					local biome: Types.Biome? = Biomes.FromValue(zone:GetAttribute("Biome"))
+					if biome then
+						zoneBiome = biome
+						break
+					end
+				end
+			end
+		end
+	end
+	if zoneBiome and (not baitDef or Baits.IsCompatible(baitDef.id, zoneBiome)) then
+		return zoneBiome
+	end
+	local baitBiome: Types.Biome? = if baitDef then baitDef.biome else nil
+	return baitBiome or zoneBiome or "Freshwater"
+end
+
+local function catchOddsShowing(): boolean
+	if catchOddsOpen and not oddsModal.IsOpen() then
+		catchOddsOpen = false
+	end
+	return catchOddsOpen
+end
+
+-- Refetches once, a rate-limit interval after the change, while our sheet is open.
+local function queueCatchOddsRefetch()
+	if catchOddsQueued or not catchOddsShowing() then
+		return
+	end
+	catchOddsQueued = true
+	task.delay(CATCH_ODDS_REFETCH_DELAY, function()
+		catchOddsQueued = false
+		if not catchOddsShowing() then
+			return
+		end
+		local response = Net.Invoke("GetCatchOdds", catchOddsBiome())
+		if response.ok and catchOddsShowing() then
+			catchOddsData = response
+			oddsModal.Refresh()
+		elseif response.error == "Slow down!" then
+			queueCatchOddsRefetch()
+		end
+	end)
+end
+
+local function openCatchOdds()
+	if not catchOddsWired then
+		catchOddsWired = true
+		Workspace:GetAttributeChangedSignal("Weather"):Connect(queueCatchOddsRefetch)
+		Workspace:GetAttributeChangedSignal("LiveLuck"):Connect(queueCatchOddsRefetch)
+		player:GetAttributeChangedSignal("BaitId"):Connect(queueCatchOddsRefetch)
+	end
+	task.spawn(function()
+		local response = Net.Invoke("GetCatchOdds", catchOddsBiome())
+		if not response.ok then
+			HUDController.Toast(tostring(response.error or "Couldn't load the catch odds."), "bad")
+			return
+		end
+		catchOddsData = response
+		catchOddsOpen = true
+		oddsModal.Open(function()
+			return CatchOdds.Sheet(catchOddsData or response)
+		end)
+	end)
+end
+
+local function catchOddsButton(): RowButton
+	return { text = "Catch Odds", role = "Lagoon", onClick = openCatchOdds }
 end
 
 local function baitRows(snapshot: Snapshot): ({ Row }, string)
-	local rows: { Row } = {}
+	local rows: { Row } = {
+		{
+			title = "Catch Odds",
+			color = Color.Lagoon,
+			subtitle = "Your chance of each rarity and fish on your next cast, with your rod, bait and the weather right now.",
+			buttons = { catchOddsButton() },
+		},
+	}
 
 	-- Rotating Merchant Special banner at the top of Baits tab
 	local stock = merchantStock
@@ -759,28 +961,28 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 			local soldOut = stock.remaining <= 0
 			table.insert(rows, {
 				title = `Merchant Special: {dealDef.name} x{stock.bundle}`,
-				quality = `[{dealDef.rarity}]`,
+				rarity = dealDef.rarity,
 				pills = {
 					biomePillFor(dealDef.biome),
-					{ text = `{stock.discountPct}% OFF`, color = Theme.Good },
+					{ text = `{stock.discountPct}% OFF`, color = Color.Kelp },
 					{
 						text = `Stock {stock.remaining}/{stock.maxBundles}`,
-						color = if soldOut then Theme.Bad else Theme.Gold,
+						color = if soldOut then Color.Coral else Color.Lagoon,
 					},
 				},
 				highlight = `★ {stock.discountPct}% OFF DEAL`,
 				countBadge = `x{stock.bundle}`,
-				countBadgeColor = Theme.Gold,
+				countBadgeColor = Color.SunDark,
 				preview = { kind = "Bait", id = dealDef.id },
 				spinPreview = true,
-				color = Theme.Gold,
-				subtitle = `Was {Format.Number(stock.originalPrice)}g → Now {Format.Number(stock.price)}g · Resets in {Format.Duration(
+				color = Color.Sun, -- the Merchant deal wears a Sun ribbon (a Gold deal)
+				subtitle = `Was {goldText(stock.originalPrice)} → Now {goldText(stock.price)} · Resets in {Format.Duration(
 					remainingSecs
 				)}\n{dealDef.description}`,
 				buttons = {
 					{
-						text = if soldOut then "Sold Out" else `Buy Special ({Format.Number(stock.price)}g)`,
-						color = if soldOut then Theme.PanelLight else Theme.Good,
+						text = if soldOut then "Sold Out" else `Buy Special ({goldText(stock.price)})`,
+						color = if soldOut then Color.Disabled else Color.Sun,
 						disabled = soldOut,
 						onClick = function()
 							if soldOut or buyingMerchant then
@@ -827,14 +1029,14 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 		if not hasBait then
 			equipBtn = {
 				text = "No Bait",
-				color = Theme.PanelLight,
+				color = Color.Disabled,
 				disabled = true,
 				onClick = function() end,
 			}
 		else
 			equipBtn = {
 				text = if equipped then "Equipped" else "Equip",
-				color = if equipped then Theme.PanelLight else Theme.Accent,
+				color = if equipped then Color.Disabled else Color.Kelp,
 				onClick = function()
 					if not equipped then
 						request("Equip", nil, "Bait", baitId)
@@ -846,8 +1048,9 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 		if def.price then
 			local canAfford = snapshot.gold >= def.price
 			table.insert(buttons, {
-				text = `Buy x{def.bundle} ({Format.Number(def.price)}g)`,
-				color = if canAfford then Theme.Gold else Color3.fromRGB(116, 98, 72),
+				text = `Buy x{def.bundle} ({goldText(def.price)})`,
+				-- Unaffordable stays tappable (the server explains why) but reads as Disabled.
+				color = if canAfford then Color.Sun else Color.Disabled,
 				onClick = function()
 					request("BuyBait", nil, baitId, 1)
 				end,
@@ -855,10 +1058,10 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 		end
 		table.insert(rows, {
 			title = def.name,
-			quality = `[{def.rarity}]`,
+			rarity = def.rarity,
 			pills = { biomePillFor(def.biome) },
 			countBadge = if hasBait then "x" .. count else "0",
-			countBadgeColor = if hasBait then Color3.fromRGB(32, 136, 78) else Color3.fromRGB(132, 46, 50),
+			countBadgeColor = if hasBait then Color.KelpDark else Color.CoralDark,
 			preview = { kind = "Bait", id = baitId },
 			color = Rarities.Get(def.rarity).color,
 			subtitle = def.description,
@@ -882,12 +1085,12 @@ local function travelRows(_snapshot: Snapshot): ({ Row }, string)
 		{
 			title = "My Pond",
 			landmark = "Pond",
-			color = Color3.fromRGB(232, 168, 56),
+			color = Color.Brass, -- the card frame (Brass is frame trim; the button stays Lagoon)
 			subtitle = "Your own pond plot. Look for your face floating above it.",
 			buttons = {
 				{
 					text = "Teleport",
-					color = Theme.Good,
+					color = Color.Lagoon,
 					onClick = function()
 						travelTo("MyPond")
 					end,
@@ -897,15 +1100,22 @@ local function travelRows(_snapshot: Snapshot): ({ Row }, string)
 	}
 	for _, destination in Travel.Destinations do
 		local id = destination.id
+		-- Locked waters (Hot Springs before Tide 1) read Disabled with a lock but stay tappable:
+		-- the server refuses and its message explains the gate.
+		local unlocked = travelUnlocked(id)
+		local travelRole: Role = if unlocked then "Lagoon" else "Disabled"
 		table.insert(rows, {
-			title = destination.name,
+			title = if unlocked then destination.name else `{destination.name} {LOCK_GLYPH}`,
 			landmark = id,
-			color = TRAVEL_COLORS[id] or Theme.Accent,
-			subtitle = destination.description,
+			color = if unlocked then TRAVEL_DOTS[id] or Color.Lagoon else Color.Disabled,
+			subtitle = if unlocked
+				then destination.description
+				else `{destination.description}\nOpens at Tide {Prestige.BiomeLevel(id)}.`,
 			buttons = {
 				{
-					text = "Teleport",
-					color = Theme.Good,
+					text = if unlocked then "Teleport" else `Locked {LOCK_GLYPH}`,
+					color = if unlocked then Color.Lagoon else Color.Disabled,
+					role = travelRole,
 					onClick = function()
 						travelTo(id)
 					end,
@@ -926,12 +1136,12 @@ local function travelRows(_snapshot: Snapshot): ({ Row }, string)
 		table.insert(rows, {
 			title = `{pond.ownerName}'s Pond`,
 			landmark = "Pond",
-			color = Theme.Brass,
+			color = Color.Brass,
 			subtitle = `Pond {plot} · {Format.Rate(pond.total)} · feed it once every 10 minutes for +15% Luck each`,
 			buttons = {
 				{
 					text = "Visit",
-					color = Theme.Good,
+					color = Color.Lagoon,
 					onClick = function()
 						travelTo("Pond", plot)
 					end,
@@ -965,17 +1175,17 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 			title = `My Pond • Plot #{plotText}`,
 			quality = `Total Income: {Format.Rate(snapshot.incomeTotal)}`,
 			landmark = "Pond",
-			color = Theme.Brass,
+			color = Color.Brass,
 			subtitle = `Unlocked Slots: {snapshot.maxSlots}/{slotCap} • Active Fish: {slottedCount}/{snapshot.maxSlots} • {uniqueCount} unique species`,
 			buttons = {
 				{
 					text = "★ EQUIP BEST",
-					color = Theme.Gold,
+					color = Color.Kelp,
 					onClick = equipBestPond,
 				},
 				{
 					text = "Teleport to My Pond",
-					color = Theme.Good,
+					color = Color.Lagoon,
 					onClick = function()
 						travelTo("MyPond")
 					end,
@@ -990,12 +1200,13 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 		local creature = if uid then snapshot.creatures[uid] else nil
 		if creature and uid then
 			local creatureUid = uid
-			local title, color, quality = creatureTitle(creature)
+			local title, color, rarity: Rarity?, quality = creatureTitle(creature)
 			local aura = PondConfig.GetAuraOf(creature)
-			local auraLine = if aura then `\nAura [{aura.name}]: {aura.description}` else ""
+			local auraLine = if aura then `\nAura · {aura.name}: {aura.description}` else ""
 			table.insert(rows, {
 				title = `Slot {slot} • {title}`,
 				quality = quality,
+				rarity = rarity,
 				preview = { kind = "Creature", id = creature.speciesId, mutation = creature.mutation },
 				color = color,
 				subtitle = `Weight: {Format.Weight(creature.weight)} • Gain: {Format.Rate(
@@ -1004,7 +1215,7 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 				buttons = {
 					{
 						text = "Show Off",
-						color = Theme.Accent,
+						color = Color.Lagoon,
 						onClick = function()
 							local fState = player:GetAttribute("FishingState")
 							if fState == "Waiting" or fState == "Biting" then
@@ -1020,7 +1231,7 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 					},
 					{
 						text = "Remove",
-						color = Theme.Danger,
+						color = Color.Coral,
 						onClick = function()
 							request("PondRemove", nil, slot)
 						end,
@@ -1030,13 +1241,13 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 		else
 			table.insert(rows, {
 				title = `Slot {slot} • Empty`,
-				quality = "[OPEN SLOT]",
-				color = Color3.fromRGB(112, 136, 166),
+				quality = "Open slot",
+				color = Color.Mist,
 				subtitle = "Empty water slot — place a creature from your Backpack to earn passive Gold/s.",
 				buttons = {
 					{
 						text = "+ Equip Creature",
-						color = Theme.Accent,
+						color = Color.Kelp,
 						onClick = function()
 							HUDController.OpenTab("Backpack")
 						end,
@@ -1051,13 +1262,13 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 	if nextSlot <= PondConfig.MaxGoldSlots and nextCost then
 		table.insert(rows, {
 			title = `Slot {nextSlot} • LOCKED`,
-			quality = "[GOLD UPGRADE]",
-			color = Theme.Gold,
+			quality = "Gold upgrade",
+			color = Color.Sun,
 			subtitle = `Expand your pond capacity ({snapshot.slotsUnlocked}/{PondConfig.MaxGoldSlots} Gold slots unlocked).`,
 			buttons = {
 				{
 					text = `Unlock ({Format.Number(nextCost)} Gold)`,
-					color = Theme.Gold,
+					color = Color.Sun,
 					onClick = function()
 						request("BuySlot", function()
 							HUDController.Toast(`Slot {nextSlot} unlocked!`, "good")
@@ -1070,13 +1281,13 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 	-- Robux pond passes live in the Robux Store (Config/Monetization), apart from Gold items.
 	table.insert(rows, {
 		title = "More pond slots",
-		quality = "[ROBUX STORE]",
-		color = Theme.Accent,
+		quality = "Robux store",
+		color = Color.RobuxText, -- paid items wear the Robux colour, never Sun
 		subtitle = "Pond passes (+2 permanent slots each) and the Master Aquarium's Gold Aura are in the Robux Store.",
 		buttons = {
 			{
 				text = "Open Robux Store",
-				color = Theme.Accent,
+				color = Color.RobuxText,
 				onClick = function()
 					HUDController.OpenTab("Store")
 				end,
@@ -1088,25 +1299,9 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 		`Total Income: {Format.Rate(snapshot.incomeTotal)} • {uniqueCount} unique species • Epic+ creatures project pond auras`
 end
 
-local function oddsText(weights: { [Rarity]: number }): string
-	local parts: { string } = {}
-	for _, rarity: Rarity in Rarities.Order do
-		if weights[rarity] then
-			table.insert(parts, `{rarity} {weights[rarity]}%`)
-		end
-	end
-	return table.concat(parts, " · ")
-end
-
 local function shopRows(snapshot: Snapshot): ({ Row }, string)
 	local gacha = Rods.Gacha
 	local pity = snapshot.pity.rod
-	local untilPity = Rods.PullsUntilPity(pity)
-	local crateOdds: { string } = {}
-	for _, entry in Baits.GetCrateOdds() do
-		local def = Baits.Get(entry.baitId)
-		table.insert(crateOdds, `{if def then def.name else entry.baitId} x{entry.amount} {Format.Odds(entry.pct)}`)
-	end
 
 	-- The server has already granted the pulls; hand the results to the reveal
 	-- animation. The panel closes so the reveal has the whole screen.
@@ -1119,16 +1314,16 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 		{
 			title = "Rod Gacha Shrine",
 			landmark = "Shrine",
-			color = Rarities.Get("Epic").color,
-			subtitle = `Odds: {oddsText(gacha.RarityWeights)}\n{if untilPity <= 1
-				then "Epic+ guaranteed on your next pull."
-				else `Epic+ guaranteed in {untilPity} pulls.`} Long-run Epic+ rate with pity: {Format.Odds(
-				Rods.ConsolidatedEpicRate() * 100
-			)} per pull.`,
+			-- A destination card: Lagoon, never a rarity colour (it was Epic violet, so the
+			-- shrine itself read as an Epic item).
+			color = Color.Lagoon,
+			-- Odds and pity live only in the pop-up behind the worded "Odds & Pity" button
+			-- (Roblox paid-random-items policy allows a labelled pop-up shown before purchase).
+			subtitle = "Win a random rod. Every outcome, its chance and your pity are under Odds & Pity.",
 			buttons = {
 				{
-					text = "Odds",
-					color = Theme.Brass,
+					text = "Odds & Pity",
+					color = Color.Lagoon,
 					onClick = function()
 						oddsModal.Open(function()
 							local current = ClientState.Snapshot
@@ -1138,15 +1333,15 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 				},
 				{
 					-- Prices grow with Gold pulls bought; same shared formula the server charges.
-					text = `1 Pull ({Format.Number(Rods.GetPullCost(snapshot.rodPullsBought or 0))}g)`,
-					color = Theme.Gold,
+					text = `1 Pull ({goldText(Rods.GetPullCost(snapshot.rodPullsBought or 0))})`,
+					color = Color.Sun,
 					onClick = function()
 						request("RodPull", showPulls, 1)
 					end,
 				},
 				{
-					text = `{gacha.MultiCount} Pulls ({Format.Number(Rods.GetMultiCost(snapshot.rodPullsBought or 0))}g)`,
-					color = Theme.Gold,
+					text = `{gacha.MultiCount} Pulls ({goldText(Rods.GetMultiCost(snapshot.rodPullsBought or 0))})`,
+					color = Color.Sun,
 					onClick = function()
 						request("RodPull", showPulls, gacha.MultiCount)
 					end,
@@ -1156,19 +1351,19 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 		{
 			title = "Bait Crate",
 			landmark = "Crate",
-			color = Theme.Good,
-			subtitle = "Odds: " .. table.concat(crateOdds, " · "),
+			color = Color.Kelp,
+			subtitle = "Open for a random bait bundle. Every outcome and its chance are under Odds.",
 			buttons = {
 				{
 					text = "Odds",
-					color = Theme.Brass,
+					color = Color.Lagoon,
 					onClick = function()
 						oddsModal.Open(OddsModal.CrateSheet)
 					end,
 				},
 				{
-					text = `Open ({Format.Number(Baits.Crate.Cost)}g)`,
-					color = Theme.Gold,
+					text = `Open ({goldText(Baits.Crate.Cost)})`,
+					color = Color.Sun,
 					onClick = function()
 						request("BaitCrate", function(response: { [string]: any })
 							HUDController.ClosePanel()
@@ -1176,17 +1371,29 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 						end, 1)
 					end,
 				},
+				{
+					-- Ten independent crates in one request (the server accepts 1-10), same odds
+					-- and the same price each: no bulk discount, so crate pacing is unchanged.
+					text = `Open {CRATE_MULTI} ({goldText(Baits.Crate.Cost * CRATE_MULTI)})`,
+					color = Color.Sun,
+					onClick = function()
+						request("BaitCrate", function(response: { [string]: any })
+							HUDController.ClosePanel()
+							GachaRevealController.PlayBaits(response.results)
+						end, CRATE_MULTI)
+					end,
+				},
 			},
 		},
 		{
 			title = "Bait Merchant",
 			landmark = "Merchant",
-			color = Theme.Accent,
+			color = Color.Lagoon,
 			subtitle = "Buy everyday bait by the bundle.",
 			buttons = {
 				{
 					text = "Browse Baits",
-					color = Theme.Accent,
+					color = Color.Lagoon,
 					onClick = function()
 						HUDController.OpenTab("Baits")
 					end,
@@ -1195,13 +1402,13 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 		},
 		{
 			title = "Robux Store",
-			quality = "[ROBUX]",
-			color = Color3.fromRGB(0, 176, 111),
+			quality = "Robux",
+			color = Color.RobuxText,
 			subtitle = "Pond passes, rod finishes and the Angler's Club. Robux never buys Gold, Luck or odds.",
 			buttons = {
 				{
 					text = "Open Robux Store",
-					color = Color3.fromRGB(0, 176, 111),
+					color = Color.RobuxText,
 					onClick = function()
 						HUDController.OpenTab("Store")
 					end,
@@ -1294,7 +1501,7 @@ local function collectMutationBadges(rawMutations: any): { RowPill }
 			local def = Mutations.Get(mutId)
 			table.insert(badges, {
 				text = def.name,
-				color = MUTATION_BADGE_COLORS[mutId] or Theme.Brass,
+				color = Mutations.BadgeColor(mutId),
 			})
 		end
 	end
@@ -1329,16 +1536,17 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 			title = "Angler's Fish Index",
 			quality = `{discoveredCount}/{totalSpecies} DISCOVERED`,
 			pills = if luckPct > 0
-				then { { text = `+{luckPct}% PERMANENT LUCK`, color = Theme.Good } }
-				else { { text = "CATCH NEW SPECIES FOR LUCK", color = Theme.Brass } },
+				then { { text = `+{luckPct}% PERMANENT LUCK`, color = Color.Kelp } }
+				else { { text = "CATCH NEW SPECIES FOR LUCK", color = Color.Brass } },
 			progress = {
 				current = discoveredCount,
 				max = totalSpecies,
 				label = `{discoveredCount} / {totalSpecies} Species Discovered · +{luckPct}% Permanent Luck`,
-				color = if discoveredCount >= totalSpecies then Theme.Gold else Theme.Good,
+				color = if discoveredCount >= totalSpecies then Color.Brass else Color.Kelp,
 			},
-			color = Theme.Brass,
+			color = Color.Brass,
 			subtitle = `Discover all {totalSpecies} species to claim Gold milestones and permanent Luck bonuses!`,
+			buttons = { catchOddsButton() },
 		},
 	}
 
@@ -1391,7 +1599,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 				buttons = {
 					{
 						text = "★ Claim Reward",
-						color = Theme.Good,
+						color = Color.Sun, -- claiming earns Gold
 						onClick = function()
 							request("ClaimIndexReward", function(response: { [string]: any })
 								AudioController.Play("QuestComplete")
@@ -1416,7 +1624,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 					elseif ready then "READY TO CLAIM!"
 					else `{math.min(progress, goal)}/{goal}`,
 				highlight = if ready then "★ READY!" else nil,
-				color = if ready then Theme.Gold elseif claimed then Theme.Good else Theme.Steel,
+				color = if ready then Color.Sun elseif claimed then Color.Kelp else Color.Shoal,
 				subtitle = `Reward: {rewardText}`,
 				buttons = buttons,
 			})
@@ -1458,7 +1666,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 
 			table.insert(rows, {
 				title = species.name,
-				quality = `[{species.rarity}]`,
+				rarity = species.rarity,
 				pills = pills,
 				preview = { kind = "Creature", id = species.id, mutation = "Normal" },
 				spinPreview = true,
@@ -1470,10 +1678,10 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 			local biomeHint = `Found in {water.place} ({water.name}).`
 			table.insert(rows, {
 				title = "???",
-				quality = `[{species.rarity}]`,
+				rarity = species.rarity, -- the rarity was already shown for undiscovered species
 				pills = { biomePillFor(species.biome) },
 				silhouette = true,
-				color = Color3.fromRGB(96, 110, 130),
+				color = Color.Disabled,
 				subtitle = `Undiscovered species — {biomeHint}{seasonSuffix}`,
 			})
 		end
@@ -1509,10 +1717,10 @@ local TABS: { [string]: { title: string, build: (Snapshot) -> ({ Row }, string) 
 	},
 	Store = { title = "ROBUX STORE", build = StorePage.Rows }, -- Phase 3.3
 }
--- The bottom tray and the 1-6 hotkeys. The Tide page (Phase 3.1) and the Robux Store
--- (Phase 3.3) open from the pill strip inside the panel and from in-panel buttons, so the
--- tray keeps six tiles that fit between the thumbstick and the jump button on phones.
-local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop" }
+-- The bottom tray and the 1-7 hotkeys: the only way between panel tabs (the in-panel tab
+-- strip was removed so players learn the tray). The Robux Store opens from the Shop. Seven
+-- 52 px tiles still fit between the thumbstick and the jump button on the smallest phone.
+local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop", "Tide" }
 
 -- Panel rendering -----------------------------------------------------------------------
 
@@ -1585,6 +1793,14 @@ local function maybeShowHandbook(tabName: string)
 	guideModal.Open(page)
 end
 
+local panelOpenCallbacks: { (tabName: string) -> () } = {}
+
+-- Runs whenever a panel tab opens, from any source (dock, prompts, NPCs, guide actions), so
+-- other pop-ups (Quests, Leaderboards) can close and only one window is up at a time.
+function HUDController.OnPanelOpen(callback: (tabName: string) -> ())
+	table.insert(panelOpenCallbacks, callback)
+end
+
 function HUDController.OpenTab(tabName: string)
 	if player:GetAttribute("FishingState") == "Biting" then
 		return
@@ -1600,6 +1816,9 @@ function HUDController.OpenTab(tabName: string)
 	end
 	currentTab = tabName
 	gui:SetAttribute("ActiveTab", tabName)
+	for _, callback in panelOpenCallbacks do
+		task.spawn(callback, tabName)
+	end
 	panel.list.CanvasPosition = Vector2.zero
 	if tabName == "Baits" then
 		fetchMerchantStock()
@@ -1691,11 +1910,12 @@ local function refreshGold()
 				lastCoinSoundAt = now
 				AudioController.Play("CoinGain")
 			end
-			if goldScale then
+			-- The pop is a scale bounce, so Reduced Motion skips it (the number still updates).
+			if goldScale and not Kit.ReducedMotion() then
 				if goldPopTween then
 					goldPopTween:Cancel()
 				end
-				goldScale.Scale = 1.10
+				goldScale.Scale = GOLD_POP_SCALE
 				local tween = TweenService:Create(goldScale, GOLD_POP_TWEEN, { Scale = 1 })
 				goldPopTween = tween
 				tween:Play()
@@ -1714,6 +1934,10 @@ local function refreshGold()
 		if not rateFill.Visible then
 			rateFill.Size = UDim2.fromScale(0, 1)
 			rateFill.Visible = true
+		end
+		if Kit.ReducedMotion() then
+			rateFill.Size = UDim2.fromScale(fillScale, 1)
+			return
 		end
 		local tween = TweenService:Create(rateFill, RATE_FILL_TWEEN, {
 			Size = UDim2.fromScale(fillScale, 1),
@@ -1773,6 +1997,46 @@ local function refreshWeatherForecast()
 	weatherForecast.Visible = true
 end
 
+-- Sizes the weather chip so its title and buff note read at full size: the chip widens (up to
+-- WEATHER_MAX_WIDTH_*) to fit the note on one line at Caption, first in the heavy font, then in
+-- the narrower bold body font; past that the note wraps onto two lines in place of the title
+-- (the icon, the chip palette and the wings still name the weather).
+local function layoutWeatherChip(noteText: string)
+	local maxWidth = if Kit.IsCompact() then WEATHER_MAX_WIDTH_COMPACT else WEATHER_MAX_WIDTH_DESKTOP
+	local maxColumn = maxWidth - 12 - WEATHER_TEXT_INSET
+	local column = textWidth(weatherLabel.Text, weatherLabel.TextSize, weatherLabel.Font) + Space.S
+	local wrap = false
+	weatherNote.Font = Kit.FontHeavy
+	if noteText ~= "" then
+		local noteWidth = textWidth(noteText, TextSize.Caption, Kit.FontHeavy) + Space.S
+		if noteWidth > maxColumn then
+			weatherNote.Font = Kit.Font
+			noteWidth = textWidth(noteText, TextSize.Caption, Kit.Font) + Space.S
+		end
+		if noteWidth > maxColumn then
+			wrap = true
+			noteWidth = maxColumn
+		end
+		column = math.max(column, noteWidth)
+	end
+	local width = math.clamp(column + 12 + WEATHER_TEXT_INSET, weatherCenterWidth, maxWidth)
+	weatherPanel.Size = UDim2.fromOffset(width, weatherPanel.Size.Y.Offset)
+	weatherHolder.Size = UDim2.fromOffset(width + weatherWingWidth * 2 + 12, weatherHolder.Size.Y.Offset)
+
+	weatherNote.Text = noteText
+	weatherNote.Visible = noteText ~= ""
+	weatherNote.TextWrapped = wrap
+	weatherLabel.Visible = not wrap
+	if wrap then
+		weatherNote.Position = UDim2.fromOffset(42, 3)
+		weatherNote.Size = UDim2.new(1, -WEATHER_TEXT_INSET, 1, -6)
+	else
+		weatherNote.Position = UDim2.fromOffset(42, 23)
+		weatherNote.Size = UDim2.new(1, -WEATHER_TEXT_INSET, 0, 17)
+	end
+	weatherLabel.Position = UDim2.fromOffset(42, if noteText ~= "" then 1 else 10)
+end
+
 local function refreshWeather()
 	local id = Workspace:GetAttribute("Weather")
 	local def = if type(id) == "string" then WeatherConfig.Defs[id :: WeatherId] else nil
@@ -1780,23 +2044,24 @@ local function refreshWeather()
 	local weatherId: WeatherId = weather.id
 
 	weatherIcon.Text = WEATHER_ICONS[weatherId] or ""
-	weatherLabel.Text = "WEATHER: " .. string.upper(weather.name)
+	-- Compact chips have ~114 design px between icon and timer: the name alone fits at Caption.
+	weatherLabel.Text = if Kit.IsCompact()
+		then string.upper(weather.name)
+		else "WEATHER: " .. string.upper(weather.name)
 
 	local palette = WEATHER_PALETTES[weatherId] or CLEAR_PALETTE
 	weatherInteriorGradient.Color = ColorSequence.new(palette.top, palette.bottom)
 
 	local isAlert = weatherId == "Storm" or weatherId == "Rain"
 	-- The note comes from Config/Weather so the banner always matches the real buff.
-	local noteText = if weather.hudNote then `({string.upper(weather.hudNote)})` else ""
-	weatherNote.Text = noteText
-	weatherNote.Visible = noteText ~= ""
-	weatherLabel.Position = UDim2.fromOffset(42, if noteText ~= "" then 1 else 10)
+	local noteText = if weather.hudNote then string.upper(weather.hudNote) else ""
+	layoutWeatherChip(noteText)
 
 	stopWeatherPulse()
 	weatherLeftWing.Visible = isAlert
 	weatherRightWing.Visible = isAlert
-	if isAlert then
-		weatherSirenGlow.BackgroundTransparency = 0.15
+	weatherSirenGlow.BackgroundTransparency = 0.15
+	if isAlert and not Kit.ReducedMotion() then
 		local pulseInfo = TweenInfo.new(0.75, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
 		local glowTween = TweenService:Create(weatherSirenGlow, pulseInfo, { BackgroundTransparency = 0.72 })
 		glowTween:Play()
@@ -1817,6 +2082,7 @@ local function updateRightStackLayout()
 		nextY += buffPanel.Size.Y.Offset + stackGap
 	end
 	teleportPanel.Position = UDim2.new(1, -rightMargin, 0, nextY)
+	layoutTeleportFlyout()
 end
 
 local function applyClientSettings(settings: ClientSettings.Settings)
@@ -1892,6 +2158,19 @@ local function shortCountdown(seconds: number): string
 end
 
 local dailyTickerStarted = false
+local dailyRole: Role? = nil
+
+-- Repaint the daily button in a role; its text lives on the child label.
+local function setDailyRole(role: Role)
+	if dailyRole == role then
+		return
+	end
+	dailyRole = role
+	local style = Tokens.Role(role)
+	Kit.SetRole(dailyButton, role)
+	dailyLabel.TextColor3 = style.text
+	dailyLabelStroke.Color = style.textStroke
+end
 
 local function refreshDailyButton(snapshot: Snapshot?)
 	if not dailyButton then
@@ -1919,13 +2198,14 @@ local function refreshDailyButton(snapshot: Snapshot?)
 	local nextDay = if daily and type(daily.nextDay) == "number" then daily.nextDay else streak + 1
 
 	if canClaim then
-		dailyGradient.Color = ColorSequence.new(Color3.fromRGB(255, 214, 86), Color3.fromRGB(194, 120, 26))
-		dailyStroke.Color = Color3.fromRGB(255, 244, 174)
+		-- Claiming pays Gold: Sun. A pulsing glow, static under Reduced Motion.
+		setDailyRole("Sun")
 		dailyLabel.Text = `★ CLAIM DAY {nextDay}`
-		dailyLabel.TextColor3 = Color3.new(1, 1, 1)
 		dailyGlow.Visible = true
 		if not dailyPulseTween then
 			dailyGlow.BackgroundTransparency = 0.25
+		end
+		if not dailyPulseTween and not Kit.ReducedMotion() then
 			local pulse = TweenService:Create(
 				dailyGlow,
 				TweenInfo.new(0.85, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
@@ -1937,24 +2217,21 @@ local function refreshDailyButton(snapshot: Snapshot?)
 	else
 		stopDailyPulse()
 		dailyGlow.Visible = false
-		dailyGradient.Color = ColorSequence.new(Color3.fromRGB(66, 82, 104), Color3.fromRGB(28, 38, 54))
-		dailyStroke.Color = Theme.Brass
+		-- Waiting: a driftwood sign with the countdown (tapping shows what the next claim pays).
+		setDailyRole("Driftwood")
 		dailyLabel.Text = if daily ~= nil and streak > 0
 			then `DAY {streak} ✓ · {shortCountdown(secondsLeft)}`
 			elseif daily ~= nil then `DAILY · {shortCountdown(secondsLeft)}`
 			else "DAILY"
-		dailyLabel.TextColor3 = Color3.fromRGB(238, 232, 212)
 	end
 end
 
 local function spawnUiConfetti(anchor: GuiObject, count: number)
-	local colors = {
-		Theme.Gold,
-		Theme.Brass,
-		Theme.Good,
-		Color3.fromRGB(92, 224, 244),
-		Color3.fromRGB(255, 138, 168),
-	}
+	-- Particles: none under Reduced Motion.
+	if Kit.ReducedMotion() then
+		return
+	end
+	local colors = { Color.Sun, Color.Brass, Color.Kelp, Color.Lagoon, Color.Foam }
 	for i = 1, count do
 		local w = rng:NextInteger(5, 8)
 		local h = rng:NextInteger(6, 11)
@@ -2049,11 +2326,11 @@ local function claimDailyReward()
 		local character = player.Character
 		local hrp = if character then character:FindFirstChild("HumanoidRootPart") else nil
 		if hrp and hrp:IsA("BasePart") then
-			Effects.Burst(hrp.Position + Vector3.new(0, 2, 0), Theme.Gold, 1.8)
+			Effects.Burst(hrp.Position + Vector3.new(0, 2, 0), Color.Sun, 1.8)
 			FloatingText.Spawn(
 				hrp.Position + Vector3.new(0, 3.5, 0),
-				if goldAwarded then `+{Format.Number(goldAwarded)}g DAILY!` else "★ DAILY CLAIMED!",
-				Theme.Gold,
+				if goldAwarded then `+{goldText(goldAwarded)} DAILY!` else "★ DAILY CLAIMED!",
+				Color.Sun,
 				1.15
 			)
 		end
@@ -2105,16 +2382,16 @@ local function refreshCastSubLabel()
 		local baitBiome: Types.Biome? = bait.biome
 		local allowedBiome = if baitBiome then Biomes.Get(baitBiome).name else "matching water"
 		castSubLabel.Text = `! {bait.name} is {allowedBiome}-only`
-		castSubLabel.TextColor3 = Color3.fromRGB(255, 206, 78)
+		castSubLabel.TextColor3 = Color.Coral -- an alert: this cast will be refused
 		if castSubStroke then
-			castSubStroke.Color = Color3.fromRGB(235, 162, 42)
+			castSubStroke.Color = Color.Coral
 		end
 	else
 		castSubLabel.Text =
 			`[{if rod then rod.name else "No Rod"} · {if bait then bait.name else "No Bait"} x{baitCount}]`
-		castSubLabel.TextColor3 = Color3.fromRGB(238, 242, 248)
+		castSubLabel.TextColor3 = Color.Foam
 		if castSubStroke then
-			castSubStroke.Color = Color3.fromRGB(78, 92, 112)
+			castSubStroke.Color = Color.Shoal
 		end
 	end
 end
@@ -2143,38 +2420,39 @@ local function refreshBuffs()
 	local visible = #parts > 0
 	buffPanel.Visible = visible
 	if visible then
-		buffPanel.Size = UDim2.fromOffset(rightWidth, #parts * 18 + 10)
+		buffPanel.Size = UDim2.fromOffset(rightWidth, #parts * BUFF_LINE_HEIGHT + Space.M)
 	end
 	updateRightStackLayout()
+end
+
+local function setAlertDot(tabName: string, show: boolean)
+	local dot = alertDots[tabName]
+	if dot then
+		dot.Visible = show
+	end
 end
 
 local function refreshFromState(snapshot: Snapshot)
 	ClientSettings.ApplyServer((snapshot :: any).settings)
 	refreshCastSubLabel()
 
+	-- Tray counters are plain information and stay neutral Deep (a Coral ratio read as an
+	-- error). "Look here" is a separate Coral "!" dot (Kit.Badge): a full backpack, an Index
+	-- milestone to claim.
 	local bpCount = backpackCount(snapshot)
-	local bpRatio = if snapshot.backpackCap > 0 then bpCount / snapshot.backpackCap else 0
 	menuLabels.Backpack.Text = `{bpCount}/{snapshot.backpackCap}`
-	menuLabels.Backpack.BackgroundColor3 = if bpRatio >= 0.95
-		then Theme.Danger
-		elseif bpRatio >= 0.75 then Theme.Gold
-		else Color3.fromRGB(48, 66, 92)
+	setAlertDot("Backpack", snapshot.backpackCap > 0 and bpCount >= snapshot.backpackCap)
 
 	local slotted = 0
 	for _ in snapshot.pond do
 		slotted += 1
 	end
 	menuLabels.Pond.Text = `{slotted}/{snapshot.maxSlots}`
-	menuLabels.Pond.BackgroundColor3 = if snapshot.maxSlots > 0 and slotted >= snapshot.maxSlots
-		then Theme.Good
-		else Color3.fromRGB(48, 66, 92)
 
 	if menuLabels.Index then
 		local discoveredCount, totalSpecies = indexProgressCount(snapshot)
 		menuLabels.Index.Text = `{discoveredCount}/{totalSpecies}`
-		menuLabels.Index.BackgroundColor3 = if discoveredCount >= totalSpecies or hasReadyIndexMilestone(snapshot)
-			then Theme.Good
-			else Color3.fromRGB(42, 108, 178)
+		setAlertDot("Index", hasReadyIndexMilestone(snapshot))
 	end
 
 	refreshDailyButton(snapshot)
@@ -2186,16 +2464,28 @@ end
 
 -- Construction --------------------------------------------------------------------------
 
+-- Set a GuiObject's corner radius, reusing the UICorner Kit.Button already made (two UICorners
+-- on one object fight each other).
+local function setCorner(object: GuiObject, radius: number)
+	local corner = object:FindFirstChildOfClass("UICorner")
+	if corner then
+		corner.CornerRadius = UDim.new(0, radius)
+	else
+		Kit.Corner(object, radius)
+	end
+end
+
 local function build()
 	gui = Kit.ScreenGui("HUD", 10)
-	Kit.AutoScale(gui)
+	hudScale = Kit.AutoScale(gui)
 	local compact = Kit.IsCompact()
 	rightMargin = if compact then 12 else 20
 	local topMargin = if compact then 10 else 16
 	rightWidth = if compact then 204 else 226
 	stackGap = if compact then 8 else 10
 
-	-- Top right: brass-framed gold card + utility row + active buffs + teleport stack (unified rightWidth).
+	-- Top right: the Gold card, a driftwood sign with brass trim; the number itself is Sun,
+	-- then the utility row, active buffs and the teleport stack (unified rightWidth).
 	local goldPanel = Kit.Panel({
 		Name = "GoldPanel",
 		AnchorPoint = Vector2.new(1, 0),
@@ -2203,8 +2493,8 @@ local function build()
 		Size = UDim2.fromOffset(rightWidth, 68),
 		Parent = gui,
 	})
-	Kit.Gradient(goldPanel, Color3.fromRGB(146, 102, 42), Color3.fromRGB(48, 34, 24))
-	Kit.Trim(goldPanel, Theme.Brass)
+	Kit.Gradient(goldPanel, Color.Driftwood, Color.DriftwoodDark)
+	Kit.Trim(goldPanel, Color.Brass)
 	Kit.Gloss(goldPanel)
 
 	local wallet = Kit.Frame({
@@ -2216,60 +2506,58 @@ local function build()
 	local goldTag = Kit.Label({
 		Text = "GOLD",
 		Font = Kit.FontHeavy,
-		TextColor3 = Color3.fromRGB(255, 226, 132),
-		TextSize = 13,
+		TextColor3 = Color.Sun,
+		TextSize = TextSize.Caption,
 		Size = UDim2.fromOffset(60, 28),
 		Parent = wallet,
 	})
-	Kit.TextStroke(goldTag, Theme.PanelDark, 1.4)
+	Kit.TextStroke(goldTag, Color.Ink, 1.4)
 
 	goldLabel = Kit.Label({
 		Text = "0",
 		Font = Kit.FontHeavy,
-		TextColor3 = Theme.Gold,
-		TextSize = 27,
+		TextColor3 = Color.Sun,
+		TextSize = TextSize.Number,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, 0, 0, 15),
 		Size = UDim2.new(1, -48, 0, 30),
 		Parent = wallet,
 	})
-	Kit.TextStroke(goldLabel, Color3.fromRGB(46, 26, 8), 1.8)
+	Kit.TextStroke(goldLabel, Color.Ink, 1.8)
 	goldScale = Instance.new("UIScale")
 	goldScale.Scale = 1
 	goldScale.Parent = goldLabel
 
 	local rateBar = Kit.Frame({
 		Name = "RateBar",
-		BackgroundColor3 = Theme.PanelDark,
+		BackgroundColor3 = Color.Ink,
 		Position = UDim2.fromOffset(0, 34),
 		Size = UDim2.new(1, 0, 0, 20),
 		ClipsDescendants = true,
 		Parent = wallet,
 	})
-	Kit.Corner(rateBar, 5)
-	Kit.Stroke(rateBar, Color3.fromRGB(84, 72, 48), 1.5)
+	Kit.Corner(rateBar, Radius.XS)
+	Kit.Stroke(rateBar, Color.DriftwoodDark, Stroke.Hairline)
 
 	rateFill = Kit.Frame({
 		Name = "RateFill",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		BackgroundTransparency = 0.22,
 		Size = UDim2.fromScale(0, 1),
 		Visible = false,
 		ZIndex = 2,
 		Parent = rateBar,
 	})
-	Kit.Corner(rateFill, 4)
+	Kit.Corner(rateFill, Radius.XS)
+	-- Income flows from the lagoon into kelp green as the rate grows.
 	local rateGradient = Instance.new("UIGradient")
 	rateGradient.Rotation = 0
-	rateGradient.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 168, 196)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(42, 198, 132)),
-	})
+	rateGradient.Color = ColorSequence.new(Color.Lagoon, Color.Kelp)
 	rateGradient.Parent = rateFill
 	Kit.Frame({
 		Name = "FillSheen",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		BackgroundTransparency = 0.82,
 		Size = UDim2.fromScale(1, 0.45),
 		Active = false,
@@ -2281,7 +2569,7 @@ local function build()
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
 		Size = UDim2.new(0, 2, 1, 0),
-		BackgroundColor3 = Color3.fromRGB(255, 250, 206),
+		BackgroundColor3 = Color.Foam,
 		BackgroundTransparency = 0.25,
 		Active = false,
 		ZIndex = 3,
@@ -2291,30 +2579,30 @@ local function build()
 	rateLabel = Kit.Label({
 		Text = "+0.0/s",
 		Font = Kit.Font,
-		TextColor3 = Color3.fromRGB(248, 240, 210),
-		TextSize = 14,
+		TextColor3 = Color.Foam,
+		TextSize = TextSize.Caption,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		Position = UDim2.fromOffset(6, 0),
 		Size = UDim2.new(1, -12, 1, 0),
 		ZIndex = 4,
 		Parent = rateBar,
 	})
-	Kit.TextStroke(rateLabel, Theme.PanelDark, 1.4)
+	Kit.TextStroke(rateLabel, Color.Ink, 1.4)
 
-	-- Compact top-right 2-pill utility row directly under GoldPanel: Daily Streak + Guide (?).
-	local utilityHeight = if compact then Kit.Compact.ButtonHeight else 32
-	local iconPillWidth = if compact then 44 else 38
-	local utilityGap = 8
-	local utilityY = topMargin + 68 + stackGap
+	-- Daily claim + Guide (?) row. It lives in the left column (SidebarController.MountUtility,
+	-- wired by the client bootstrap through HUDController.GetUtilityRow); the right column keeps
+	-- Gold and the teleports. Until it is mounted it is not shown.
+	-- Phones: the 44 pt touch floor (Kit.Compact.TouchFloor), like the rest of the left column.
+	local utilityHeight = if compact then Kit.Compact.TouchFloor else 36
+	local iconPillWidth = if compact then Kit.Compact.TouchFloor else 40
+	local utilityGap = Space.S
 	local utilityRow = Kit.Frame({
 		Name = "UtilityRow",
 		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -rightMargin, 0, utilityY),
 		Size = UDim2.fromOffset(rightWidth, utilityHeight),
-		Parent = gui,
 	})
-	rightStackTopY = utilityY + utilityHeight + stackGap
+	utilityRowFrame = utilityRow
+	rightStackTopY = topMargin + 68 + stackGap
 
 	local dailyHolder = Kit.Frame({
 		Name = "DailyHolder",
@@ -2327,73 +2615,64 @@ local function build()
 		Name = "DailyGlow",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.new(1, 8, 1, 8),
-		BackgroundColor3 = Theme.Gold,
+		Size = UDim2.new(1, Space.S, 1, Space.S),
+		BackgroundColor3 = Color.Sun,
 		BackgroundTransparency = 0.4,
 		Visible = false,
 		ZIndex = 1,
 		Active = false,
 		Parent = dailyHolder,
 	})
-	Kit.Corner(dailyGlow, 10)
+	Kit.Corner(dailyGlow, Radius.M)
 
-	dailyButton = Kit.Button({
+	-- Daily claim: a Sun lip button when Gold is waiting, a driftwood sign while counting down
+	-- (refreshDailyButton repaints it). The text lives on the "Label" child.
+	dailyButton = Kit.RoleButton({
 		Name = "DailyRewardButton",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = 2,
 		Parent = dailyHolder,
-	})
-	Kit.Corner(dailyButton, 8)
-	dailyGradient = Kit.Gradient(dailyButton, Color3.fromRGB(66, 82, 104), Color3.fromRGB(28, 38, 54))
-	dailyStroke = Kit.Stroke(dailyButton, Theme.Brass, 1.8)
-	Kit.Gloss(dailyButton)
-	Kit.HoverScale(dailyButton, 1.04)
+	}, "Driftwood")
 	dailyLabel = Kit.Label({
 		Name = "Label",
 		Text = "DAILY",
 		Font = Kit.FontHeavy,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextSize = 12,
+		TextColor3 = Tokens.Role("Driftwood").text,
+		TextSize = TextSize.Caption,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		TextWrapped = false,
-		TextTruncate = Enum.TextTruncate.AtEnd,
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = dailyButton.ZIndex + 1,
 		Parent = dailyButton,
 	})
-	Kit.TextStroke(dailyLabel, Theme.PanelDark, 1.3)
+	fitToBox(dailyLabel, TextSize.Caption)
+	dailyLabelStroke = Kit.TextStroke(dailyLabel, Tokens.Role("Driftwood").textStroke, 1.3)
+	dailyRole = "Driftwood"
 	dailyButton.Activated:Connect(claimDailyReward)
 
-	local guideButton = Kit.Button({
+	-- Guide (?): information, so Lagoon.
+	local guideButton = Kit.RoleButton({
 		Name = "GuideButton",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
 		Size = UDim2.new(0, iconPillWidth, 1, 0),
 		ZIndex = 2,
 		Parent = utilityRow,
-	})
-	Kit.Corner(guideButton, 8)
-	Kit.Gradient(guideButton, Color3.fromRGB(62, 140, 206), Color3.fromRGB(26, 62, 108))
-	Kit.Stroke(guideButton, Color3.fromRGB(146, 208, 255), 1.8)
-	Kit.Gloss(guideButton)
-	Kit.HoverScale(guideButton, 1.05)
+	}, "Lagoon")
 	local guideLabel = Kit.Label({
 		Name = "Label",
 		Text = "?",
 		Font = Kit.FontHeavy,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextSize = if compact then 19 else 17,
+		TextColor3 = Tokens.Role("Lagoon").text,
+		TextSize = if compact then TextSize.Button else TextSize.Body,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = guideButton.ZIndex + 1,
 		Parent = guideButton,
 	})
-	Kit.TextStroke(guideLabel, Theme.PanelDark, 1.4)
+	Kit.TextStroke(guideLabel, Tokens.Role("Lagoon").textStroke, 1.4)
 	guideButton.Activated:Connect(function()
 		if guideModal and guideModal.IsOpen() then
 			guideModal.Close()
@@ -2402,7 +2681,7 @@ local function build()
 		end
 	end)
 
-	-- Active buffs pill beneath the Gold/Utility stack (riveted steel styling)
+	-- Active buffs pill beneath the Gold/Utility stack: an Abyss chip with a Kelp rim (good news).
 	buffPanel = Kit.Frame({
 		Name = "BuffPill",
 		AnchorPoint = Vector2.new(1, 0),
@@ -2411,23 +2690,26 @@ local function build()
 		Visible = false,
 		Parent = gui,
 	})
-	Kit.Corner(buffPanel, 8)
-	Kit.Gradient(buffPanel, Color3.fromRGB(64, 80, 102), Theme.PanelDark)
-	Kit.Stroke(buffPanel, Color3.fromRGB(118, 138, 162), 2)
+	Kit.Corner(buffPanel, Radius.S)
+	Kit.Gradient(buffPanel, Color.Abyss, Color.Ink)
+	Kit.Stroke(buffPanel, Color.Kelp, Stroke.Hairline)
 	Kit.Gloss(buffPanel)
 	buffLabel = Kit.Label({
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = 12,
-		TextColor3 = Color3.fromRGB(112, 236, 168),
+		TextSize = TextSize.Caption,
+		TextColor3 = Color.Kelp,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		Position = UDim2.fromOffset(8, 2),
-		Size = UDim2.new(1, -16, 1, -4),
+		Position = UDim2.fromOffset(Space.S, 2),
+		Size = UDim2.new(1, -Space.L, 1, -4),
 		Parent = buffPanel,
 	})
-	Kit.TextStroke(buffLabel, Theme.PanelDark, 1.2)
+	Kit.TextStroke(buffLabel, Color.Ink, 1.2)
 
-	-- Right-side TELEPORT Quick-Bar anchored below the Gold/Utility/Buff stack.
+	-- Right-side TELEPORT panel below Gold (and the buff pill): an Abyss panel with brass trim.
+	-- Desktop: every destination is always shown under a "TELEPORT" title, one click away.
+	-- Phones: one Lagoon "TELEPORT +" toggle opens the list in a flyout beside the column (a
+	-- five-button list under the toggle would run into CAST above the jump button).
 	teleportPanel = Kit.Panel({
 		Name = "TeleportPanel",
 		AnchorPoint = Vector2.new(1, 0),
@@ -2436,10 +2718,10 @@ local function build()
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = gui,
 	})
-	Kit.Corner(teleportPanel, 10)
-	Kit.Gradient(teleportPanel, Color3.fromRGB(52, 66, 86), Theme.PanelDark)
-	Kit.Trim(teleportPanel, Color3.fromRGB(116, 132, 152))
+	Kit.Gradient(teleportPanel, Color.Abyss, Color.Ink)
+	Kit.Trim(teleportPanel, Color.Brass)
 
+	local teleportPad = 10
 	local teleportContent = Kit.Frame({
 		Name = "Content",
 		BackgroundTransparency = 1,
@@ -2447,128 +2729,223 @@ local function build()
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = teleportPanel,
 	})
-	Kit.Padding(teleportContent, 10, 10)
-	Kit.List(teleportContent, Enum.FillDirection.Vertical, 8)
+	Kit.Padding(teleportContent, teleportPad, teleportPad)
+	Kit.List(teleportContent, Enum.FillDirection.Vertical, Space.S)
 
-	local teleportExpanded = not compact
+	local teleportBtnHeight = if compact then Kit.Compact.ButtonHeight else TELEPORT_BUTTON_DESKTOP
+	local teleportExpanded = false
 	local teleportHeaderLabel: TextLabel
-	local teleportButtons: Frame
+	local teleportButtons: GuiObject
 
+	-- Phones: the toggle opens the list (Lagoon, navigation; Kit grows it to the compact
+	-- height). Desktop: a plain title, since the list is always open.
+	local headerBtn: TextButton? = nil
 	if compact then
-		local headerBtn = Kit.Button({
+		local toggleButton = Kit.RoleButton({
 			Name = "Header",
 			Text = "",
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			Size = UDim2.new(1, 0, 0, 28),
+			Size = UDim2.new(1, 0, 0, teleportBtnHeight),
 			LayoutOrder = 1,
 			Parent = teleportContent,
-		})
-		Kit.Corner(headerBtn, 6)
-		Kit.Gradient(headerBtn, Color3.fromRGB(98, 114, 136), Color3.fromRGB(48, 58, 74))
-		Kit.Stroke(headerBtn, Color3.fromRGB(132, 148, 170), 1.5)
-		Kit.Gloss(headerBtn)
-		Kit.HoverScale(headerBtn, 1.03)
+		}, "Lagoon", teleportBtnHeight)
+		headerBtn = toggleButton
 		teleportHeaderLabel = Kit.Label({
 			Name = "Label",
 			Text = "TELEPORT +",
 			Font = Kit.FontHeavy,
-			TextColor3 = Color3.new(1, 1, 1),
-			TextSize = 13,
+			TextColor3 = Tokens.Role("Lagoon").text,
+			TextSize = TextSize.Caption,
 			TextXAlignment = Enum.TextXAlignment.Center,
 			Size = UDim2.fromScale(1, 1),
-			ZIndex = headerBtn.ZIndex + 1,
-			Parent = headerBtn,
+			ZIndex = toggleButton.ZIndex + 1,
+			Parent = toggleButton,
 		})
-		Kit.TextStroke(teleportHeaderLabel, Theme.PanelDark, 1.3)
-		headerBtn.Activated:Connect(function()
-			teleportExpanded = not teleportExpanded
-			teleportButtons.Visible = teleportExpanded
-			teleportHeaderLabel.Text = if teleportExpanded then "TELEPORT -" else "TELEPORT +"
-		end)
+		Kit.TextStroke(teleportHeaderLabel, Tokens.Role("Lagoon").textStroke, 1.3)
 	else
-		local headerStrip = Kit.Frame({
-			Name = "Header",
-			Size = UDim2.new(1, 0, 0, 26),
+		teleportHeaderLabel = Kit.Label({
+			Name = "Title",
+			Text = "TELEPORT",
+			Font = Kit.FontHeavy,
+			TextColor3 = Color.Foam,
+			TextSize = TextSize.Caption,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Size = UDim2.new(1, 0, 0, 20),
 			LayoutOrder = 1,
 			Parent = teleportContent,
 		})
-		Kit.Corner(headerStrip, 6)
-		Kit.Gradient(headerStrip, Color3.fromRGB(98, 114, 136), Color3.fromRGB(48, 58, 74))
-		Kit.Stroke(headerStrip, Color3.fromRGB(132, 148, 170), 1.5)
-		Kit.Gloss(headerStrip)
-		teleportHeaderLabel = Kit.Label({
-			Name = "Label",
-			Text = "TELEPORT",
-			Font = Kit.FontHeavy,
-			TextColor3 = Color3.new(1, 1, 1),
-			TextSize = 13,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			Size = UDim2.fromScale(1, 1),
-			ZIndex = headerStrip.ZIndex + 1,
-			Parent = headerStrip,
-		})
-		Kit.TextStroke(teleportHeaderLabel, Theme.PanelDark, 1.3)
+		Kit.TextStroke(teleportHeaderLabel, Color.Ink, 1.3)
 	end
 
-	teleportButtons = Kit.Frame({
-		Name = "Buttons",
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Visible = teleportExpanded,
-		LayoutOrder = 2,
-		Parent = teleportContent,
-	})
-	Kit.List(teleportButtons, Enum.FillDirection.Vertical, 8)
-
 	local quickDestinations = {
-		{ name = "MyPond", label = "My Pond", kind = "MyPond", color = Color3.fromRGB(217, 155, 46) },
-		{ name = "Hub", label = "Player Hub", kind = "Hub", color = Color3.fromRGB(184, 120, 58) },
-		{ name = "Freshwater", label = "Freshwater", kind = "Freshwater", color = Color3.fromRGB(46, 150, 230) },
-		{ name = "Saltwater", label = "The Abyss", kind = "Saltwater", color = Color3.fromRGB(90, 70, 200) },
-		-- Opened by a Tide Reset; until then the server refuses the trip and travelTo
-		-- toasts its message (nothing about the gate is decided here).
-		{ name = "Thermal", label = "Hot Springs", kind = "Thermal", color = Biomes.Get("Thermal").color },
+		{ name = "MyPond", label = "My Pond" },
+		{ name = "Hub", label = "Player Hub" },
+		{ name = "Freshwater", label = "Freshwater" },
+		{ name = "Saltwater", label = "The Abyss" },
+		-- Opened by a Tide Reset: painted Disabled with a lock until then (travelUnlocked), but
+		-- still tappable; the server refuses the trip and travelTo toasts its message.
+		{ name = "Thermal", label = "Hot Springs" },
 	}
-	local teleportBtnHeight = if compact then 42 else 32
+	local listHeight = #quickDestinations * teleportBtnHeight + (#quickDestinations - 1) * Space.S
+
+	if compact then
+		local flyout = Kit.Panel({
+			Name = "TeleportFlyout",
+			AnchorPoint = Vector2.new(1, 0),
+			Size = UDim2.fromOffset(rightWidth, listHeight + teleportPad * 2),
+			Visible = false,
+			Parent = gui,
+		})
+		Kit.Gradient(flyout, Color.Abyss, Color.Ink)
+		Kit.Trim(flyout, Color.Brass)
+		local scroll = Instance.new("ScrollingFrame")
+		scroll.Name = "Buttons"
+		scroll.BackgroundTransparency = 1
+		scroll.BorderSizePixel = 0
+		scroll.Position = UDim2.fromOffset(teleportPad, teleportPad)
+		scroll.Size = UDim2.new(1, -teleportPad * 2, 1, -teleportPad * 2)
+		scroll.CanvasSize = UDim2.new()
+		scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+		scroll.ScrollBarThickness = 6
+		scroll.ScrollBarImageColor3 = Color.Mist
+		scroll.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
+		scroll.Parent = flyout
+		Kit.List(scroll, Enum.FillDirection.Vertical, Space.S)
+		teleportButtons = scroll
+		teleportFlyout = flyout
+
+		-- Beside the right column, top-aligned with the toggle, and capped above the dock tray
+		-- (it scrolls when a short phone cannot show all five).
+		layoutTeleportFlyout = function()
+			local scale = if hudScale and hudScale.Scale > 0 then hudScale.Scale else 1
+			local screenHeight = gui.AbsoluteSize.Y / scale
+			local top = teleportPanel.Position.Y.Offset
+			local available = screenHeight - menuTopFromBottom - stackGap - top
+			local full = listHeight + teleportPad * 2
+			local minimum = teleportBtnHeight + teleportPad * 2
+			flyout.Position = UDim2.new(1, -(rightMargin + rightWidth + stackGap), 0, top)
+			flyout.Size = UDim2.fromOffset(rightWidth, math.clamp(available, minimum, full))
+		end
+		gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutTeleportFlyout)
+		hudScale:GetPropertyChangedSignal("Scale"):Connect(layoutTeleportFlyout)
+	else
+		teleportButtons = Kit.Frame({
+			Name = "Buttons",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Visible = true,
+			LayoutOrder = 2,
+			Parent = teleportContent,
+		})
+		Kit.List(teleportButtons, Enum.FillDirection.Vertical, Space.S)
+	end
+
+	local function setTeleportExpanded(expanded: boolean)
+		teleportExpanded = expanded
+		if teleportFlyout then
+			teleportHeaderLabel.Text = if expanded then "TELEPORT -" else "TELEPORT +"
+			layoutTeleportFlyout()
+			teleportFlyout.Visible = expanded
+		end
+	end
+	if headerBtn then
+		headerBtn.Activated:Connect(function()
+			setTeleportExpanded(not teleportExpanded)
+		end)
+	end
+
+	type GatedDestination = {
+		id: string,
+		text: string,
+		button: TextButton,
+		label: TextLabel,
+		outline: UIStroke,
+		swatch: Frame,
+	}
+	local gated: { GatedDestination } = {}
+	local scrollAllowance = if compact then 8 else 0 -- room for the flyout's scroll bar
 	for index, dest in quickDestinations do
-		local btn = Kit.Button({
+		local btn = Kit.RoleButton({
 			Name = dest.name .. "TeleportButton",
 			Text = "",
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			Size = UDim2.new(1, 0, 0, teleportBtnHeight),
+			Size = UDim2.new(1, -scrollAllowance, 0, teleportBtnHeight),
 			LayoutOrder = index,
 			Parent = teleportButtons,
-		})
-		Kit.Corner(btn, 7)
-		Kit.Gradient(btn, dest.color, dest.color:Lerp(Theme.PanelDark, 0.45))
-		Kit.Stroke(btn, dest.color:Lerp(Color3.new(1, 1, 1), 0.35), 1.5)
-		Kit.Gloss(btn)
-		Kit.HoverScale(btn, 1.04)
+		}, "Lagoon", teleportBtnHeight)
 
+		-- The place is a small swatch on the left; the button itself is navigation (Lagoon).
+		local swatch = Kit.Frame({
+			Name = "Swatch",
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, Space.S, 0.5, 0),
+			Size = UDim2.fromOffset(TELEPORT_DOT, TELEPORT_DOT),
+			BackgroundColor3 = TRAVEL_DOTS[dest.name] or Color.Foam,
+			Active = false,
+			ZIndex = btn.ZIndex + 1,
+			Parent = btn,
+		})
+		Kit.Corner(swatch, TELEPORT_DOT // 2)
+		Kit.Stroke(swatch, Color.Ink, Stroke.Hairline)
+
+		local labelInset = Space.S * 2 + TELEPORT_DOT
 		local lbl = Kit.Label({
 			Name = "Label",
 			Text = dest.label,
 			Font = Kit.FontHeavy,
-			TextColor3 = Color3.new(1, 1, 1),
-			TextSize = 13,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			Size = UDim2.fromScale(1, 1),
+			TextColor3 = Tokens.Role("Lagoon").text,
+			TextSize = TextSize.Caption,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextWrapped = false,
+			Position = UDim2.fromOffset(labelInset, 0),
+			Size = UDim2.new(1, -(labelInset + Space.S), 1, 0),
 			ZIndex = btn.ZIndex + 1,
 			Parent = btn,
 		})
-		Kit.TextStroke(lbl, Theme.PanelDark, 1.3)
+		local outline = Kit.TextStroke(lbl, Tokens.Role("Lagoon").textStroke, 1.3)
 
-		local destKind = dest.kind
+		if Prestige.BiomeLevel(dest.name) > 0 then
+			table.insert(gated, {
+				id = dest.name,
+				text = dest.label,
+				button = btn,
+				label = lbl,
+				outline = outline,
+				swatch = swatch,
+			})
+		end
+
+		local destKind = dest.name
 		btn.Activated:Connect(function()
 			travelTo(destKind)
+			if teleportFlyout then
+				setTeleportExpanded(false) -- a phone flyout closes once a trip is chosen
+			end
 		end)
 	end
 
-	-- Top centre: riveted steel weather banner with flanking warning & siren wings.
+	-- Locked destinations (Hot Springs before Tide 1): Disabled role, lock glyph, dimmed swatch.
+	-- Start() re-runs this when the TideLevel attribute changes.
+	refreshTeleportLocks = function()
+		for _, entry in gated do
+			local open = travelUnlocked(entry.id)
+			local role: Role = if open then "Lagoon" else "Disabled"
+			local style = Tokens.Role(role)
+			Kit.SetRole(entry.button, role)
+			entry.label.Text = if open then entry.text else `{entry.text} {LOCK_GLYPH}`
+			entry.label.TextColor3 = style.text
+			entry.outline.Color = style.textStroke
+			entry.swatch.BackgroundTransparency = if open then 0 else 0.55
+		end
+	end
+	refreshTeleportLocks()
+
+	-- Top centre: driftwood weather chip with flanking warning & siren wings.
 	local centerWidth = if compact then 224 else 300
 	local wingWidth = if compact then 34 else 46
-	local weatherHolder = Kit.Frame({
+	weatherCenterWidth = centerWidth
+	weatherWingWidth = wingWidth
+	weatherHolder = Kit.Frame({
 		Name = "WeatherHolder",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0),
@@ -2585,20 +2962,21 @@ local function build()
 		Visible = false,
 		Parent = weatherHolder,
 	})
-	Kit.Corner(weatherLeftWing, 7)
-	Kit.Gradient(weatherLeftWing, Color3.fromRGB(112, 86, 36), Color3.fromRGB(48, 36, 18))
-	Kit.Stroke(weatherLeftWing, Theme.Brass, 2)
+	Kit.Corner(weatherLeftWing, Radius.S)
+	Kit.Gradient(weatherLeftWing, Color.Driftwood, Color.DriftwoodDark)
+	Kit.Stroke(weatherLeftWing, Color.Brass, Stroke.Rim)
 	local warnIcon = Kit.Label({
 		Text = "⚠",
 		Font = Kit.FontHeavy,
 		TextSize = if compact then 16 else 20,
-		TextColor3 = Theme.Gold,
+		TextColor3 = Color.Brass,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Size = UDim2.fromScale(1, 1),
 		Parent = weatherLeftWing,
 	})
-	Kit.TextStroke(warnIcon, Theme.PanelDark, 2)
+	Kit.TextStroke(warnIcon, Color.Ink, 2)
 
+	-- The siren is an alert: Coral.
 	weatherRightWing = Kit.Frame({
 		Name = "SirenWing",
 		AnchorPoint = Vector2.new(1, 0.5),
@@ -2607,15 +2985,15 @@ local function build()
 		Visible = false,
 		Parent = weatherHolder,
 	})
-	Kit.Corner(weatherRightWing, 7)
-	Kit.Gradient(weatherRightWing, Color3.fromRGB(142, 40, 36), Color3.fromRGB(64, 18, 18))
-	Kit.Stroke(weatherRightWing, Color3.fromRGB(232, 88, 76), 2)
+	Kit.Corner(weatherRightWing, Radius.S)
+	Kit.Gradient(weatherRightWing, Color.Coral, Color.CoralDark)
+	Kit.Stroke(weatherRightWing, Color.Coral:Lerp(Color.Foam, 0.35), Stroke.Rim)
 	weatherSirenGlow = Kit.Frame({
 		Name = "SirenGlow",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(22, 22),
-		BackgroundColor3 = Color3.fromRGB(255, 68, 56),
+		BackgroundColor3 = Color.Coral:Lerp(Color.Foam, 0.2),
 		BackgroundTransparency = 0.2,
 		Parent = weatherRightWing,
 	})
@@ -2628,17 +3006,17 @@ local function build()
 		Size = UDim2.fromScale(1, 1),
 		Parent = weatherRightWing,
 	})
-	Kit.TextStroke(sirenIcon, Theme.PanelDark, 1.5)
+	Kit.TextStroke(sirenIcon, Color.Ink, 1.5)
 
-	local weatherPanel = Kit.Panel({
+	weatherPanel = Kit.Panel({
 		Name = "WeatherPanel",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(centerWidth, 56),
 		Parent = weatherHolder,
 	})
-	Kit.Gradient(weatherPanel, Color3.fromRGB(98, 114, 134), Color3.fromRGB(46, 56, 72))
-	Kit.Trim(weatherPanel, Color3.fromRGB(128, 144, 166))
+	Kit.Gradient(weatherPanel, Color.Driftwood, Color.DriftwoodDark)
+	Kit.Trim(weatherPanel, Color.Brass)
 
 	local weatherInterior = Kit.Frame({
 		Name = "Interior",
@@ -2646,10 +3024,12 @@ local function build()
 		Size = UDim2.new(1, -12, 1, -10),
 		Parent = weatherPanel,
 	})
-	Kit.Corner(weatherInterior, 6)
+	Kit.Corner(weatherInterior, Radius.S)
 	weatherInteriorGradient = Kit.Gradient(weatherInterior, CLEAR_PALETTE.top, CLEAR_PALETTE.bottom)
-	Kit.Stroke(weatherInterior, Theme.PanelDark, 1.5)
+	Kit.Stroke(weatherInterior, Color.Ink, Stroke.Hairline)
 
+	-- Text column between the icon (42 px) and the timer chip.
+	local weatherTextInset = WEATHER_TEXT_INSET
 	weatherIcon = Kit.Label({
 		Text = "",
 		TextSize = 27,
@@ -2661,64 +3041,75 @@ local function build()
 	weatherLabel = Kit.Label({
 		Text = "WEATHER: CLEAR",
 		Font = Kit.FontHeavy,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextSize = if compact then 13 else 17,
+		TextColor3 = Color.Foam,
+		TextSize = if compact then TextSize.Caption else TextSize.Body,
 		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
 		Position = UDim2.fromOffset(42, 10),
-		Size = UDim2.new(1, -92, 0, 22),
+		Size = UDim2.new(1, -weatherTextInset, 0, 22),
 		Parent = weatherInterior,
 	})
-	Kit.TextStroke(weatherLabel, Theme.PanelDark, 1.6)
+	Kit.TextStroke(weatherLabel, Color.Ink, 1.6)
 
+	-- The buff note is long ("STORM-CHARGED & +50% MUTATIONS!"). It stays at Caption (it used
+	-- to shrink to ~6 px on phones); layoutWeatherChip widens the chip to fit it, and wraps it
+	-- onto two lines when even the widest chip is too narrow.
 	weatherNote = Kit.Label({
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = if compact then 10 else 11,
-		TextColor3 = Theme.Gold,
+		TextSize = TextSize.Caption,
+		TextColor3 = Color.Brass,
 		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
 		Position = UDim2.fromOffset(42, 23),
-		Size = UDim2.new(1, -92, 0, 17),
+		Size = UDim2.new(1, -weatherTextInset, 0, 17),
 		Parent = weatherInterior,
 	})
-	Kit.TextStroke(weatherNote, Theme.PanelDark, 1.2)
+	Kit.TextStroke(weatherNote, Color.Ink, 1.2)
 
 	weatherTimer = Kit.Label({
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = 11,
-		TextColor3 = Color3.fromRGB(232, 240, 250),
-		BackgroundColor3 = Theme.PanelDark,
+		TextSize = TextSize.Caption,
+		TextColor3 = Color.Foam,
+		BackgroundColor3 = Color.Ink,
 		BackgroundTransparency = 0.25,
 		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -6, 0.5, 0),
-		Size = UDim2.fromOffset(42, 20),
+		Size = UDim2.fromOffset(WEATHER_TIMER_WIDTH, 20),
 		Visible = false,
 		Parent = weatherInterior,
 	})
-	Kit.Corner(weatherTimer, 5)
-	Kit.Stroke(weatherTimer, Color3.fromRGB(96, 114, 138), 1)
+	Kit.Corner(weatherTimer, Radius.XS)
+	Kit.Stroke(weatherTimer, Color.Shoal, Stroke.Hairline)
 
-	-- Forecast chip ("Storm in ~4 min") just under the weather banner.
+	-- Forecast chip ("Storm in ~4 min") just under the weather banner. It grows to fit its
+	-- text (never truncated) and is at least as wide as before.
 	weatherForecast = Kit.Label({
 		Name = "WeatherForecast",
 		Text = "",
 		Font = Kit.Font,
-		TextSize = if compact then 12 else 13,
-		TextColor3 = Color3.fromRGB(232, 240, 250),
-		BackgroundColor3 = Theme.PanelDark,
+		TextSize = TextSize.Caption,
+		TextColor3 = Color.Foam,
+		BackgroundColor3 = Color.Ink,
 		BackgroundTransparency = 0.2,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
-		TextTruncate = Enum.TextTruncate.AtEnd,
 		AnchorPoint = Vector2.new(0.5, 0),
 		Position = UDim2.new(0.5, 0, 0, topMargin + 60),
-		Size = UDim2.fromOffset(centerWidth - 24, 22),
+		Size = UDim2.fromOffset(0, 22),
+		AutomaticSize = Enum.AutomaticSize.X,
 		Visible = false,
 		Parent = gui,
 	})
-	Kit.Corner(weatherForecast, 6)
-	Kit.Stroke(weatherForecast, Color3.fromRGB(96, 114, 138), 1)
+	Kit.Corner(weatherForecast, Radius.S)
+	Kit.Stroke(weatherForecast, Color.Shoal, Stroke.Hairline)
+	Kit.Padding(weatherForecast, Space.S, 0)
+	local forecastMin = Instance.new("UISizeConstraint")
+	forecastMin.MinSize = Vector2.new(centerWidth - 24, 0)
+	forecastMin.Parent = weatherForecast
 
 	toastHolder = Kit.Frame({
 		BackgroundTransparency = 1,
@@ -2730,41 +3121,43 @@ local function build()
 	local toastLayout = Kit.List(toastHolder, Enum.FillDirection.Vertical, 6)
 	toastLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 
-	-- Bottom left: Focus [E] CAST CTA.
+	-- Bottom left: the [E] CAST CTA, a Kelp lip button ("go") with a brass rope border.
 	-- On touch screens the bottom-left corner belongs to the thumbstick, so the cast
 	-- button moves to the right, above the jump button, where the thumb already is.
-	castButton = Kit.Button({
+	local castSize = if compact then Vector2.new(172, 52) else Vector2.new(244, 68)
+	castButton = Kit.RoleButton({
 		Name = "CastButton",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		AnchorPoint = if compact then Vector2.new(1, 1) else Vector2.new(0, 1),
 		Position = if compact
 			then UDim2.new(1, -rightMargin, 1, -Kit.Compact.JumpClearance)
 			else UDim2.new(0, 20, 1, -50),
-		Size = if compact then UDim2.fromOffset(172, 52) else UDim2.fromOffset(244, 68),
+		Size = UDim2.fromOffset(castSize.X, castSize.Y),
 		Parent = gui,
-	})
-	Kit.Corner(castButton, 11)
-	local finish = Kit.Gradient(castButton, Color3.fromRGB(96, 232, 92), Color3.fromRGB(22, 146, 56))
-	Kit.Trim(castButton, Theme.Gold)
-	Kit.Gloss(castButton)
-	Kit.HoverScale(castButton, 1.04)
+	}, "Kelp")
+	setCorner(castButton, Radius.M)
+	-- The title gets its own box above the lip (below), so drop Kit's lip padding: it would
+	-- also shift the bottom rope braid and the loadout label hanging under the button.
+	local castLipPadding = castButton:FindFirstChild("LipPadding")
+	if castLipPadding then
+		castLipPadding:Destroy()
+	end
 
-	-- Braided gold rope accents along top & bottom rims + inner emerald highlight rim
+	-- Braided brass rope along the top & bottom rims + an inner highlight rim.
 	for _, isTop in { true, false } do
 		local ropeBar = Kit.Frame({
 			Name = if isTop then "TopGoldBraid" else "BottomGoldBraid",
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, if isTop then 0 else 1),
 			Size = UDim2.new(1, -28, 0, 5),
-			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundColor3 = WHITE,
 			Active = false,
 			ZIndex = castButton.ZIndex + 1,
 			Parent = castButton,
 		})
 		Kit.Corner(ropeBar, 3)
-		Kit.Gradient(ropeBar, Color3.fromRGB(255, 236, 138), Color3.fromRGB(186, 124, 28))
-		Kit.Stroke(ropeBar, Color3.fromRGB(64, 38, 12), 1)
+		Kit.Gradient(ropeBar, Color.Brass:Lerp(Color.Foam, 0.4), Color.BrassDark)
+		Kit.Stroke(ropeBar, Color.DriftwoodDark, 1)
 	end
 
 	local castInnerRim = Kit.Frame({
@@ -2776,87 +3169,86 @@ local function build()
 		ZIndex = castButton.ZIndex + 1,
 		Parent = castButton,
 	})
-	Kit.Corner(castInnerRim, 8)
-	local castInnerStroke = Kit.Stroke(castInnerRim, Color3.fromRGB(174, 255, 186), 1.5)
+	Kit.Corner(castInnerRim, Radius.S)
+	local castInnerStroke = Kit.Stroke(castInnerRim, Color.Kelp:Lerp(Color.Foam, 0.55), Stroke.Hairline)
 	castInnerStroke.Transparency = 0.22
-
-	if not compact then
-		local focusLabel = Kit.Label({
-			Name = "FocusLabel",
-			Text = "Focus",
-			Font = Kit.FontHeavy,
-			TextColor3 = Theme.Text,
-			TextSize = 16,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			AnchorPoint = Vector2.new(0.5, 1),
-			Position = UDim2.new(0.5, 0, 0, -6),
-			Size = UDim2.new(1, 0, 0, 20),
-			Active = false,
-			Parent = castButton,
-		})
-		Kit.TextStroke(focusLabel, Theme.PanelDark, 1.5)
-	end
 
 	local castTitle = Kit.Label({
 		Name = "Title",
 		Text = if compact then "CAST" else "[E] CAST",
 		Font = Kit.FontHeavy,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextSize = if compact then 27 else 36,
+		TextColor3 = Tokens.Role("Kelp").text,
+		TextSize = if compact then TextSize.Number else CAST_TITLE_DESKTOP,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.fromScale(1, 1),
+		TextWrapped = false,
+		Size = UDim2.fromScale(1, 1 - Tokens.LipShare),
 		ZIndex = castButton.ZIndex + 2,
 		Parent = castButton,
 	})
-	Kit.TextStroke(castTitle, Color3.fromRGB(12, 42, 18), 2.2)
+	Kit.TextStroke(castTitle, Color.Ink, 2.2)
 
+	-- Rod and bait loadout under the button. It grows to fit (never truncated): rightwards
+	-- from the left-anchored desktop button, leftwards from the right-anchored compact one.
 	castSubLabel = Kit.Label({
 		Text = "",
 		Font = Kit.Font,
-		TextColor3 = Color3.fromRGB(238, 242, 248),
-		TextSize = 13,
-		Position = UDim2.new(0, 2, 1, 6),
+		TextColor3 = Color.Foam,
+		TextSize = TextSize.Caption,
+		AnchorPoint = if compact then Vector2.new(1, 0) else Vector2.new(0, 0),
+		Position = if compact then UDim2.new(1, -2, 1, 6) else UDim2.new(0, 2, 1, 6),
 		BackgroundTransparency = 0.08,
-		BackgroundColor3 = Theme.PanelDark,
+		BackgroundColor3 = Color.Ink,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.new(1, -4, 0, 24),
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.fromOffset(0, 24),
+		AutomaticSize = Enum.AutomaticSize.X,
 		TextWrapped = false,
 		Parent = castButton,
 	})
 	castSubLabel.TextStrokeTransparency = 1
-	Kit.Corner(castSubLabel, 6)
-	castSubStroke = Kit.Stroke(castSubLabel, Color3.fromRGB(78, 92, 112), 1.5)
+	Kit.Corner(castSubLabel, Radius.S)
+	Kit.Padding(castSubLabel, Space.S, 0)
+	castSubStroke = Kit.Stroke(castSubLabel, Color.Shoal, Stroke.Hairline)
+	local castSubMin = Instance.new("UISizeConstraint")
+	castSubMin.MinSize = Vector2.new(castSize.X - 4, 0)
+	castSubMin.Parent = castSubLabel
+
+	-- Idle = Kelp (go), Waiting = Coral (cancel), Biting = Disabled while the reel runs, and
+	-- Disabled while a panel tab is open (the press is ignored then, so a bright "go" lied).
+	local function paintCast(role: Role)
+		Kit.SetRole(castButton, role)
+		local style = Tokens.Role(role)
+		castTitle.TextColor3 = style.text
+		castInnerStroke.Color = style.face:Lerp(Color.Foam, 0.55)
+		castInnerStroke.Transparency = if role == "Disabled" then 0.52 else 0.22
+	end
 
 	local function refreshCast()
 		local state = player:GetAttribute("FishingState")
-		if state == "Waiting" then
-			castButton.Interactable = true
-			finish.Enabled = true
-			finish.Color = ColorSequence.new(Color3.fromRGB(242, 159, 56), Color3.fromRGB(184, 90, 24))
-			castInnerStroke.Color = Color3.fromRGB(255, 212, 148)
-			castInnerStroke.Transparency = 0.22
-			castButton.BackgroundColor3 = Color3.new(1, 1, 1)
-			castTitle.Text = if compact then "CANCEL" else "[E] CANCEL"
-		elseif state == "Biting" then
+		local castText = if compact then "CAST" else "[E] CAST"
+		local cancelText = if compact then "CANCEL" else "[E] CANCEL"
+		if state == "Biting" then
 			castButton.Interactable = false
-			finish.Enabled = false
-			castInnerStroke.Color = Color3.fromRGB(168, 182, 198)
-			castInnerStroke.Transparency = 0.52
-			castButton.BackgroundColor3 = Theme.PanelLight
+			paintCast("Disabled")
 			castTitle.Text = "REELING"
+		elseif currentTab ~= nil then
+			-- The panel swallows the press (cast or cancel), so the button says so.
+			castButton.Interactable = false
+			paintCast("Disabled")
+			castTitle.Text = if state == "Waiting" then cancelText else castText
+		elseif state == "Waiting" then
+			castButton.Interactable = true
+			paintCast("Coral")
+			castTitle.Text = cancelText
 		else
 			castButton.Interactable = true
-			finish.Enabled = true
-			finish.Color = ColorSequence.new(Color3.fromRGB(96, 232, 92), Color3.fromRGB(22, 146, 56))
-			castInnerStroke.Color = Color3.fromRGB(174, 255, 186)
-			castInnerStroke.Transparency = 0.22
-			castButton.BackgroundColor3 = Color3.new(1, 1, 1)
+			paintCast("Kelp")
 			castTitle.Text = if compact then "CAST" else "[E] CAST"
 		end
 	end
 	refreshCast()
 	player:GetAttributeChangedSignal("FishingState"):Connect(refreshCast)
+	-- OpenTab / ClosePanel set ActiveTab after currentTab, so this sees the new state.
+	gui:GetAttributeChangedSignal("ActiveTab"):Connect(refreshCast)
 	castButton.Activated:Connect(function()
 		local callback = HUDController.OnCastPressed
 		if callback and not currentTab then
@@ -2864,23 +3256,58 @@ local function build()
 		end
 	end)
 
-	-- Bottom centre: riveted navy-steel Navigation Tray with 6 illustrated tiles.
-	local menuButtonWidth = if compact then 52 else 74
+	-- Bottom centre: Navigation Tray, an Abyss panel with brass trim and 7 illustrated tiles.
+	-- Labels sit at the Caption floor on both layouts. Phones get short labels on fixed 52 px
+	-- tiles (the six must fit between the thumbstick and jump); desktop tiles grow to fit the
+	-- longest full label. (Was: one size fitted down to 9 for every tile, which "SETTINGS"
+	-- dragged to ~6.5 px on a phone.)
+	local dockTitles: { [string]: string } = if compact
+		then {
+			Backpack = "BAG",
+			Rods = "RODS",
+			Baits = "BAIT",
+			Pond = "POND",
+			Index = "INDEX",
+			Shop = "SHOP",
+			Tide = "TIDE",
+		}
+		else {
+			Backpack = "BACKPACK",
+			Rods = "RODS",
+			Baits = "BAITS",
+			Pond = "MY POND",
+			Index = "INDEX",
+			Shop = "SHOP",
+			Tide = "TIDE",
+		}
+	-- The Settings tile shows only its icon on phones.
+	local settingsTitle = if compact then "" else "SETTINGS"
+	local tileTextSize = TextSize.Caption
+	local menuButtonWidth = TRAY_TILE_COMPACT
+	if not compact then
+		local widest = textWidth(settingsTitle, tileTextSize, Kit.FontHeavy)
+		for _, title in dockTitles do
+			widest = math.max(widest, textWidth(title, tileTextSize, Kit.FontHeavy))
+		end
+		menuButtonWidth = math.max(TRAY_TILE_DESKTOP, math.ceil(widest) + Space.S)
+	end
 	local menuGap = if compact then 5 else 8
 	local menuPadX = if compact then 8 else 12
 	local menuPadY = if compact then 6 else 9
 	local menuWidth = #TAB_ORDER * menuButtonWidth + (#TAB_ORDER - 1) * menuGap + menuPadX * 2
+	local menuBottom = if compact then 12 else 18
+	local menuHeight = if compact then 68 else 92
+	menuTopFromBottom = menuBottom + menuHeight
 	local menu = Kit.Panel({
 		Name = "Menu",
 		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, if compact then -12 else -18),
+		Position = UDim2.new(0.5, 0, 1, -menuBottom),
 		-- Narrower buttons in compact mode so all 6 tiles fit cleanly between thumbstick and jump button.
-		Size = UDim2.fromOffset(menuWidth, if compact then 68 else 92),
+		Size = UDim2.fromOffset(menuWidth, menuHeight),
 		Parent = gui,
 	})
-	Kit.Corner(menu, 12)
-	Kit.Gradient(menu, Color3.fromRGB(48, 60, 78), Theme.PanelDark)
-	Kit.Trim(menu, Color3.fromRGB(114, 130, 152))
+	Kit.Gradient(menu, Color.Abyss, Color.Ink)
+	Kit.Trim(menu, Color.Brass)
 
 	local trayButtons = Kit.Frame({
 		Name = "Buttons",
@@ -2891,43 +3318,56 @@ local function build()
 	Kit.Padding(trayButtons, menuPadX, menuPadY)
 	Kit.List(trayButtons, Enum.FillDirection.Horizontal, menuGap)
 
-	local tileTopColors = {
-		Color3.fromRGB(168, 112, 70), -- Backpack (warm leather)
-		Color3.fromRGB(64, 136, 186), -- Rods (ocean blue)
-		Color3.fromRGB(186, 116, 62), -- Baits (amber earth)
-		Color3.fromRGB(66, 162, 92), -- My Pond (lush green)
-		Color3.fromRGB(58, 132, 156), -- Index (nautical logbook teal)
-		Color3.fromRGB(172, 96, 66), -- Shop (market stall)
+	-- Each tile wears a hue the world teaches (reports/Reel It In UI redesign.md, "HUD: four
+	-- always-on things"): Backpack the Appraiser's driftwood amber, Rods ocean Lagoon, Baits
+	-- the bait stall's Kelp, My Pond pond-water teal, Index logbook parchment, Shop Sun
+	-- (it is where Gold is spent). Tiles are navigation, so a hue names the place.
+	local tileHues: { [string]: Color3 } = {
+		Backpack = Color.Driftwood,
+		Rods = Color.Lagoon,
+		Baits = Color.Kelp,
+		Pond = Color.Kelp:Lerp(Color.Lagoon, 0.5),
+		Index = Color.Foam:Lerp(Color.Driftwood, 0.55),
+		Shop = Color.Sun, -- the Shop spends Gold (Sun = Gold); was the Epic purple, which read as a rarity
+		Tide = Color.Pearl, -- Pearl is the Tide Reset's own colour
 	}
-	local dockTitles: { [string]: string } = {
-		Backpack = "BACKPACK",
-		Rods = "RODS",
-		Baits = "BAITS",
-		Pond = "MY POND",
-		Index = "INDEX",
-		Shop = "SHOP",
-	}
+	-- Count badges ("12/30") at Caption, 20 tall. Desktop: top-right of the tile, widened if
+	-- the sample needs it. Phones: centred on the tile's top edge, nearly the tile's width, in
+	-- the narrower bold body font if the heavy one would not fit.
+	local badgeSample = "88/88"
+	local badgeFont = Kit.FontHeavy
+	local badgeNeed = math.ceil(textWidth(badgeSample, TextSize.Caption, badgeFont)) + Space.S
+	local compactBadgeMax = menuButtonWidth - Space.XS
+	if compact and badgeNeed > compactBadgeMax then
+		badgeFont = Kit.Font
+		badgeNeed = math.ceil(textWidth(badgeSample, TextSize.Caption, badgeFont)) + Space.S
+	end
+	local badgeWidth = if compact
+		then math.min(compactBadgeMax, math.max(TRAY_BADGE_HEIGHT * 2, badgeNeed))
+		else math.max(TRAY_BADGE_WIDTH, badgeNeed)
+
 	for index, tabName in TAB_ORDER do
 		local button = Kit.Button({
 			Name = tabName .. "Button", -- stable names so playtests can click by path
 			Text = "",
-			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundColor3 = WHITE,
 			Size = UDim2.new(0, menuButtonWidth, 1, 0),
 			LayoutOrder = index,
 			Parent = trayButtons,
 		})
-		Kit.Corner(button, 10)
-		local color = tileTopColors[index]
-		Kit.Gradient(button, color, color:Lerp(Theme.PanelDark, 0.72))
-		local baseRim = color:Lerp(Color3.new(1, 1, 1), 0.32)
-		local rim = Kit.Stroke(button, baseRim, 1.5)
+		setCorner(button, Radius.M)
+		local color = tileHues[tabName] or Color.Shoal
+		Kit.Gradient(button, color, color:Lerp(Color.Ink, 0.72))
+		local baseRim = color:Lerp(Color.Foam, 0.32)
+		local rim = Kit.Stroke(button, baseRim, Stroke.Hairline)
 		Kit.Gloss(button)
 		Kit.HoverScale(button, 1.05)
 
+		-- The open tab's tile gets the brass active-tab rim.
 		gui:GetAttributeChangedSignal("ActiveTab"):Connect(function()
 			local active = gui:GetAttribute("ActiveTab") == tabName
-			rim.Color = if active then Theme.Gold else baseRim
-			rim.Thickness = if active then 3 else 1.5
+			rim.Color = if active then Color.Brass else baseRim
+			rim.Thickness = if active then Stroke.Rim else Stroke.Hairline
 		end)
 
 		local art = Kit.Frame({
@@ -2943,37 +3383,51 @@ local function build()
 		local tileLabel = Kit.Label({
 			Text = dockTitles[tabName] or TABS[tabName].title,
 			Font = Kit.FontHeavy,
-			TextColor3 = Color3.new(1, 1, 1),
-			TextSize = if compact then 9 else 11,
+			TextColor3 = Color.Foam,
+			TextSize = tileTextSize,
 			TextXAlignment = Enum.TextXAlignment.Center,
+			TextWrapped = false,
 			AnchorPoint = Vector2.new(0, 1),
 			Position = UDim2.new(0, 0, 1, -1),
 			Size = UDim2.new(1, 0, 0, if compact then 16 else 20),
 			Parent = button,
 		})
-		Kit.TextStroke(tileLabel, Theme.PanelDark, 1.2)
+		Kit.TextStroke(tileLabel, Color.Ink, 1.2)
 
 		if tabName == "Backpack" or tabName == "Pond" or tabName == "Index" then
+			-- Counter pill: neutral information, always Deep (refreshFromState sets the text).
 			local badge = Kit.Label({
 				Text = "…",
-				TextSize = if compact then 9 else 11,
-				Font = Kit.FontHeavy,
-				TextColor3 = Color3.new(1, 1, 1),
+				TextSize = TextSize.Caption,
+				Font = badgeFont,
+				TextColor3 = Color.Foam,
 				TextXAlignment = Enum.TextXAlignment.Center,
-				AnchorPoint = Vector2.new(1, 0),
-				Position = UDim2.new(1, 4, 0, -4),
-				Size = UDim2.fromOffset(if compact then 30 else 36, if compact then 15 else 17),
-				BackgroundColor3 = if tabName == "Index"
-					then Color3.fromRGB(42, 108, 178)
-					else Color3.fromRGB(48, 66, 92),
+				TextWrapped = false,
+				AnchorPoint = if compact then Vector2.new(0.5, 0.5) else Vector2.new(1, 0),
+				Position = if compact then UDim2.fromScale(0.5, 0) else UDim2.new(1, 4, 0, -4),
+				Size = UDim2.fromOffset(badgeWidth, TRAY_BADGE_HEIGHT),
+				BackgroundColor3 = Color.Deep,
 				BackgroundTransparency = 0,
 				ZIndex = button.ZIndex + 2,
 				Parent = button,
 			})
-			Kit.Corner(badge, 8)
-			Kit.Stroke(badge, Theme.PanelDark, 1.5)
-			Kit.TextStroke(badge, Theme.PanelDark, 1.1)
+			Kit.Corner(badge, Radius.S)
+			Kit.Stroke(badge, Color.Ink, Stroke.Hairline)
+			Kit.TextStroke(badge, Color.Ink, 1.1)
 			menuLabels[tabName] = badge
+		end
+		if tabName == "Backpack" or tabName == "Index" then
+			-- The Coral "look here" dot, apart from the count. Desktop: just left of this tile's
+			-- own count chip (chip right edge at +4, 20 tall, top at -4), so it reads as this
+			-- tile's alert; top-left sat beside the neighbouring tile's overhanging chip.
+			-- Phones: at the left edge under the count chip.
+			local dot = Kit.Badge(button, "!")
+			dot.Name = "AlertDot"
+			dot.Position = if compact
+				then UDim2.new(0, Space.XS, 0.45, 0)
+				else UDim2.new(1, 4 - badgeWidth - Space.XS - 10, 0, -4 + TRAY_BADGE_HEIGHT / 2)
+			dot.Visible = false
+			alertDots[tabName] = dot
 		end
 		button.Activated:Connect(function()
 			if currentTab == tabName then
@@ -2984,7 +3438,7 @@ local function build()
 		end)
 	end
 
-	-- Bottom-right: riveted Settings dock tile matching the bottom Navigation Tray style.
+	-- Bottom-right: Settings dock tile matching the bottom Navigation Tray style.
 	-- On compact touch devices, sits directly to the right of the bottom Navigation Tray so it
 	-- stays cleanly clear of the Jump button, Cast button, and right-hand Teleport stack.
 	local settingsDockW = menuButtonWidth + menuPadX * 2
@@ -2998,9 +3452,8 @@ local function build()
 		Size = UDim2.fromOffset(settingsDockW, settingsDockH),
 		Parent = gui,
 	})
-	Kit.Corner(settingsDock, 12)
-	Kit.Gradient(settingsDock, Color3.fromRGB(48, 60, 78), Theme.PanelDark)
-	Kit.Trim(settingsDock, Color3.fromRGB(114, 130, 152))
+	Kit.Gradient(settingsDock, Color.Abyss, Color.Ink)
+	Kit.Trim(settingsDock, Color.Brass)
 
 	local settingsDockInner = Kit.Frame({
 		Name = "Inner",
@@ -3010,42 +3463,45 @@ local function build()
 	})
 	Kit.Padding(settingsDockInner, menuPadX, menuPadY)
 
-	local settingsDockColor = Color3.fromRGB(96, 114, 140)
+	local settingsDockColor = Color.Shoal
 	local settingsDockButton = Kit.Button({
 		Name = "SettingsButton",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		Size = UDim2.fromScale(1, 1),
 		Parent = settingsDockInner,
 	})
-	Kit.Corner(settingsDockButton, 10)
-	Kit.Gradient(settingsDockButton, settingsDockColor, settingsDockColor:Lerp(Theme.PanelDark, 0.72))
-	Kit.Stroke(settingsDockButton, settingsDockColor:Lerp(Color3.new(1, 1, 1), 0.34), 1.5)
+	setCorner(settingsDockButton, Radius.M)
+	Kit.Gradient(settingsDockButton, settingsDockColor, settingsDockColor:Lerp(Color.Ink, 0.72))
+	Kit.Stroke(settingsDockButton, settingsDockColor:Lerp(Color.Foam, 0.34), Stroke.Hairline)
 	Kit.Gloss(settingsDockButton)
 	Kit.HoverScale(settingsDockButton, 1.05)
 
 	local settingsArt = Kit.Frame({
 		Name = "Art",
 		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 2),
+		-- Icon only on phones (no label), so it centres in the tile.
+		AnchorPoint = if compact then Vector2.new(0.5, 0.5) else Vector2.new(0.5, 0),
+		Position = if compact then UDim2.fromScale(0.5, 0.5) else UDim2.new(0.5, 0, 0, 2),
 		Size = UDim2.fromOffset(if compact then 34 else 50, if compact then 34 else 50),
 		Parent = settingsDockButton,
 	})
 	DockArt.Draw(settingsArt, "Settings")
 
 	local settingsDockLabel = Kit.Label({
-		Text = "SETTINGS",
+		Text = settingsTitle,
 		Font = Kit.FontHeavy,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextSize = if compact then 9 else 11,
+		TextColor3 = Color.Foam,
+		TextSize = tileTextSize,
 		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
 		AnchorPoint = Vector2.new(0, 1),
 		Position = UDim2.new(0, 0, 1, -1),
 		Size = UDim2.new(1, 0, 0, if compact then 16 else 20),
+		Visible = settingsTitle ~= "",
 		Parent = settingsDockButton,
 	})
-	Kit.TextStroke(settingsDockLabel, Theme.PanelDark, 1.2)
+	Kit.TextStroke(settingsDockLabel, Color.Ink, 1.2)
 	settingsDockButton.Activated:Connect(function()
 		if settingsModal and settingsModal.IsOpen() then
 			settingsModal.Close()
@@ -3083,6 +3539,18 @@ local function build()
 	})
 	guideModal = GuideModal.Create(gui, HUDController.Toast)
 	oddsModal = OddsModal.Create(gui)
+	pondFullModal = PondFullModal.Create(gui, {
+		unlockSlot = function()
+			request("BuySlot", function()
+				HUDController.Toast("Pond slot unlocked! Place your catch from the Backpack.", "good")
+			end)
+		end,
+		buyPass = StorePage.Buy,
+		managePond = function()
+			HUDController.OpenTab("Pond")
+		end,
+		priceFor = StorePage.PriceFor,
+	})
 	StorePage.SetHandlers({
 		toast = HUDController.Toast,
 		refresh = function()
@@ -3132,7 +3600,7 @@ local function onPromptTriggered(prompt: ProximityPrompt)
 					FloatingText.Spawn(
 						hrp.Position + Vector3.new(0, 3.5, 0),
 						`+{math.floor(PondConfig.Blessing.LuckBonus * 100 + 0.5)}% LUCK!`,
-						Color3.fromRGB(130, 255, 190),
+						Color.Kelp:Lerp(Color.Foam, 0.3),
 						1.1
 					)
 				end
@@ -3157,6 +3625,13 @@ function HUDController.Start()
 	player:GetAttributeChangedSignal("Gold"):Connect(refreshGold)
 	player:GetAttributeChangedSignal("GoldPerSec"):Connect(refreshGold)
 	player:GetAttributeChangedSignal("FriendBonusPct"):Connect(refreshBuffs)
+	-- A Tide Reset opens the Hot Springs: unlock its teleport button and Travel row.
+	player:GetAttributeChangedSignal("TideLevel"):Connect(function()
+		refreshTeleportLocks()
+		if currentTab == "Travel" then
+			refreshPanel()
+		end
+	end)
 	Workspace:GetAttributeChangedSignal("Weather"):Connect(refreshWeather)
 	Workspace:GetAttributeChangedSignal("WeatherEndsAt"):Connect(function()
 		refreshWeatherTimer()
@@ -3195,6 +3670,11 @@ function HUDController.Start()
 			return
 		end
 		if input.KeyCode == Enum.KeyCode.Escape then
+			-- A pop-up (Odds, Guide, Settings, Pond Full) closes itself on Escape through the
+			-- Modal shell; only the top layer closes, so the panel under it stays open.
+			if Modal.IsAnyOpen() then
+				return
+			end
 			if
 				currentTab ~= nil
 				or (guideModal and guideModal.IsOpen())
@@ -3220,6 +3700,8 @@ function HUDController.Start()
 			tabIndex = 5
 		elseif input.KeyCode == Enum.KeyCode.Six then
 			tabIndex = 6
+		elseif input.KeyCode == Enum.KeyCode.Seven then
+			tabIndex = 7
 		end
 		if tabIndex then
 			local targetTab = TAB_ORDER[tabIndex]
@@ -3255,6 +3737,41 @@ function HUDController.Start()
 			end
 		end
 	end)
+end
+
+-- Places a backpack creature in the first free pond slot (catch card "Place now" and the
+-- Backpack's Place). Yields. A full pond opens the Pond Full pop-up (next Gold slot, Robux
+-- pond passes, swap a fish out) instead of failing with a toast. Returns true if placed.
+function HUDController.PlaceCreature(uid: string): boolean
+	local snapshot = ClientState.Snapshot
+	if not snapshot then
+		return false
+	end
+	local slot = firstEmptySlot(snapshot)
+	if not slot then
+		if pondFullModal then
+			pondFullModal.Open(snapshot)
+		end
+		return false
+	end
+	local response = Net.Invoke("PondPlace", uid, slot)
+	if not response.ok then
+		HUDController.Toast(tostring(response.error or "Couldn't place that creature."), "bad")
+		return false
+	end
+	HUDController.Toast("Placed in your pond!", "good")
+	return true
+end
+
+-- Whether the pond has a free slot right now (the catch card labels its button from this).
+function HUDController.HasFreePondSlot(): boolean
+	local snapshot = ClientState.Snapshot
+	return snapshot ~= nil and firstEmptySlot(snapshot) ~= nil
+end
+
+-- The Daily claim + Guide (?) row, for the left column (SidebarController.MountUtility).
+function HUDController.GetUtilityRow(): Frame
+	return utilityRowFrame :: Frame
 end
 
 return HUDController

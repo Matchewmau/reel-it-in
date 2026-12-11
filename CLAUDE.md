@@ -37,7 +37,7 @@ src/shared  -> ReplicatedStorage.Shared
   Net.luau             The only place remotes are declared, created and looked up
   Config/              Rarities, Creatures, Mutations, Rods, Baits, Weather, PondConfig, Travel, Quests,
                        MutationIndex, ReelProfiles, ReelMastery, LiveEvents, DailyRewards, Social, CastPose, Audio,
-                       Prestige (Tide Reset), Seasons (rotating species), Biomes, Monetization, Performance
+                       Prestige (Tide Reset), Seasons (rotating species), Biomes, Monetization, Performance, Admin (who may use `/admin`)
   Util/                Weighted (RNG picks), Format (display strings)
 src/server  -> ServerScriptService.Server   (init.server.luau = bootstrap only)
   Services/            DataService, WeatherService, PondService, FishingService, GachaService,
@@ -52,7 +52,8 @@ src/server  -> ServerScriptService.Server   (init.server.luau = bootstrap only)
                        AnalyticsBridgeService (GameEvents -> AnalyticsService funnel/economy/custom events),
                        PrestigeService (Tide Reset, Pearl upgrades, biome unlocks), MonetizationService (the only
                        ProcessReceipt; passes, Club, rewarded ad, PolicyService gate, rod finishes),
-                       DevService (Studio-only QA commands; never active in a live game)
+                       DevService (QA commands: the Studio-only DevCommand remote, and DevService.Run for
+                       AdminService), AdminService (owner-only `/admin` chat commands, live servers too)
   Util/                RateLimiter, GameEvents (server-side gameplay event bus, incl. AutoSell)
 src/client  -> StarterPlayer.StarterPlayerScripts.Client   (init.client.luau = bootstrap only)
   ClientState.luau     Read-only mirror of server state; controllers subscribe here
@@ -60,14 +61,19 @@ src/client  -> StarterPlayer.StarterPlayerScripts.Client   (init.client.luau = b
   Controllers/         HUDController, ReelController, PondVisualController,
                        FishingVisualController (rods, line, bobber, splashes for every player),
                        HoldVisualController (creatures carried in hand), AmbientController (map decor motion),
-                       SidebarController (Active Quests + Server Best Catches panels),
+                       SidebarController (left column: QUESTS button with dailies "n/3" + Coral done-since-opened
+                       badge, trophy, Daily claim + guide row, pinned guide / next-goal card; the Quests pop-up
+                       holds Guide (chain dots + step), Next Goals, Daily Quests; `HudQuestsMode` "Sidebar" docks
+                       the same sections open in the column instead),
                        GachaRevealController (pull reveal animation),
-                       LeaderboardController (all-time boards + Friends filter for Heaviest),
+                       LeaderboardController (all-time boards + Friends filter for Heaviest, This Server tab = Server Best Catches),
                        LiveEventController (live-event / next-update chip), SocialController (spectacle, ride-along,
                        storm-summon pills, opt-in card, launchData routing), CastPoseController (procedural cast/reel
                        body pose for every player, from FishingState), AudioController (Sound SFX + Audio API music)
-  UI/                  Kit (UI builders + theme), ModelPreview (3D item icons: creature / rod / bait),
-                       ManagementPanel, TidePage, StorePage (Robux store), OddsModal (odds + pity for random items)
+  UI/                  Kit (UI builders + theme), Tokens (lagoon palette, roles, type/space/motion scales), ModelPreview (3D item icons: creature / rod / bait),
+                       ManagementPanel, TidePage, StorePage (Robux store), OddsModal (odds + pity for random items),
+                       CatchOdds (catch-odds sheet data for OddsModal, from the GetCatchOdds response),
+                       PondFullModal (no free slot: next Gold slot, Robux pond passes, swap a fish)
   Visual/              CreatureModel (the one creature factory: species + weight + mutation -> model),
                        Effects (blocky splashes, bursts, line snap), PlaceholderRig (stand-in when art is missing),
                        Lod (low-end profile, Low VFX, frustum test, streaming-safe lookups)
@@ -84,6 +90,8 @@ tools/                 NOT synced by Rojo
   studio/dryrun*.luau  Run the builders headlessly and check the contracts below
                        (dryrun = map + creatures, dryrun_gear, dryrun_environment)
   studio/mcp_call.py   Fallback stdio client for the Studio MCP server (see "Studio MCP workflow")
+  studio/RenderRodIcon.luau  Temporary photo rig for rod-finish icons (run in Edit mode, then `_G.RodIconCleanup()`)
+  publish/make_icons.py      Builds the 512 px Creator Hub icons; the upload guide is `assets/publish/README.md`
 .agents/               Cloned agency-agents personas (git-ignored; not part of the game)
 ```
 
@@ -106,9 +114,12 @@ How to verify a change in a playtest (this is the expected bar for "done"):
 2. Start play, read the console, and require `[ReelItIn] Server ready` with no script errors.
 3. Exercise the real remotes from the **Client** datamodel (`require(ReplicatedStorage.Shared.Net).Invoke(...)`), including bad input and cheat attempts, and assert on the responses.
 4. Use `Net.Invoke("DevCommand", ...)` (see `DevService.luau`) to set up state: `GrantCreature`, `GrantGold`, `SetSlots`, `ClearPond`, `SetWeather`, `SetClock`, `SetTide`, `SetPolicy`, `SetEntitlement`, `Receipt`, `SetOffline`. Space calls by the remote's rate limit (`TideReset` allows one per 5 s) or the test sees "Slow down!" instead of the real answer. Code run through MCP has its own `require` cache, so it cannot reach live service state directly; go through remotes.
+   The same commands (except the Robux ones) run from chat as `/admin ...`; see "Admin commands" below.
 5. Screenshot what a player would see, then stop play. Known gap: `screen_capture` does not draw
    `AlwaysOnTop` BillboardGuis (pond owner markers, the bite "!"). Check their layout with
    `AlwaysOnTop` temporarily off, and their properties from the Client datamodel.
+
+**Admin commands (live servers too).** Type `/admin help` in chat. `gold 1m`, `fish AbyssalAngler 8 Golden 1`, `slots 5`, `clearpond`, `weather Storm 300`, `clock 20`, `tide 1 50`, `offline 5000`; add `@name` to act on another player in the server. Admins are decided on the server by `Config/Admin.luau`: the experience owner (user-owned: `CreatorId`; group-owned: role rank >= `GroupMinRank`), `Admin.UserIds`, and everyone in Studio. Live runs are limited to `Admin.LiveCommands` (no faked receipts, passes or policy), live Gold grants do not count as earned (no Gold Earned board, no Tide Pearls), each use prints `[Admin] ...` to the server log, Gold grants fire `AdminGrant` (Economy SKU `AdminGrant`), and the affected player gets a toast. Needs `TextChatService` chat.
 
 **Rebuilding the place from scratch.** Everything built through MCP is reproducible; run these in Edit mode, in order: `BuildGreybox` (wipes and rebuilds `Workspace.Map`, including `Map.Decor`), `BuildEnvironment`, `BuildCreatures`, `BuildAbyssalAngler`, `BuildGear`, `ApplyStreaming`. Then save the place in Studio: MCP-built instances exist only in the open session until it is saved.
 
@@ -194,8 +205,10 @@ Game code finds world content by these names and attributes. Change both sides t
 | Player `leaderstats` (`Best Catch` NumberValue kg, `Gold Earned` IntValue) | maintained by LeaderboardService for the built-in player list | Roblox player list |
 | Workspace attributes `LiveEvent`, `LiveEventEndsAt`, `LiveEventKind`, `LiveEventSpecies`, `LiveEventBait`, `LiveEventNext`, `LiveEventNextAt`, `LiveLuck`, `LiveGold`, `LiveMutation`, `NextUpdateAt` | set by LiveConfigService from ConfigService (`EventCalendar`, `UpdateSchedule`); nil = none; server time | LiveEventController |
 | Workspace `WeatherEvent`, `StormSummonReadyAt` | source of the running weather event (nil on the normal chain); next co-op summon time. Weather events go through `WeatherService.StartEvent(id, seconds, source)` (priority Dev > LiveEvent/UpdateBoost > others) and keep `WeatherNext` true | WeatherService, CoopService, SocialController |
+| Player attribute `HudQuestsMode` (`"Popup"` / `"Sidebar"`) | set once per session by LiveConfigService from the ConfigService key `HudQuestsMode` (per-player snapshot, so an experiment on that key assigns it; players past the guide get the published value without enrollment); nil until assigned, read as `"Popup"` | SidebarController, AnalyticsBridgeService (funnel / guide-reward custom field) |
 | Player attributes `FriendBonusPct` (friends + party), `PartyCount`, `RideAlongLuckPct`, `RideAlongLuckUntil`, `CoopAnglers`, `CoopSummonProgress`, `IndexTitle` | set by SocialBonusService / CoopService / IndexService | HUDController, SocialController |
-| `Bite` payload `motion`, `combo`, `assisted`; `ReelFinish(castId, success, perfect?)` | server builds the reel (Config/ReelProfiles + ReelMastery); a Perfect is accepted only if MinReelTime <= elapsed <= MinReelTime + 2 s | FishingService, ReelController |
+| `GetCatchOdds(biome, baitId?)` -> `{ ok, biome, baitId, weather, odds, baseOdds, species, modifiers }` | read-only; built from `FishingService.BuildRollContext` (the cast's own context, composed by `Creatures.ComposeRollContext`) and `Creatures.GetCatchOddsReport`; `odds` / `baseOdds` are percent per rarity, `species` the in-season ids per tier (equal split); omitted `baitId` = equipped bait, `""` = bare hook; refuses unknown biomes, Thermal before Tide 1 (`reason = "BiomeLocked"`), unowned or wrong-water bait (`"BaitMismatch"`); one call per second; `economy.luau` asserts the odds equal `Creatures.GetRarityOdds` and sum to 100 | FishingService, HUDController (Baits / Index tabs), UI/CatchOdds |
+| `Bite` payload `motion`, `combo`, `assisted`; `ReelFinish(castId, success, perfect?)` | server builds the reel (Config/ReelProfiles + ReelMastery); every reel opens with a `ReelMastery.Settle` (0.5 s: zone and fish centred, bar frozen), so a Perfect is accepted only if MinReelTime + Settle <= elapsed <= MinReelTime + Settle + 2 s (`ReelMastery.PerfectWindow`); the plain-catch floor stays MinReelTime x 0.85 | FishingService, ReelController |
 | `SoundService.Music` | AudioPlayer per mood -> `MusicBus` AudioFader -> AudioDeviceOutput (Audio API); tracks in `Audio.Music` | AudioController |
 | `ServerScriptService.OpenCloud` (optional, Creator Store package) | `V2.UserNotification`, used only when `Social.Notifications.SendEnabled` | NotificationService |
 | Player attributes `TideLevel`, `RodSkin`, `AnglersClub` | set by PrestigeService / MonetizationService (`RodSkin` only while entitled; every client tints that player's rod from it) | HUDController, FishingVisualController |
@@ -249,7 +262,8 @@ If the map is missing, casting falls back to the equipped bait's biome and ponds
 | Experience Notifications | none | opt-in card after the first offline payout or a Rare+ catch (once per session, once per 30 days, only when `CanPromptOptInAsync` allows); launchData routes to pond or zone; sending (vault-full notice, one per user per day) is built but off (`Social.Notifications.SendEnabled = false`) | Plan 2.5. Policy: 13+ only, opt-in, no false urgency, never gates progress. Needs Creator Hub setup first (see "Not built yet"). |
 | Cast/reel body pose | plan 2.7: Animation Graphs | procedural pose layer (`CastPoseController` + `Config/CastPose`): offsets multiplied into Motor6D / AnimationConstraint `Transform` in PreSimulation on top of Animate, for every player within 110 studs | No authored animation asset exists and none can be uploaded from this pipeline; swap-in steps are in `Config/CastPose.luau`. |
 | Quests | HUD reference only | a 7-step guide chain (catch, place, sell, gacha, expand) plus 3 random daily quests; rewards are granted automatically and pay the larger of a flat amount and N seconds of pond income, with premium bait on the harder ones | Gives new players a next step at all times and keeps rewards meaningful as income grows. Guide steps count lifetime totals, so doing a later step early is never wasted. |
-| Server Best Catches | HUD reference only | each player's heaviest catch this server session, top 5, in memory only | Social flex board; not persisted. |
+| Server Best Catches | HUD reference only | each player's heaviest catch this server session, top 5, in memory only; shown in the Leaderboards window's "This Server" tab | Social flex board; not persisted. It is a ranking, not a quest, so it left the quest list (decision D3 in `reports/HUD content and popup panels.md`). |
+| HUD quests | HUD reference only (an Active Quests sidebar, open at rest on desktop) | quests behind a QUESTS button (dailies progress "1/3" plus a Coral badge counting quests completed since the pop-up was last opened; "DONE" stamps inside; the reset time in plain Mist), the guide step pinned on screen on both layouts and handed to the top NEXT GOAL after the guide; QUESTS, trophy, card action and pop-up close at `Kit.Compact.TouchFloor` (62 design px, 44 pt) on phones. A/B flag `HudQuestsMode` ("Popup" default, "Sidebar" = the old docked list under the pinned card) via a ConfigService experiment; the onboarding funnel and guide rewards carry the arm as CustomField01 | `reports/HUD content and popup panels.md`: the guide is working memory and must stay in view (Andersen et al., CHI 2012: context-sensitive help +40% levels; an on-demand help button cut play 15%), while dailies are an occasional check that top collecting games keep behind a button. Desktop used to run a different onboarding design from phones; the flag measures the change on guide completion and D1 instead of assuming it. The badge reports a fact and never pulses (ICO Children's Code nudge guidance). |
 | Weather / day-night | implied by mutations | `WeatherService` + `Config/Weather.luau` + `WeatherVisualController`. Chain: a 9-13 min Clear spell, then one event (Rain 60% / Storm 40%, 4-6 min each), then Clear again; the next weather is rolled when the current one starts and published as `WeatherNext`. Rain 1.5x mutations / +12% Rare+, Storm 2.5x / +35% Rare+ (was 2.0x / +25%), Storm-Charged 6%/15% | The old no-repeat chain kept Rain + Storm on ~71% of server time (Clear 29 / Rain 43 / Storm 28%), so storms were routine. Now (`Weather.TimeShares`, asserted in `economy.luau`): Clear ~69 / Rain ~19 / Storm ~12%; a ~16 min cycle, so a 17-35 min session sees one or two events, and a richer storm about every 40 min. The pre-rolled forecast is always what happens. |
 
 | Prestige | none | "Tide Reset" (`Config/Prestige`): needs all 8 Gold slots; clears Gold, bought slots and every creature; keeps rods, baits, both Indexes, stats and Robux slots; pays Tide Pearls = floor(sqrt(Gold earned this run / 1M)) for 4 permanent upgrades (income +10%/level to 25, sell +10% to 10, offline +20% rate / +25% time to 5, reel zone +5% to 4); no Luck upgrade; Tide 1 opens the Hot Springs | Plan 3.1: a second loop after slot 8. `prestige.luau`: first reset ~2.8-3.0 h for ~21 Pearls; run 2 reaches slot 8 in ~1.07 h vs 2.4 h (ratio 0.42-0.47, target under 0.5 so a reset feels fast, not free). Luck stays out so Pearls never touch the rod gacha's odds. |
@@ -257,6 +271,7 @@ If the map is missing, casting falls back to the equipped bait's biome and ponds
 | Index milestones (Phase 3) | Fish Index: 6 fixed milestones | goals derived from the starting waters (DiscoverHalf, DiscoverMost, CompleteAll = all 24) plus ThermalMaster (+5% Luck, all 6 Thermal); milestone Luck +25% in all. Mutation Index grid Luck is a fixed 0.24 budget split by tier share (0.25/0.25/0.5), so 30 species do not raise it; all Index Luck still capped at +50% | Adding species must not inflate Luck. Ids renamed: `Discover9` -> `DiscoverHalf`, `CompleteAll12` -> `CompleteAll` (existing claims of the old ids no longer match). |
 | Thermal baits | none | Vent Shrimp (50 Gold per 10) and Mineral Geode (15k per 5), sold at the bait counter only (not in the Bait Crate, so crate odds are unchanged) | A Tide 1 player needs a bait for the new water without the crate odds moving. |
 | Monetization | none | policy first (`Config/Monetization`): Angler's Club subscription (cosmetics + daily Common bait), Pond Expansion I / Master Aquarium passes (+2 slots each, Gold Aura), 3 rod-finish passes, a rewarded ad that pays the last offline payout again; nothing sold for Robux grants Gold, Luck, odds, travel or space; Robux shrine pulls are built (odds, pity, PolicyService gate that fails closed) but `SellRandomItems = false`; every id is 0 until created in Creator Hub | Plan 3.3. `economy.luau` audits the catalog and checks the disclosed odds against `RollPull`. Selling Luck-bearing rods for Robux is a policy decision left to the owner. |
+| Rarity colours | Uncommon blue (64,156,255), Rare green (72,214,104), Legendary 255,176,46, Mythic red (255,72,88) | Uncommon green (88,212,96), Rare blue (56,150,255), Legendary orange (255,150,36), Mythic rose-magenta (255,70,170) with an animated prismatic rim in the UI; every rarity also shows its name and a pip count (1-6) | UI redesign (`reports/Reel It In UI redesign.md`): players arrive knowing the grey-green-blue-purple-orange ladder, Mythic red collided with every alert (red now has one job, Coral), and Legendary sat next to the Gold-currency yellow. Colour never carries rarity alone (Game Accessibility Guidelines). Mutation badge colours (`Mutations.badge`) were moved off the rarity hues for the same reason (Golden 230,200,90; Storm-Charged 240,240,150; Void-Touched 60,40,80 with a light rim). Display only; odds and values unchanged. |
 | Mobile performance | none | `Config/Performance` + `Visual/Lod`: pond fish LOD at 70 / 150 / 260 / 320 studs (fins, tail, path rate, hide), low-end profile (phones, low quality) implies Low VFX, MicroProfiler scopes `RII.*`; instance streaming on; 2 cliff-top pines cut (48 -> 46) for the Hot Springs part budget | Plan 3.5. Distances come from a 1-pixel screen-size rule (comment in `Performance.luau`); not yet profiled on a device. |
 
 ## Not built yet

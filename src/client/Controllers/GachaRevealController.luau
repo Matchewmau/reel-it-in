@@ -16,6 +16,14 @@
 -- Never-stuck rules: the only yields are bounded `task.wait`s (no waiting on
 -- tween or instance signals), every reveal runs inside a pcall, cleanup runs on
 -- every path, and a watchdog force-closes a reveal that outlives WATCHDOG_TIME.
+--
+-- Look (lagoon tokens, reports/Reel It In UI redesign.md "Catch card and gacha"): rarity owns
+-- every card frame (Kit.RarityFrame: tinted gradient, rim, Mythic prismatic rim), and each
+-- rarity also shows as its name and pips, never colour alone. Ceremony scales with rarity
+-- (INTENSITY) and only ever shows the true result: the crystal's tease climbs the ladder up to
+-- the rarity actually rolled and stops there, so there are no near-misses. Under reduced
+-- motion (Kit.ReducedMotion) shakes, pops, flips, flying confetti and rotating rays are dropped;
+-- colour changes and fades stay.
 
 local ContextActionService = game:GetService("ContextActionService")
 local Debris = game:GetService("Debris")
@@ -57,7 +65,8 @@ type Intensity = {
 	pulseTitle: boolean, -- the rod name keeps pulsing
 }
 
-local Theme = Kit.Theme
+local C = Kit.Color
+local T = Kit.Tokens
 local player = Players.LocalPlayer
 
 -- Tunables ----------------------------------------------------------------------------
@@ -65,7 +74,7 @@ local player = Players.LocalPlayer
 -- Overlay
 local DISPLAY_ORDER = 50 -- above the HUD (10) and the reel UI (20)
 local STAGE_SIZE = Vector2.new(1180, 820) -- design canvas; matches the viewport Kit.AutoScale scales against
-local DIM_COLOR = Color3.fromRGB(3, 7, 16) -- colour of the layer that dims the game
+local DIM_COLOR = C.Ink -- colour of the layer that dims the game
 local DIM_TRANSPARENCY = 0.12 -- nearly opaque, so the HUD underneath does not compete with the reveal
 local FADE_IN_TIME = 0.2 -- seconds for the dim layer to arrive
 local FADE_OUT_TIME = 0.2 -- seconds for the scene to shrink away on dismiss
@@ -139,7 +148,8 @@ local STATUS_POP_TIME = 0.3 -- seconds for the status line to pop in once the ca
 local TITLE_PULSE_DEPTH = 0.06 -- extra scale at the peak of the Legendary+ title pulse
 local TITLE_PULSE_SPEED = 5 -- title pulse speed (rad/s)
 local SKIP_HOLD = 0.5 -- hold after a skipped build-up: just long enough that a double-tap can't dismiss unseen
-local STAR_EMPTY = Color3.fromRGB(58, 76, 112) -- colour of stars not yet earned
+local STAR_FILLED = C.Brass -- rod star level (Brass: Sun is kept for Gold itself)
+local STAR_EMPTY = C.Shoal -- colour of stars not yet earned
 
 -- Result grid (ten-pull and bait crates)
 local MINI_SIZE = Vector2.new(190, 230) -- one grid card
@@ -167,14 +177,20 @@ local SUMMARY_GUARD = 0.5 -- seconds the summary is up before a press can dismis
 
 -- Bait crate
 local CRATE_SIZE = Vector2.new(216, 196) -- crate footprint in pixels
-local CRATE_COLOR = Color3.fromRGB(176, 122, 68) -- crate planks top
-local CRATE_WOOD_DARK = Color3.fromRGB(106, 66, 34) -- crate planks bottom
-local CRATE_LID_COLOR = Color3.fromRGB(206, 148, 86) -- crate lid top
-local CRATE_DARK = Color3.fromRGB(58, 34, 18) -- crate outlines and plank gaps
-local WOOD_LIGHT = Color3.fromRGB(198, 142, 68) -- carved header sign top
-local WOOD_DARK = Color3.fromRGB(112, 66, 30) -- carved header sign bottom
-local WOOD_INK = Color3.fromRGB(48, 26, 12) -- warm dark stroke on wood/gold text
-local CREAM = Color3.fromRGB(255, 242, 196) -- warm cream display text
+-- Wood shades are all derived from the Driftwood tokens, so the crate and the header sign
+-- match the HUD's driftwood frame language.
+local CRATE_COLOR = C.Driftwood:Lerp(C.Foam, 0.1) -- crate planks top
+local CRATE_WOOD_DARK = C.DriftwoodDark -- crate planks bottom
+local CRATE_LID_COLOR = C.Driftwood:Lerp(C.Foam, 0.25) -- crate lid top
+local CRATE_DARK = C.DriftwoodDark:Lerp(C.Ink, 0.5) -- crate outlines and plank gaps
+local CRATE_PLANK_LIGHT = C.Driftwood:Lerp(C.Foam, 0.4) -- sunlit plank edges
+local CRATE_BRACE_LIGHT = C.Driftwood:Lerp(C.Foam, 0.15) -- cross-brace and stile tops
+local WOOD_LIGHT = C.Driftwood:Lerp(C.Brass, 0.25) -- carved header sign top
+local WOOD_DARK = C.DriftwoodDark -- carved header sign bottom
+local WOOD_RAIL_TOP = C.Driftwood:Lerp(C.DriftwoodDark, 0.4) -- rail behind the header sign
+local WOOD_GROOVE = C.DriftwoodDark:Lerp(C.Ink, 0.3) -- carved groove inside the sign
+local WOOD_INK = C.Ink -- outline on wood and display text
+local CREAM = C.Foam -- display text
 local CRATE_SHAKE_TIME = 0.9 -- seconds the crate rattles before it pops (lighter than a rod pull)
 local CRATE_SHAKE = 7 -- peak crate shake, pixels
 local CRATE_LID_RATTLE = 1.2 -- degrees the lid rattles per pixel of shake
@@ -193,8 +209,15 @@ local HINT_PULSE_SPEED = 4 -- hint pulse speed (rad/s)
 local FLAME_PULSE_SPEED = 6 -- shrine flame pulse speed (rad/s)
 local FLAME_PULSE_DEPTH = 0.85 -- how far the flame swings toward the rarity colour at the peak
 
-local WHITE = Color3.new(1, 1, 1)
+local WHITE = Color3.new(1, 1, 1) -- light itself (flash, highlights); not a UI surface colour
 local CENTER = Vector2.new(0.5, 0.5)
+
+-- Rod card stat chips: one tint per stat, so the four read apart at a glance. Mutation has no
+-- token of its own (purple would read as the Epic rarity), so it keeps a local lilac.
+local STAT_LUCK = C.Brass
+local STAT_WEIGHT = C.Lagoon
+local STAT_MUTATION = Color3.fromRGB(206, 148, 255)
+local STAT_CATCH_BAR = C.Kelp
 
 -- Soft glow faked with stacked translucent discs: diameter multiple and transparency of each.
 local GLOW_LAYERS: { { size: number, transparency: number } } = {
@@ -350,6 +373,7 @@ local ambient: { AmbientStep } = {} -- per-frame effects of the current scene
 local ambientConnection: RBXScriptConnection? = nil
 local flameRestore: (() -> ())? = nil -- puts the shrine flame back the way it was
 local started = false
+local reduced = false -- Kit.ReducedMotion(), read as each reveal starts
 
 local built = false
 local gui: ScreenGui
@@ -361,8 +385,8 @@ local scene: Frame? = nil -- everything belonging to the reveal on screen; destr
 local sceneScale: UIScale? = nil
 
 -- AUDIO HOOK ---------------------------------------------------------------------------
--- There are no audio assets yet, so this deliberately does nothing. It is called at
--- every key beat of a reveal; wire sounds up here and nowhere else.
+-- Called at every key beat of a reveal and forwarded to AudioController through
+-- Audio.GachaSoundMap; wire sounds up here and nowhere else.
 -- Names: "buildup" (crystal / crate starts shaking, grid is dealt), "tease" (glow
 -- climbs a rarity tier), "burst", "reveal" (a card lands / summary appears), "flip"
 -- (grid card turns over), "dismiss".
@@ -461,12 +485,27 @@ local function outline(label: TextLabel, color: Color3, thickness: number): UISt
 	return Kit.TextStroke(label, color, thickness)
 end
 
+-- Scales text down to fit, but never under the Caption floor (labels wrap before that).
 local function fitText(label: TextLabel, maxSize: number)
 	label.TextScaled = true
 	local constraint = Instance.new("UITextSizeConstraint")
 	constraint.MaxTextSize = maxSize
-	constraint.MinTextSize = 8
+	constraint.MinTextSize = math.min(maxSize, T.Text.Caption)
 	constraint.Parent = label
+end
+
+-- Every rarity colour in ladder order: Mythic's confetti and inner god-rays use the whole
+-- ladder, the "rainbow" players read as the top tier.
+local function prismaticPalette(): { Color3 }
+	local palette: { Color3 } = {}
+	for _, tier: Rarity in Rarities.Order do
+		table.insert(palette, Kit.RarityColor(tier))
+	end
+	return palette
+end
+
+local function isMythicColor(color: Color3): boolean
+	return color == Kit.RarityColor("Mythic")
 end
 
 local function verticalGradient(frame: Frame, top: Color3, bottom: Color3)
@@ -597,7 +636,15 @@ local function playBurst(
 )
 	local root = pivot(parent, position, zIndex)
 	local bright = color:Lerp(WHITE, 0.6)
-	local sparkColors = { color, bright, WHITE, Theme.Gold }
+	local sparkColors = if isMythicColor(color) then prismaticPalette() else { color, bright, WHITE, C.Brass }
+
+	-- Reduced motion: the burst is one soft glow that fades where it is.
+	if reduced then
+		local glow = disc(root, bright, size * 0.6, 0.35)
+		tween(glow, BURST_FLASH_TIME * 2, { BackgroundTransparency = 1 })
+		Debris:AddItem(root, BURST_LIFETIME)
+		return
+	end
 
 	local core = disc(root, bright, size * 0.3, 0.05)
 	tween(core, BURST_FLASH_TIME, { Size = UDim2.fromOffset(size * 1.25, size * 1.25), BackgroundTransparency = 1 })
@@ -661,16 +708,21 @@ local function makeGodRays(
 	color: Color3,
 	radius: number,
 	count: number,
-	speed: number
+	speed: number,
+	palette: { Color3 }?
 )
 	local rotor = pivot(parent, position, Z_BACK)
 	for index = 1, count do
 		local holder = pivot(rotor, UDim2.fromScale(0.5, 0.5), 1)
 		holder.Rotation = index / count * 360
 		local long = index % 2 == 0
+		local rayColor = if palette then palette[(index - 1) % #palette + 1] else color
 		local ray =
-			beam(holder, color, radius * (if long then 0.17 else 0.1), radius * (if long then 1 else 0.72), 0, 1)
+			beam(holder, rayColor, radius * (if long then 0.17 else 0.1), radius * (if long then 1 else 0.72), 0, 1)
 		tween(ray, GODRAY_FADE_IN, { BackgroundTransparency = GODRAY_TRANSPARENCY })
+	end
+	if reduced then
+		return -- the rays fade in and hold still
 	end
 	local startedAt = os.clock()
 	addAmbient(function(now: number)
@@ -734,9 +786,9 @@ local function addHeader(parent: Instance, text: string)
 		ZIndex = Z_TEXT,
 		Parent = parent,
 	})
-	Kit.Corner(rail, 8)
-	Kit.Gradient(rail, Color3.fromRGB(128, 80, 40), Color3.fromRGB(58, 34, 18))
-	Kit.Stroke(rail, Theme.Brass, 2)
+	Kit.Corner(rail, T.Radius.S)
+	Kit.Gradient(rail, WOOD_RAIL_TOP, CRATE_DARK)
+	Kit.Stroke(rail, C.Brass, 2)
 
 	-- Carved wood & riveted brass plaque matching the redesigned HUD / Shop sign
 	local plaque = Kit.Frame({
@@ -747,9 +799,9 @@ local function addHeader(parent: Instance, text: string)
 		ZIndex = Z_TEXT + 1,
 		Parent = parent,
 	})
-	Kit.Corner(plaque, 10)
+	Kit.Corner(plaque, T.Radius.M)
 	Kit.Gradient(plaque, WOOD_LIGHT, WOOD_DARK)
-	Kit.Trim(plaque, Theme.Brass)
+	Kit.Trim(plaque, C.Brass)
 	Kit.Gloss(plaque)
 
 	local groove = Kit.Frame({
@@ -761,7 +813,7 @@ local function addHeader(parent: Instance, text: string)
 		Parent = plaque,
 	})
 	Kit.Corner(groove, 6)
-	Kit.Stroke(groove, Color3.fromRGB(78, 44, 20), 1.5)
+	Kit.Stroke(groove, WOOD_GROOVE, T.Stroke.Hairline)
 
 	local label = centered({
 		Text = text,
@@ -787,7 +839,7 @@ local function addSummaryLine(parent: Instance, text: string, row: number, color
 		Parent = parent,
 	})
 	fitText(label, if big then 24 else 16)
-	outline(label, Theme.PanelDark, if big then 3 else 2)
+	outline(label, C.Ink, if big then 3 else 2)
 	return label
 end
 
@@ -803,10 +855,10 @@ local function buildCrystal(parent: Instance, position: UDim2): Crystal
 		Parent = parent,
 	})
 	local scale = addScale(root, 0)
-	local glow, glowScale = makeGlow(root, Theme.Stroke, CRYSTAL_SIZE * 1.1)
+	local glow, glowScale = makeGlow(root, C.Shoal, CRYSTAL_SIZE * 1.1)
 
 	local body = Kit.Frame({
-		BackgroundColor3 = Theme.PanelLight,
+		BackgroundColor3 = C.Shoal,
 		AnchorPoint = CENTER,
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromScale(0.68, 0.68),
@@ -815,9 +867,9 @@ local function buildCrystal(parent: Instance, position: UDim2): Crystal
 		Parent = root,
 	})
 	Kit.Corner(body, 18)
-	local stroke = Kit.Stroke(body, Theme.Brass, 5)
+	local stroke = Kit.Stroke(body, C.Brass, 5)
 	local shading = Instance.new("UIGradient")
-	shading.Color = ColorSequence.new(WHITE, Color3.fromRGB(140, 152, 178))
+	shading.Color = ColorSequence.new(WHITE, C.Mist)
 	shading.Rotation = 90
 	shading.Parent = body
 
@@ -829,7 +881,7 @@ local function buildCrystal(parent: Instance, position: UDim2): Crystal
 		Parent = body,
 	})
 	Kit.Corner(rim, 14)
-	Kit.Stroke(rim, Theme.PanelDark, 2)
+	Kit.Stroke(rim, C.Ink, 2)
 
 	local facet = Kit.Frame({
 		BackgroundColor3 = WHITE,
@@ -857,7 +909,7 @@ local function buildCrystal(parent: Instance, position: UDim2): Crystal
 end
 
 local function tintCrystal(crystal: Crystal, color: Color3)
-	crystal.body.BackgroundColor3 = Theme.PanelLight:Lerp(color, 0.6)
+	crystal.body.BackgroundColor3 = C.Shoal:Lerp(color, 0.6)
 	crystal.stroke.Color = color:Lerp(WHITE, 0.25)
 	tintGlow(crystal.glow, color)
 end
@@ -866,9 +918,10 @@ end
 -- one tier at a time (grey, blue, green...) up to the real rarity: "will it go
 -- higher?". Returns true if the player skipped it.
 local function playBuildUp(crystal: Crystal, home: UDim2, rarity: Rarity, fx: Intensity): boolean
+	-- Honest tease: the ladder stops at the rarity actually rolled, never above it.
 	local ladder: { Color3 } = {}
 	for _, tier: Rarity in Rarities.Order do
-		table.insert(ladder, Rarities.Get(tier).color)
+		table.insert(ladder, Kit.RarityColor(tier))
 		if tier == rarity then
 			break
 		end
@@ -903,6 +956,13 @@ local function playBuildUp(crystal: Crystal, home: UDim2, rarity: Rarity, fx: In
 		color = color:Lerp(ladder[step], 1 - math.exp(-dt * TEASE_BLEND_RATE))
 		tintCrystal(crystal, color)
 
+		-- Reduced motion keeps the colour climb (and its sound) but drops shake, pops and throb.
+		if reduced then
+			crystal.scale.Scale = 1
+			crystal.glowScale.Scale = 1
+			task.wait()
+			continue
+		end
 		local amplitude = SHAKE_MIN + (fx.shake - SHAKE_MIN) * alpha * alpha
 		crystal.root.Position = home + shakeOffset(elapsed, amplitude)
 		crystal.root.Rotation = shakeTilt(elapsed, amplitude)
@@ -922,43 +982,45 @@ end
 local function starsMarkup(stars: number): string
 	local max = Rods.Stars.Max
 	local filled = math.clamp(stars, 0, max)
-	local markup = `<font color="#{Theme.Gold:ToHex()}">{string.rep("★", filled)}</font>`
+	local markup = `<font color="#{STAR_FILLED:ToHex()}">{string.rep("★", filled)}</font>`
 	if filled < max then
 		markup ..= `<font color="#{STAR_EMPTY:ToHex()}">{string.rep("★", max - filled)}</font>`
 	end
 	return markup
 end
 
--- What the pull did for the player, for the big card.
+-- What the pull did for the player, for the big card. Kelp = a new rod (the "go" good news),
+-- Lagoon = a star-up, Sun only where Gold actually changes hands (the max-star refund).
 local function rodStatus(entry: RodEntry): (string, Color3)
 	if entry.isNew then
-		return "NEW ROD!", Theme.Gold
+		return "NEW ROD!", C.Kelp
 	elseif entry.refundGold > 0 then
-		return `Max ★ — refunded {Format.Number(entry.refundGold)} Gold`, Theme.Gold
+		return `Max ★ — refunded {Format.Number(entry.refundGold)} Gold`, C.Sun
 	elseif entry.starsGained > 0 then
-		return `★ UP! now ★{entry.stars}`, Theme.Good
+		return `★ UP! now ★{entry.stars}`, C.Lagoon
 	end
-	return "+1 Rod Shard", Theme.SubText
+	return "+1 Rod Shard", C.Mist
 end
 
 -- The same, squeezed into a grid card's badge.
 local function rodBadge(entry: RodEntry): (string, Color3)
 	if entry.isNew then
-		return "NEW!", Theme.Gold
+		return "NEW!", C.Kelp
 	elseif entry.refundGold > 0 then
-		return `+{Format.Number(entry.refundGold)} Gold`, Theme.Gold
+		return `+{Format.Number(entry.refundGold)} Gold`, C.Sun
 	elseif entry.starsGained > 0 then
-		return `★ UP! ★{entry.stars}`, Theme.Good
+		return `★ UP! ★{entry.stars}`, C.Lagoon
 	end
-	return "+1 Shard", Theme.SubText
+	return "+1 Shard", C.Mist
 end
 
--- The big single-pull card: riveted brass frame, deep navy-slate body, framed 3D
--- preview with rarity glow, name, stars, 4-stat bar (with Catch Bar), and status.
+-- The big single-pull card: riveted brass frame, a rarity-owned inset (Kit.RarityFrame: tint,
+-- rim, prismatic for Mythic), a rarity ribbon with name and pips, framed 3D preview with rarity
+-- glow, name, stars, 4-stat bar (with Catch Bar), and status.
 local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry): RodCard
 	local def = entry.def
 	local rarity: Rarity = def.rarity
-	local color = Rarities.Get(rarity).color
+	local color = Kit.RarityColor(rarity)
 	local stats = Rods.GetStats(def.id, entry.stars)
 	local innerWidth = CARD_SIZE.X - 44
 
@@ -970,13 +1032,13 @@ local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry):
 		ZIndex = Z_FOCUS,
 		Parent = parent,
 	})
-	Kit.Corner(root, 14)
-	verticalGradient(root, Color3.fromRGB(46, 58, 78), Theme.PanelDark)
-	Kit.Trim(root, Theme.Brass)
+	Kit.Corner(root, T.Radius.M + 2)
+	verticalGradient(root, C.Abyss, C.Ink)
+	Kit.Trim(root, C.Brass)
 	Kit.Gloss(root)
 	local scale = addScale(root, 1)
 
-	-- Recessed deep navy-slate interior well with rarity accent rim
+	-- Inset well: rarity owns this frame (tinted top fading to Abyss, rarity rim, Mythic prismatic).
 	local inset = Kit.Frame({
 		Name = "Inset",
 		Position = UDim2.fromOffset(9, 9),
@@ -984,47 +1046,48 @@ local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry):
 		ZIndex = Z_FOCUS,
 		Parent = root,
 	})
-	Kit.Corner(inset, 10)
-	verticalGradient(inset, Color3.fromRGB(22, 33, 50), Theme.PanelDark)
-	Kit.Stroke(inset, color:Lerp(Theme.Brass, 0.25), 2)
+	Kit.Corner(inset, T.Radius.M - 2)
+	Kit.RarityFrame(inset, rarity, { pips = false })
 
-	-- Rarity ribbon plaque straddling the top edge
+	-- Rarity ribbon straddling the top edge: the tier name and its pips, in the rarity colour.
 	local ribbon = Kit.Frame({
 		Name = "RarityRibbon",
 		AnchorPoint = CENTER,
 		Position = UDim2.new(0.5, 0, 0, 2),
-		Size = UDim2.fromOffset(224, 34),
+		Size = UDim2.fromOffset(224, 44),
 		ZIndex = Z_FOCUS + 3,
 		Parent = root,
 	})
-	Kit.Corner(ribbon, 10)
-	Kit.Gradient(ribbon, color:Lerp(WHITE, 0.2), color:Lerp(Theme.PanelDark, 0.38))
-	Kit.Stroke(ribbon, Theme.Brass, 2.5)
+	Kit.Corner(ribbon, T.Radius.M - 2)
+	Kit.RarityFrame(ribbon, rarity, { tint = 1, base = color:Lerp(C.Ink, 0.45), pips = false })
 	Kit.Gloss(ribbon)
 	local ribbonLabel = centered({
 		Text = string.upper(rarity),
 		Font = Kit.FontHeavy,
-		TextColor3 = WHITE,
-		TextSize = 17,
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromScale(1, 1),
+		TextColor3 = C.Foam,
+		TextSize = T.Text.Body,
+		Position = UDim2.fromScale(0.5, 0.4),
+		Size = UDim2.new(1, 0, 0, 24),
 		ZIndex = Z_FOCUS + 4,
 		Parent = ribbon,
 	})
-	Kit.TextStroke(ribbonLabel, Theme.PanelDark, 2.5)
+	Kit.TextStroke(ribbonLabel, C.Ink, 2.5)
+	local ribbonPips = Kit.RarityPips(ribbon, rarity, 7)
+	ribbonPips.AnchorPoint = Vector2.new(0.5, 1)
+	ribbonPips.Position = UDim2.new(0.5, 0, 1, -5)
 
 	-- Framed 3D preview showcase box with multi-layer rarity glow
 	local case = Kit.Frame({
 		Name = "PreviewCase",
 		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 28),
-		Size = UDim2.fromOffset(innerWidth, 210),
+		Position = UDim2.new(0.5, 0, 0, 30),
+		Size = UDim2.fromOffset(innerWidth, 208),
 		ZIndex = Z_FOCUS + 1,
 		Parent = root,
 	})
-	Kit.Corner(case, 10)
-	verticalGradient(case, Color3.fromRGB(14, 22, 36), Color3.fromRGB(8, 12, 20))
-	Kit.Trim(case, color:Lerp(Theme.Brass, 0.35))
+	Kit.Corner(case, T.Radius.M - 2)
+	verticalGradient(case, C.Ink:Lerp(C.Deep, 0.4), C.Ink)
+	Kit.Trim(case, color:Lerp(C.Brass, 0.35))
 	disc(case, color, 196, 0.78)
 	disc(case, color, 128, 0.72)
 	disc(case, color:Lerp(WHITE, 0.45), 72, 0.84)
@@ -1033,14 +1096,14 @@ local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry):
 	local nameLabel = centered({
 		Text = def.name,
 		Font = Kit.FontHeavy,
-		TextColor3 = if INTENSITY[rarity].pulseTitle then color:Lerp(WHITE, 0.38) else CREAM,
+		TextColor3 = if INTENSITY[rarity].pulseTitle then color:Lerp(C.Foam, 0.38) else C.Foam,
 		Position = UDim2.new(0.5, 0, 0, 264),
 		Size = UDim2.fromOffset(innerWidth, 38),
 		ZIndex = Z_FOCUS + 1,
 		Parent = root,
 	})
 	fitText(nameLabel, 32)
-	Kit.TextStroke(nameLabel, Theme.PanelDark, 3)
+	Kit.TextStroke(nameLabel, C.Ink, 3)
 	local nameScale = addScale(nameLabel, 1)
 
 	local starLabel = centered({
@@ -1052,19 +1115,19 @@ local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry):
 		ZIndex = Z_FOCUS + 1,
 		Parent = root,
 	})
-	Kit.TextStroke(starLabel, Theme.PanelDark, 2)
+	Kit.TextStroke(starLabel, C.Ink, 2)
 
 	-- 2x2 bevelled stat chips: Luck, Weight, Mutation, and +X% Catch Bar
 	local statSpecs: { { text: string, tint: Color3 } } = {
-		{ text = string.format("%.2fx Luck", stats.luck), tint = Theme.Gold },
-		{ text = string.format("%.2fx Weight", stats.weight), tint = Color3.fromRGB(112, 212, 255) },
+		{ text = string.format("%.2fx Luck", stats.luck), tint = STAT_LUCK },
+		{ text = string.format("%.2fx Weight", stats.weight), tint = STAT_WEIGHT },
 		{
 			text = string.format("+%d%% Mutation", math.floor(stats.mutationBonus * 100 + 0.5)),
-			tint = Color3.fromRGB(206, 148, 255),
+			tint = STAT_MUTATION,
 		},
 		{
 			text = string.format("+%d%% Catch Bar", math.floor(stats.barSizeBonus * 100 + 0.5)),
-			tint = Color3.fromRGB(116, 238, 152),
+			tint = STAT_CATCH_BAR,
 		},
 	}
 	local chipGap = 6
@@ -1074,15 +1137,15 @@ local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry):
 		local col = (idx - 1) % 2
 		local row = (idx - 1) // 2
 		local chip = Kit.Frame({
-			BackgroundColor3 = Theme.PanelDark,
+			BackgroundColor3 = C.Ink,
 			BackgroundTransparency = 0.14,
 			Position = UDim2.fromOffset(22 + col * (chipWidth + chipGap), 320 + row * (chipHeight + chipGap)),
 			Size = UDim2.fromOffset(chipWidth, chipHeight),
 			ZIndex = Z_FOCUS + 1,
 			Parent = root,
 		})
-		Kit.Corner(chip, 6)
-		Kit.Stroke(chip, statSpec.tint:Lerp(Theme.Steel, 0.45), 1.5)
+		Kit.Corner(chip, T.Radius.XS + 2)
+		Kit.Stroke(chip, statSpec.tint:Lerp(C.Shoal, 0.45), T.Stroke.Hairline)
 		local chipLabel = centered({
 			Text = statSpec.text,
 			Font = Kit.FontHeavy,
@@ -1092,13 +1155,13 @@ local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry):
 			ZIndex = Z_FOCUS + 2,
 			Parent = chip,
 		})
-		fitText(chipLabel, 14)
-		Kit.TextStroke(chipLabel, Theme.PanelDark, 1.8)
+		fitText(chipLabel, T.Text.Caption)
+		Kit.TextStroke(chipLabel, C.Ink, 1.8)
 	end
 
 	-- Warm brass divider rule
 	Kit.Frame({
-		BackgroundColor3 = Theme.Brass,
+		BackgroundColor3 = C.Brass,
 		BackgroundTransparency = 0.42,
 		AnchorPoint = CENTER,
 		Position = UDim2.new(0.5, 0, 0, 392),
@@ -1119,20 +1182,20 @@ local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry):
 		Parent = root,
 	})
 	fitText(statusLabel, 25)
-	Kit.TextStroke(statusLabel, Theme.PanelDark, 2.5)
+	Kit.TextStroke(statusLabel, C.Ink, 2.5)
 	local statusScale = addScale(statusLabel, 0)
 
 	local descLabel = centered({
 		Text = def.description,
 		Font = Kit.FontBody,
-		TextColor3 = Theme.SubText,
-		TextSize = 14,
+		TextColor3 = C.Mist,
+		TextSize = T.Text.Caption,
 		Position = UDim2.new(0.5, 0, 0, 472),
 		Size = UDim2.fromOffset(innerWidth - 10, 44),
 		ZIndex = Z_FOCUS + 1,
 		Parent = root,
 	})
-	Kit.TextStroke(descLabel, Theme.PanelDark, 1.5)
+	Kit.TextStroke(descLabel, C.Ink, T.Stroke.Hairline)
 
 	return { root = root, scale = scale, nameScale = nameScale, statusScale = statusScale }
 end
@@ -1140,7 +1203,8 @@ end
 -- A small two-faced card for the grid. It starts face-down and hidden (scale 0);
 -- the 3D preview is only created when the card is turned over.
 local function buildMiniCard(parent: Instance, position: UDim2, spec: MiniSpec): MiniCard
-	local color = Rarities.Get(spec.rarity).color
+	local rarity: Rarity = spec.rarity
+	local color = Kit.RarityColor(rarity)
 
 	local slot = Kit.Frame({
 		Name = "Card",
@@ -1164,17 +1228,18 @@ local function buildMiniCard(parent: Instance, position: UDim2, spec: MiniSpec):
 		Parent = slot,
 	})
 
-	-- Card back: deep navy-slate with riveted brass trim & carved wood diamond seal.
+	-- Card back: Shoal-to-Ink with riveted brass trim & carved driftwood diamond seal. The back
+	-- never hints at the rarity; only an Epic+ card's charge-up (its true rarity) tints it.
 	local back = Kit.Frame({
 		AnchorPoint = CENTER,
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.new(1, -8, 1, -8),
 		Parent = flipper,
 	})
-	Kit.Corner(back, 11)
-	verticalGradient(back, Color3.fromRGB(44, 58, 80), Theme.PanelDark)
-	local backStroke = Kit.Stroke(back, Theme.Brass, 2.5)
-	Kit.Trim(back, Theme.Brass)
+	Kit.Corner(back, T.Radius.M - 1)
+	verticalGradient(back, C.Shoal, C.Ink)
+	local backStroke = Kit.Stroke(back, C.Brass, T.Stroke.Rim)
+	Kit.Trim(back, C.Brass)
 	Kit.Gloss(back)
 
 	local emblem = Kit.Frame({
@@ -1186,7 +1251,7 @@ local function buildMiniCard(parent: Instance, position: UDim2, spec: MiniSpec):
 	})
 	Kit.Corner(emblem, 9)
 	Kit.Gradient(emblem, WOOD_LIGHT, WOOD_DARK)
-	Kit.Stroke(emblem, Theme.Brass, 2.5)
+	Kit.Stroke(emblem, C.Brass, T.Stroke.Rim)
 	local backMark = centered({
 		Text = "?",
 		Font = Kit.FontHeavy,
@@ -1199,7 +1264,8 @@ local function buildMiniCard(parent: Instance, position: UDim2, spec: MiniSpec):
 	})
 	Kit.TextStroke(backMark, WOOD_INK, 2.5)
 
-	-- Card front: deep navy-slate surface, riveted rarity-brass border, recessed preview well.
+	-- Card front: rarity owns the frame (Kit.RarityFrame: tinted top, rarity rim, Mythic
+	-- prismatic), pips across the top, the tier name under the item name, recessed preview well.
 	local front = Kit.Frame({
 		AnchorPoint = CENTER,
 		Position = UDim2.fromScale(0.5, 0.5),
@@ -1207,67 +1273,60 @@ local function buildMiniCard(parent: Instance, position: UDim2, spec: MiniSpec):
 		Visible = false,
 		Parent = flipper,
 	})
-	Kit.Corner(front, 11)
-	verticalGradient(front, Color3.fromRGB(34, 48, 70), Theme.PanelDark)
-	local frontTrimColor = color:Lerp(Theme.Brass, 0.28)
-	local frontStroke = Kit.Stroke(front, frontTrimColor, 3)
-	Kit.Trim(front, frontTrimColor)
+	Kit.Corner(front, T.Radius.M - 1)
+	Kit.RarityFrame(front, rarity, { pips = false })
+	local frontStroke = front:FindFirstChild("RarityRim") :: UIStroke
 	frontStroke.Thickness = 3
 	Kit.Gloss(front)
 
-	local band = Kit.Frame({
-		BackgroundColor3 = color,
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 9),
-		Size = UDim2.new(1, -28, 0, 4),
-		Parent = front,
-	})
-	Kit.Corner(band, 2)
+	local pips = Kit.RarityPips(front, rarity, 7)
+	pips.AnchorPoint = Vector2.new(0.5, 0.5)
+	pips.Position = UDim2.new(0.5, 0, 0, 10)
 
 	local viewportHolder = Kit.Frame({
-		BackgroundColor3 = Theme.PanelDark,
+		BackgroundColor3 = C.Ink,
 		BackgroundTransparency = 0.22,
 		AnchorPoint = Vector2.new(0.5, 0),
 		Position = UDim2.new(0.5, 0, 0, 18),
 		Size = UDim2.fromOffset(148, 108),
 		Parent = front,
 	})
-	Kit.Corner(viewportHolder, 8)
-	Kit.Stroke(viewportHolder, color:Lerp(Theme.Brass, 0.35), 1.5)
+	Kit.Corner(viewportHolder, T.Radius.S)
+	Kit.Stroke(viewportHolder, color:Lerp(C.Brass, 0.35), T.Stroke.Hairline)
 	disc(viewportHolder, color, 92, 0.78)
 
 	local nameLabel = centered({
 		Text = spec.name,
 		Font = Kit.FontHeavy,
-		TextColor3 = Theme.Text,
-		Position = UDim2.new(0.5, 0, 0, 146),
+		TextColor3 = C.Foam,
+		Position = UDim2.new(0.5, 0, 0, 145),
 		Size = UDim2.new(1, -14, 0, 32),
 		Parent = front,
 	})
 	fitText(nameLabel, 16)
-	Kit.TextStroke(nameLabel, Theme.PanelDark, 2)
+	Kit.TextStroke(nameLabel, C.Ink, 2)
 
 	local rarityLabel = centered({
 		Text = string.upper(spec.rarity),
 		Font = Kit.FontHeavy,
 		TextColor3 = color,
-		TextSize = 11,
+		TextSize = T.Text.Caption,
 		Position = UDim2.new(0.5, 0, 0, 171),
-		Size = UDim2.new(1, -14, 0, 14),
+		Size = UDim2.new(1, -14, 0, 16),
 		Parent = front,
 	})
-	Kit.TextStroke(rarityLabel, Theme.PanelDark, 1.8)
+	Kit.TextStroke(rarityLabel, C.Ink, 1.8)
 
 	local badge = Kit.Frame({
-		BackgroundColor3 = Theme.PanelDark,
+		BackgroundColor3 = C.Ink,
 		BackgroundTransparency = 0.16,
 		AnchorPoint = CENTER,
 		Position = UDim2.new(0.5, 0, 0, 198),
 		Size = UDim2.new(1, -26, 0, 24),
 		Parent = front,
 	})
-	Kit.Corner(badge, 10)
-	Kit.Stroke(badge, spec.badgeColor, 1.6)
+	Kit.Corner(badge, T.Radius.M - 2)
+	Kit.Stroke(badge, spec.badgeColor, T.Stroke.Hairline)
 	local badgeLabel = centered({
 		Text = spec.badge,
 		Font = Kit.FontHeavy,
@@ -1276,8 +1335,8 @@ local function buildMiniCard(parent: Instance, position: UDim2, spec: MiniSpec):
 		Size = UDim2.new(1, -10, 1, -4),
 		Parent = badge,
 	})
-	fitText(badgeLabel, 14)
-	Kit.TextStroke(badgeLabel, Theme.PanelDark, 1.8)
+	fitText(badgeLabel, T.Text.Caption)
+	Kit.TextStroke(badgeLabel, C.Ink, 1.8)
 
 	return {
 		spec = spec,
@@ -1318,7 +1377,7 @@ local function addHalo(card: MiniCard)
 		return
 	end
 	card.hasHalo = true
-	makeGlow(card.slot, Rarities.Get(card.spec.rarity).color, MINI_SIZE.X * 0.95)
+	makeGlow(card.slot, Kit.RarityColor(card.spec.rarity), MINI_SIZE.X * 0.95)
 end
 
 local function showFront(card: MiniCard)
@@ -1337,6 +1396,10 @@ end
 -- Turns a card over. Yields for the first half of the flip only.
 local function flipMini(card: MiniCard)
 	playSound("flip")
+	if reduced then
+		showFront(card) -- reduced motion: the face simply changes, no squash-and-turn
+		return
+	end
 	tween(card.flipper, FLIP_HALF, { Size = UDim2.fromScale(0, 1) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 	task.wait(FLIP_HALF)
 	showFront(card)
@@ -1346,7 +1409,7 @@ end
 -- An Epic+ card charges up before it flips: halo, coloured stroke, growing shake.
 -- Returns true if the player pressed (fast-forward).
 local function chargeMini(card: MiniCard): boolean
-	local color = Rarities.Get(card.spec.rarity).color
+	local color = Kit.RarityColor(card.spec.rarity)
 	card.slot.ZIndex = Z_FOCUS + 1
 	addHalo(card)
 	tween(card.backStroke, MINI_CHARGE_TIME, { Color = color, Thickness = 4 })
@@ -1362,7 +1425,8 @@ local function chargeMini(card: MiniCard): boolean
 			pressed = true
 			break
 		end
-		local amplitude = MINI_CHARGE_SHAKE * elapsed / MINI_CHARGE_TIME
+		-- Reduced motion: the stroke still warms to the rarity colour, without the shake.
+		local amplitude = if reduced then 0 else MINI_CHARGE_SHAKE * elapsed / MINI_CHARGE_TIME
 		card.slot.Position = card.home + shakeOffset(elapsed, amplitude)
 		card.slot.Rotation = shakeTilt(elapsed, amplitude)
 		task.wait()
@@ -1375,7 +1439,7 @@ end
 -- The little version of the big burst, fired from a grid card.
 local function miniBurst(parent: Instance, card: MiniCard)
 	local rarity: Rarity = card.spec.rarity
-	local color = Rarities.Get(rarity).color
+	local color = Kit.RarityColor(rarity)
 	local fx = INTENSITY[rarity]
 	playSound("burst")
 	playBurst(
@@ -1399,9 +1463,16 @@ local function revealRemaining(cards: { MiniCard }, cellScale: number): number
 		if not card.revealed then
 			showFront(card)
 			card.flipper.Size = UDim2.fromScale(1, 1)
-			card.scale.Scale = cellScale * FAST_POP_FROM
 			-- Also replaces a deal-in tween that may still be waiting on this card.
-			tween(card.scale, FAST_POP_TIME, { Scale = cellScale }, Enum.EasingStyle.Back, nil, count * FAST_STAGGER)
+			card.scale.Scale = cellScale * (if reduced then 1 else FAST_POP_FROM)
+			tween(
+				card.scale,
+				if reduced then 0 else FAST_POP_TIME,
+				{ Scale = cellScale },
+				Enum.EasingStyle.Back,
+				nil,
+				if reduced then 0 else count * FAST_STAGGER
+			)
 			count += 1
 		end
 	end
@@ -1419,10 +1490,12 @@ local function waitForDismiss()
 	hint.TextTransparency = HINT_MIN_TRANSPARENCY
 	hint.Visible = true
 	local shownAt = os.clock()
-	addAmbient(function(now: number)
-		local wave = 0.5 - 0.5 * math.cos((now - shownAt) * HINT_PULSE_SPEED)
-		hint.TextTransparency = HINT_MIN_TRANSPARENCY + (HINT_MAX_TRANSPARENCY - HINT_MIN_TRANSPARENCY) * wave
-	end)
+	if not reduced then
+		addAmbient(function(now: number)
+			local wave = 0.5 - 0.5 * math.cos((now - shownAt) * HINT_PULSE_SPEED)
+			hint.TextTransparency = HINT_MIN_TRANSPARENCY + (HINT_MAX_TRANSPARENCY - HINT_MIN_TRANSPARENCY) * wave
+		end)
+	end
 	waitOrPress(AUTO_DISMISS_TIME)
 	hint.Visible = false
 	playSound("dismiss")
@@ -1432,7 +1505,7 @@ end
 
 local function revealSingleRod(entry: RodEntry)
 	local rarity: Rarity = entry.def.rarity
-	local color = Rarities.Get(rarity).color
+	local color = Kit.RarityColor(rarity)
 	local fx = INTENSITY[rarity]
 	local focus = at(0, FOCUS_Y)
 	local frame = newScene()
@@ -1454,13 +1527,15 @@ local function revealSingleRod(entry: RodEntry)
 		makeGodRays(frame, focus, color, GODRAY_RADIUS, GODRAY_COUNT, GODRAY_SPEED)
 	end
 	if fx.godRays >= 2 then
+		-- Mythic's counter-rotating inner fan runs through the whole rarity ladder (prismatic).
 		makeGodRays(
 			frame,
 			focus,
 			color:Lerp(WHITE, 0.5),
 			GODRAY_RADIUS * GODRAY_INNER_RADIUS,
 			GODRAY_COUNT - 4,
-			GODRAY_SPEED * GODRAY_INNER_SPEED
+			GODRAY_SPEED * GODRAY_INNER_SPEED,
+			if rarity == "Mythic" then prismaticPalette() else nil
 		)
 	end
 	task.wait(BURST_LEAD)
@@ -1468,12 +1543,18 @@ local function revealSingleRod(entry: RodEntry)
 	-- Reveal.
 	playSound("reveal")
 	local card = buildRodCard(frame, focus, entry)
-	card.scale.Scale = CARD_POP_FROM
-	tween(card.scale, CARD_IN_TIME, { Scale = 1 }, Enum.EasingStyle.Back)
-	tween(card.statusScale, STATUS_POP_TIME, { Scale = 1 }, Enum.EasingStyle.Back, nil, CARD_IN_TIME)
+	if reduced then
+		-- Reduced motion: the card is simply there (the screen flash still fades it in).
+		card.scale.Scale = 1
+		card.statusScale.Scale = 1
+	else
+		card.scale.Scale = CARD_POP_FROM
+		tween(card.scale, CARD_IN_TIME, { Scale = 1 }, Enum.EasingStyle.Back)
+		tween(card.statusScale, STATUS_POP_TIME, { Scale = 1 }, Enum.EasingStyle.Back, nil, CARD_IN_TIME)
+	end
 
 	local landedAt = os.clock()
-	if fx.cardShake > 0 then
+	if fx.cardShake > 0 and not reduced then
 		addAmbient(function(now: number)
 			local elapsed = now - landedAt
 			local amplitude = fx.cardShake * math.max(0, 1 - elapsed / CARD_SHAKE_TIME)
@@ -1481,7 +1562,7 @@ local function revealSingleRod(entry: RodEntry)
 			card.root.Rotation = shakeTilt(elapsed, amplitude) * 0.5
 		end)
 	end
-	if fx.pulseTitle then
+	if fx.pulseTitle and not reduced then
 		addAmbient(function(now: number)
 			local wave = 0.5 - 0.5 * math.cos((now - landedAt) * TITLE_PULSE_SPEED)
 			card.nameScale.Scale = 1 + TITLE_PULSE_DEPTH * wave
@@ -1543,7 +1624,7 @@ local function revealRodGrid(entries: { RodEntry })
 	local bestIndex = bestRodIndex(entries)
 	local bestDef = entries[bestIndex].def
 	local bestRarity: Rarity = bestDef.rarity
-	local bestColor = Rarities.Get(bestRarity).color
+	local bestColor = Kit.RarityColor(bestRarity)
 	local frame = newScene()
 
 	addHeader(frame, `ROD GACHA SHRINE  ·  {count} PULLS`)
@@ -1562,7 +1643,11 @@ local function revealRodGrid(entries: { RodEntry })
 			badge = badge,
 			badgeColor = badgeColor,
 		})
-		tween(card.scale, DEAL_TIME, { Scale = 1 }, Enum.EasingStyle.Back, nil, (index - 1) * DEAL_STAGGER)
+		if reduced then
+			card.scale.Scale = 1
+		else
+			tween(card.scale, DEAL_TIME, { Scale = 1 }, Enum.EasingStyle.Back, nil, (index - 1) * DEAL_STAGGER)
+		end
 		table.insert(cards, card)
 	end
 	playSound("buildup")
@@ -1581,8 +1666,10 @@ local function revealRodGrid(entries: { RodEntry })
 			flipMini(card)
 			if big then
 				miniBurst(frame, card)
-				card.scale.Scale = MINI_BURST_POP
-				tween(card.scale, FLIP_INTERVAL, { Scale = 1 }, Enum.EasingStyle.Back)
+				if not reduced then
+					card.scale.Scale = MINI_BURST_POP
+					tween(card.scale, FLIP_INTERVAL, { Scale = 1 }, Enum.EasingStyle.Back)
+				end
 				fast = waitOrPress(MINI_BURST_PAUSE)
 			else
 				fast = waitOrPress(FLIP_INTERVAL - FLIP_HALF)
@@ -1598,8 +1685,20 @@ local function revealRodGrid(entries: { RodEntry })
 	local bestCard = cards[bestIndex]
 	bestCard.slot.ZIndex = Z_FOCUS + 2
 	addHalo(bestCard)
-	tween(bestCard.scale, DEAL_TIME, { Scale = BEST_SCALE }, Enum.EasingStyle.Back)
-	makeGodRays(frame, bestCard.home, bestColor, MINI_SIZE.Y, GODRAY_COUNT - 2, GODRAY_SPEED)
+	if reduced then
+		bestCard.scale.Scale = BEST_SCALE
+	else
+		tween(bestCard.scale, DEAL_TIME, { Scale = BEST_SCALE }, Enum.EasingStyle.Back)
+	end
+	makeGodRays(
+		frame,
+		bestCard.home,
+		bestColor,
+		MINI_SIZE.Y,
+		GODRAY_COUNT - 2,
+		GODRAY_SPEED,
+		if bestRarity == "Mythic" then prismaticPalette() else nil
+	)
 	local crown = Kit.Frame({
 		AnchorPoint = CENTER,
 		Position = UDim2.new(0.5, 0, 0, 2),
@@ -1607,28 +1706,32 @@ local function revealRodGrid(entries: { RodEntry })
 		ZIndex = 3,
 		Parent = bestCard.slot,
 	})
-	Kit.Corner(crown, 10)
-	Kit.Gradient(crown, Color3.fromRGB(255, 226, 112), Color3.fromRGB(196, 132, 34))
+	Kit.Corner(crown, T.Radius.M - 2)
+	Kit.Gradient(crown, C.Brass:Lerp(C.Foam, 0.35), C.BrassDark)
 	Kit.Stroke(crown, WOOD_INK, 2)
 	Kit.Gloss(crown)
 	local crownLabel = centered({
 		Text = "★ BEST",
 		Font = Kit.FontHeavy,
 		TextColor3 = CREAM,
-		TextSize = 13,
+		TextSize = T.Text.Caption,
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = 4,
 		Parent = crown,
 	})
 	Kit.TextStroke(crownLabel, WOOD_INK, 2)
-	local crownedAt = os.clock()
-	addAmbient(function(now: number)
-		bestCard.frontStroke.Thickness = 3 + 0.5 * (1 - math.cos((now - crownedAt) * BEST_PULSE_SPEED))
-	end)
+	if reduced then
+		bestCard.frontStroke.Thickness = 4
+	else
+		local crownedAt = os.clock()
+		addAmbient(function(now: number)
+			bestCard.frontStroke.Thickness = 3 + 0.5 * (1 - math.cos((now - crownedAt) * BEST_PULSE_SPEED))
+		end)
+	end
 
 	addSummaryLine(frame, `BEST PULL  ·  {bestDef.name}  ·  {string.upper(bestRarity)}`, 0, bestColor, true)
-	addSummaryLine(frame, rodTally(entries), 1, Theme.SubText, false)
+	addSummaryLine(frame, rodTally(entries), 1, C.Mist, false)
 
 	task.wait(SUMMARY_GUARD)
 	waitForDismiss()
@@ -1645,7 +1748,7 @@ local function buildCrate(parent: Instance, position: UDim2): Crate
 		Parent = parent,
 	})
 	local scale = addScale(root, 0)
-	local glow, glowScale = makeGlow(root, Theme.Brass, CRATE_SIZE.X)
+	local glow, glowScale = makeGlow(root, C.Brass, CRATE_SIZE.X)
 
 	local body = Kit.Frame({
 		AnchorPoint = Vector2.new(0.5, 1),
@@ -1669,7 +1772,7 @@ local function buildCrate(parent: Instance, position: UDim2): Crate
 			Parent = body,
 		})
 		Kit.Frame({
-			BackgroundColor3 = Color3.fromRGB(232, 178, 108),
+			BackgroundColor3 = CRATE_PLANK_LIGHT,
 			BackgroundTransparency = 0.55,
 			AnchorPoint = Vector2.new(0.5, 0),
 			Position = UDim2.new(0.5, 0, y, 2),
@@ -1696,7 +1799,7 @@ local function buildCrate(parent: Instance, position: UDim2): Crate
 		ZIndex = 3,
 		Parent = braceClip,
 	})
-	Kit.Gradient(brace, Color3.fromRGB(194, 138, 78), Color3.fromRGB(122, 76, 38))
+	Kit.Gradient(brace, CRATE_BRACE_LIGHT, C.Driftwood:Lerp(C.DriftwoodDark, 0.6))
 	Kit.Stroke(brace, CRATE_DARK, 2.5)
 
 	-- Vertical wood corner stiles + riveted brass corner brackets
@@ -1709,10 +1812,10 @@ local function buildCrate(parent: Instance, position: UDim2): Crate
 			Parent = body,
 		})
 		Kit.Corner(stile, 4)
-		Kit.Gradient(stile, Color3.fromRGB(162, 108, 56), Color3.fromRGB(96, 58, 30))
+		Kit.Gradient(stile, C.Driftwood, C.DriftwoodDark)
 		Kit.Stroke(stile, CRATE_DARK, 2)
 	end
-	Kit.Trim(body, Theme.Brass)
+	Kit.Trim(body, C.Brass)
 
 	-- Gleaming brass clasp latch with keyhole
 	local latch = Kit.Frame({
@@ -1723,7 +1826,7 @@ local function buildCrate(parent: Instance, position: UDim2): Crate
 		Parent = body,
 	})
 	Kit.Corner(latch, 6)
-	Kit.Gradient(latch, Theme.Gold, Color3.fromRGB(176, 118, 32))
+	Kit.Gradient(latch, C.Brass:Lerp(C.Foam, 0.2), C.BrassDark)
 	Kit.Stroke(latch, CRATE_DARK, 3)
 	Kit.Gloss(latch)
 	local keyhole = Kit.Frame({
@@ -1746,7 +1849,7 @@ local function buildCrate(parent: Instance, position: UDim2): Crate
 		Parent = root,
 	})
 	Kit.Corner(lid, 8)
-	Kit.Gradient(lid, CRATE_LID_COLOR, Color3.fromRGB(134, 84, 42))
+	Kit.Gradient(lid, CRATE_LID_COLOR, C.Driftwood:Lerp(C.DriftwoodDark, 0.5))
 	local lidStroke = Kit.Stroke(lid, CRATE_DARK, 4)
 	Kit.Gloss(lid)
 	for _, xAnchor in { 0, 1 } do
@@ -1758,7 +1861,7 @@ local function buildCrate(parent: Instance, position: UDim2): Crate
 			Parent = lid,
 		})
 		Kit.Corner(cap, 4)
-		Kit.Gradient(cap, Theme.Gold, Color3.fromRGB(168, 112, 32))
+		Kit.Gradient(cap, C.Brass:Lerp(C.Foam, 0.2), C.BrassDark)
 		Kit.Stroke(cap, CRATE_DARK, 1.5)
 	end
 
@@ -1778,16 +1881,19 @@ local function playCrateShake(crate: Crate, home: UDim2, color: Color3): boolean
 			return true
 		end
 		local alpha = elapsed / CRATE_SHAKE_TIME
-		local amplitude = SHAKE_MIN + (CRATE_SHAKE - SHAKE_MIN) * alpha * alpha
+		-- Reduced motion: no rattle or pop-in; the glow still warms toward the true best rarity.
+		local amplitude = if reduced then 0 else SHAKE_MIN + (CRATE_SHAKE - SHAKE_MIN) * alpha * alpha
 		crate.root.Position = home + shakeOffset(elapsed, amplitude)
 		crate.root.Rotation = shakeTilt(elapsed, amplitude)
 		crate.lid.Rotation = math.sin(elapsed * SHAKE_FREQUENCY.X) * amplitude * CRATE_LID_RATTLE
-		crate.scale.Scale = TweenService:GetValue(
-			math.min(1, elapsed / CRYSTAL_IN_TIME),
-			Enum.EasingStyle.Back,
-			Enum.EasingDirection.Out
-		)
-		tintGlow(crate.glow, Theme.Stroke:Lerp(color, alpha))
+		crate.scale.Scale = if reduced
+			then 1
+			else TweenService:GetValue(
+				math.min(1, elapsed / CRYSTAL_IN_TIME),
+				Enum.EasingStyle.Back,
+				Enum.EasingDirection.Out
+			)
+		tintGlow(crate.glow, C.Shoal:Lerp(color, alpha))
 		crate.glowScale.Scale = 0.6 + GLOW_GROWTH * alpha
 		task.wait()
 	end
@@ -1821,7 +1927,7 @@ local function revealBaits(entries: { BaitEntry })
 			bestRarity = entry.def.rarity
 		end
 	end
-	local bestColor = Rarities.Get(bestRarity).color
+	local bestColor = Kit.RarityColor(bestRarity)
 	local focus = at(0, FOCUS_Y)
 	local frame = newScene()
 
@@ -1836,13 +1942,17 @@ local function revealBaits(entries: { BaitEntry })
 	playSound("burst")
 	crate.root.Position = focus
 	crate.root.Rotation = 0
-	tween(crate.lid, CRATE_POP_TIME, {
-		Position = UDim2.new(0.62, 0, 0.3, -190),
-		Rotation = 40,
-		BackgroundTransparency = 1,
-	})
-	tween(crate.lidStroke, CRATE_POP_TIME, { Transparency = 1 })
-	tween(crate.scale, CRATE_POP_TIME, { Scale = 0 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+	if reduced then
+		crate.root.Visible = false -- reduced motion: the crate is replaced by its glow, no lid flight
+	else
+		tween(crate.lid, CRATE_POP_TIME, {
+			Position = UDim2.new(0.62, 0, 0.3, -190),
+			Rotation = 40,
+			BackgroundTransparency = 1,
+		})
+		tween(crate.lidStroke, CRATE_POP_TIME, { Transparency = 1 })
+		tween(crate.scale, CRATE_POP_TIME, { Scale = 0 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+	end
 	playBurst(frame, focus, bestColor, CRATE_BURST_SIZE, CRATE_RAYS, CRATE_SPARKS, 1, Z_BACK)
 	flashScreen(bestColor, INTENSITY[bestRarity].flash * MINI_FX_SCALE)
 	Debris:AddItem(crate.root, CRATE_POP_TIME)
@@ -1861,7 +1971,7 @@ local function revealBaits(entries: { BaitEntry })
 				name = entry.def.name,
 				rarity = entry.def.rarity,
 				badge = `x{entry.amount}`,
-				badgeColor = Theme.Gold,
+				badgeColor = C.Foam,
 			})
 		)
 	end
@@ -1873,7 +1983,11 @@ local function revealBaits(entries: { BaitEntry })
 		end
 		playSound("reveal")
 		showFront(card)
-		tween(card.scale, DEAL_TIME, { Scale = cellScale }, Enum.EasingStyle.Back)
+		if reduced then
+			card.scale.Scale = cellScale
+		else
+			tween(card.scale, DEAL_TIME, { Scale = cellScale }, Enum.EasingStyle.Back)
+		end
 		if Rarities.IsAtLeast(card.spec.rarity, MINI_BURST_MIN) then
 			miniBurst(frame, card)
 		end
@@ -1882,7 +1996,7 @@ local function revealBaits(entries: { BaitEntry })
 	task.wait(revealRemaining(cards, cellScale))
 
 	if count > 1 then
-		addSummaryLine(frame, baitTally(entries), 0, Theme.Text, true)
+		addSummaryLine(frame, baitTally(entries), 0, C.Foam, true)
 	end
 
 	task.wait(SUMMARY_GUARD)
@@ -1944,7 +2058,7 @@ local function build()
 		Visible = false,
 		Parent = stage,
 	})
-	Kit.TextStroke(hint, Theme.PanelDark, 2)
+	Kit.TextStroke(hint, C.Ink, 2)
 
 	flash = Kit.Frame({
 		Name = "Flash",
@@ -2043,7 +2157,10 @@ local function fadeOut()
 	tween(dim, FADE_OUT_TIME, { BackgroundTransparency = 1 })
 	tween(flash, FADE_OUT_TIME, { BackgroundTransparency = 1 })
 	local scale = sceneScale
-	if scale then
+	local oldScene = scene
+	if reduced and oldScene then
+		oldScene.Visible = false -- reduced motion: the scene goes, the dim fades
+	elseif scale then
 		tween(scale, FADE_OUT_TIME, { Scale = 0 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
 	end
 	task.wait(FADE_OUT_TIME)
@@ -2057,6 +2174,7 @@ local function runJob(job: Job)
 	if not built or gui.Parent == nil then
 		build()
 	end
+	reduced = Kit.ReducedMotion()
 	showOverlay()
 	job()
 	fadeOut()

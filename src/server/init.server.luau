@@ -34,6 +34,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	require(Services.NotificationService),
 	require(Services.AnalyticsBridgeService),
 	require(Services.DevService),
+	require(Services.AdminService), -- owner-only /admin chat commands (live too), built on DevService.Run
 	require(Services.DataService),
 }
 

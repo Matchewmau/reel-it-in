@@ -10,7 +10,7 @@
 --     faster than a perfect player could physically fill the bar.
 --   * A "Perfect" (the fish never left the zone, plan 2.2) is a client claim too:
 --     it is honoured only on a valid catch whose reel time fits a never-left-the-
---     zone reel (Config/ReelMastery.Perfect), and it pays a small, capped weight
+--     zone reel, settle included (Config/ReelMastery.PerfectWindow), and it pays a small, capped weight
 --     bump. The combo of consecutive Perfects lives in server memory.
 
 local Players = game:GetService("Players")
@@ -31,6 +31,7 @@ local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
 local Prestige = require(Shared.Config.Prestige)
 local Biomes = require(Shared.Config.Biomes)
+local WeatherConfig = require(Shared.Config.Weather)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -45,6 +46,7 @@ type Profile = Types.Profile
 type Biome = Types.Biome
 type MutationId = Types.MutationId
 type CreatureInstance = Types.CreatureInstance
+type WeatherId = Types.WeatherId
 
 type Session = {
 	id: number,
@@ -248,6 +250,201 @@ local function loseFish(player: Player, session: Session, outcome: "Failed" | "E
 	return refundBait(player, session, false)
 end
 
+local function baitMismatchMessage(baitDef: Baits.BaitDef, biome: Biome, suggested: string): string
+	local baitBiome = baitDef.biome or "matching water"
+	local hint = if suggested == "" then ` You have no {biome} bait.` else ""
+	return `{baitDef.name} only works in {baitBiome}!{hint}`
+end
+
+-- Waters and loadout ----------------------------------------------------------------
+
+-- Phase 3.1: waters behind a Tide level (Prestige.BiomeUnlocks: the Thermal springs at Tide 1).
+local function isBiomeOpen(profile: Profile, biome: Biome): boolean
+	return Prestige.IsBiomeUnlocked(Prestige.GetLevel(profile.prestige), biome)
+end
+
+local function biomeLockedMessage(biome: Biome): string
+	return `This water opens at Tide level {Prestige.BiomeLevel(biome)}. Own all {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`
+end
+
+-- The rod a cast uses: the equipped one, or the starter if that is missing or unknown.
+local function resolveRod(profile: Profile): (string, Rods.RodDef, Rods.RodStats, number)
+	local rodId = profile.equippedRod
+	local rodState = profile.rods[rodId]
+	local rodDef = Rods.Get(rodId)
+	if not rodState or not rodDef then
+		rodId = Rods.Starter
+		rodState = profile.rods[rodId]
+		rodDef = Rods.Get(rodId)
+	end
+	assert(rodState and rodDef, "player has no usable rod")
+	return rodId, rodDef, Rods.GetStats(rodId, rodState.stars), rodState.stars
+end
+
+-- The rarity roll context for a cast by `player` with `baitDef` (nil = bare hook): rod,
+-- pond aura + Blessing, Index Luck, friends / party / ride-along Luck, the live-event
+-- multiplier, the bait and the weather's Rare+ bonus. Used by Cast and by GetCatchOdds,
+-- so the disclosed odds are the odds the roll uses. `biome` is part of the contract (no
+-- modifier depends on the water today). Returns the context, the resolved factors and
+-- the pond bonuses (the cast also needs their Weight bonus).
+function FishingService.BuildRollContext(
+	player: Player,
+	profile: Profile,
+	_biome: Biome,
+	baitDef: Baits.BaitDef?
+): (
+	Creatures.RarityRollContext,
+	Creatures.RollFactors,
+	PondService.FishingBonuses
+)
+	local _, _, rodStats = resolveRod(profile)
+	local bonuses = PondService.GetFishingBonuses(player)
+	local factors: Creatures.RollFactors = {
+		rodLuck = rodStats.luck,
+		pondLuckBonus = bonuses.luckBonus,
+		indexLuckBonus = IndexService.GetPermanentLuckBonus(player),
+		baitLuck = if baitDef then baitDef.luck else Baits.NoBaitLuck,
+		rarityMultipliers = if baitDef then baitDef.rarityMultipliers else nil,
+		socialLuck = SocialBonusService.GetLuckMultiplier(player),
+		liveLuck = LiveConfigService.GetLuckMultiplier(),
+		pondRarePlusBonus = bonuses.rarePlusBonus,
+		weatherRarePlusBonus = WeatherService.GetRarePlusBonus(),
+	}
+	return Creatures.ComposeRollContext(factors), factors, bonuses
+end
+
+-- Catch odds disclosure -------------------------------------------------------------
+
+-- "1.25" / "2" / "0.75": a multiplier without trailing zeros.
+local function trimNumber(value: number): string
+	local text = string.format("%.2f", value)
+	text = string.gsub(text, "0+$", "")
+	text = string.gsub(text, "%.$", "")
+	return text
+end
+
+local function percentText(fraction: number): string
+	return trimNumber(fraction * 100) .. "%"
+end
+
+-- The named factors behind the odds, as display lines. Rod, bait and weather are always
+-- listed; the others only while they change something.
+local function describeModifiers(
+	profile: Profile,
+	factors: Creatures.RollFactors,
+	baitDef: Baits.BaitDef?
+): { { label: string, value: string } }
+	local _, rodDef, _, stars = resolveRod(profile)
+	local modifiers: { { label: string, value: string } } = {}
+	table.insert(modifiers, { label = `Rod: {rodDef.name} ★{stars}`, value = `Luck ×{trimNumber(factors.rodLuck)}` })
+
+	local baitParts = { `Luck ×{trimNumber(factors.baitLuck)}` }
+	if factors.rarityMultipliers then
+		for _, rarity: Types.Rarity in Rarities.Order do
+			local multiplier = factors.rarityMultipliers[rarity]
+			if multiplier and multiplier ~= 1 then
+				table.insert(baitParts, `{rarity} ×{trimNumber(multiplier)}`)
+			end
+		end
+	end
+	table.insert(modifiers, {
+		label = if baitDef then `Bait: {baitDef.name}` else "Bait: bare hook",
+		value = table.concat(baitParts, ", "),
+	})
+
+	local weatherId: WeatherId = WeatherService.GetWeather()
+	table.insert(modifiers, {
+		label = `Weather: {WeatherConfig.Get(weatherId).name}`,
+		value = if factors.weatherRarePlusBonus ~= 0
+			then `Rare+ +{percentText(factors.weatherRarePlusBonus)}`
+			else "No change",
+	})
+
+	local pondParts: { string } = {}
+	if factors.pondLuckBonus ~= 0 then
+		table.insert(pondParts, `Luck +{percentText(factors.pondLuckBonus)}`)
+	end
+	if factors.pondRarePlusBonus ~= 0 then
+		table.insert(pondParts, `Rare+ +{percentText(factors.pondRarePlusBonus)}`)
+	end
+	if #pondParts > 0 then
+		table.insert(modifiers, { label = "Pond aura and Blessing", value = table.concat(pondParts, ", ") })
+	end
+	if factors.indexLuckBonus ~= 0 then
+		table.insert(modifiers, { label = "Fish Index", value = `Luck +{percentText(factors.indexLuckBonus)}` })
+	end
+	if factors.socialLuck ~= 1 then
+		table.insert(modifiers, { label = "Friends and party", value = `Luck ×{trimNumber(factors.socialLuck)}` })
+	end
+	if factors.liveLuck ~= 1 then
+		table.insert(modifiers, { label = "Live event", value = `Luck ×{trimNumber(factors.liveLuck)}` })
+	end
+	return modifiers
+end
+
+-- GetCatchOdds(biome: string, baitId: string?)
+-- -> { ok, biome, baitId, weather, odds, baseOdds, species, modifiers } (see Net.luau)
+-- Read-only: nothing is spent or rolled. Bait rules are the cast's: an omitted baitId
+-- means the equipped bait (a bare hook when none is left); "" asks for a bare hook; any
+-- other id must be owned and fit the water.
+local function handleGetCatchOdds(player: Player, rawBiome: any, rawBaitId: any): { [string]: any }
+	if not RateLimiter.Check(player, "GetCatchOdds", 1) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(rawBiome) ~= "string" or (rawBaitId ~= nil and type(rawBaitId) ~= "string") then
+		return fail("Invalid request.")
+	end
+	local biome: Biome? = Biomes.FromValue(rawBiome)
+	if not biome then
+		return fail("Unknown water.")
+	end
+	if not isBiomeOpen(profile, biome) then
+		return { ok = false, error = biomeLockedMessage(biome), reason = "BiomeLocked", biome = biome }
+	end
+
+	local baitDef: Baits.BaitDef? = nil
+	if rawBaitId == nil then
+		local equippedId = profile.equippedBait
+		local equippedDef = Baits.Get(equippedId)
+		if equippedDef and (profile.baits[equippedId] or 0) > 0 then
+			baitDef = equippedDef
+		end
+	elseif rawBaitId ~= "" then
+		local def = Baits.Get(rawBaitId)
+		if not def or (profile.baits[rawBaitId] or 0) <= 0 then
+			return fail("You don't own that bait.")
+		end
+		baitDef = def
+	end
+	if baitDef and not Baits.IsCompatible(baitDef.id, biome) then
+		local suggested = suggestBait(profile, biome)
+		return {
+			ok = false,
+			error = baitMismatchMessage(baitDef, biome, suggested),
+			reason = "BaitMismatch",
+			suggestedBait = suggested,
+			biome = biome,
+		}
+	end
+
+	local context, factors = FishingService.BuildRollContext(player, profile, biome, baitDef)
+	local report = Creatures.GetCatchOddsReport(context, biome, os.time())
+	return {
+		ok = true,
+		biome = biome,
+		baitId = if baitDef then baitDef.id else "",
+		weather = WeatherService.GetWeather(),
+		odds = report.odds,
+		baseOdds = report.baseOdds,
+		species = report.species,
+		modifiers = describeModifiers(profile, factors, baitDef),
+	}
+end
+
 -- Requests --------------------------------------------------------------------------
 
 local function handleCast(player: Player): { [string]: any }
@@ -316,26 +513,17 @@ local function handleCast(player: Player): { [string]: any }
 
 	-- Phase 3.1: waters behind a Tide level (Prestige.BiomeUnlocks: the Thermal springs at
 	-- Tide 1). Checked before any bait is spent.
-	if not Prestige.IsBiomeUnlocked(Prestige.GetLevel(profile.prestige), biome) then
+	if not isBiomeOpen(profile, biome) then
 		GameEvents.Fire(player, "CastBlocked", 1, { reason = "BiomeLocked" })
 		return castFail(
 			"BiomeLocked",
-			`This water opens at Tide level {Prestige.BiomeLevel(biome)}. Own all {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`,
+			biomeLockedMessage(biome),
 			{ biome = biome, tideLevel = Prestige.BiomeLevel(biome) }
 		)
 	end
 
 	-- Loadout
-	local rodId = profile.equippedRod
-	local rodState = profile.rods[rodId]
-	local rodDef = Rods.Get(rodId)
-	if not rodState or not rodDef then
-		rodId = Rods.Starter
-		rodState = profile.rods[rodId]
-		rodDef = Rods.Get(rodId)
-	end
-	assert(rodState and rodDef, "player has no usable rod")
-	local rodStats = Rods.GetStats(rodId, rodState.stars)
+	local rodId, rodDef, rodStats = resolveRod(profile)
 
 	local baitId: string? = nil
 	local baitDef: Baits.BaitDef? = nil
@@ -345,13 +533,11 @@ local function handleCast(player: Player): { [string]: any }
 		if not Baits.IsCompatible(equippedId, biome) then
 			-- Strict biome baits stay (see CLAUDE.md "Bait biome"); the response names
 			-- the one-tap fix: the best owned bait for this water, or "" for a bare hook.
-			local baitBiome = equippedDef.biome or "matching water"
 			local suggested = suggestBait(profile, biome)
 			GameEvents.Fire(player, "CastBlocked", 1, { reason = "BaitMismatch" })
-			local hint = if suggested == "" then ` You have no {biome} bait.` else ""
 			return castFail(
 				"BaitMismatch",
-				`{equippedDef.name} only works in {baitBiome}!{hint}`,
+				baitMismatchMessage(equippedDef, biome, suggested),
 				{ suggestedBait = suggested, biome = biome }
 			)
 		end
@@ -364,23 +550,13 @@ local function handleCast(player: Player): { [string]: any }
 	end
 	syncBaitAttribute(player, profile)
 
-	-- Modifiers
-	local bonuses = PondService.GetFishingBonuses(player)
-	local indexLuckBonus = IndexService.GetPermanentLuckBonus(player)
-	local luck = rodStats.luck
-		* (1 + bonuses.luckBonus + indexLuckBonus)
-		* (if baitDef then baitDef.luck else Baits.NoBaitLuck)
-		* SocialBonusService.GetLuckMultiplier(player)
-		* LiveConfigService.GetLuckMultiplier()
+	-- Modifiers (the same context GetCatchOdds discloses)
+	local rollContext, _, bonuses = FishingService.BuildRollContext(player, profile, biome, baitDef)
 	local weightPower = rodStats.weight * (1 + bonuses.weightBonus)
 	local mutationBonus = (1 + rodStats.mutationBonus) * LiveConfigService.GetMutationMultiplier() - 1
 
 	-- Rolls (all server-side)
-	local rarity: Types.Rarity = Creatures.RollRarity(rng, {
-		luck = luck,
-		rarityMultipliers = if baitDef then baitDef.rarityMultipliers else nil,
-		rarePlusBonus = bonuses.rarePlusBonus + WeatherService.GetRarePlusBonus(),
-	})
+	local rarity: Types.Rarity = Creatures.RollRarity(rng, rollContext)
 	-- Seasonal species (Config/Seasons.luau) roll only in their published UTC window.
 	local species = Creatures.RollSpecies(rng, biome, rarity, os.time())
 	local ratio, colossal = Creatures.RollWeightRatio(rng, weightPower, if baitDef then baitDef.minWeightRatio else nil)
@@ -501,12 +677,12 @@ local function handleCancelCast(player: Player): { [string]: any }
 end
 
 -- True when a claimed Perfect fits the reel time of a reel that never left the
--- zone: progress only grows inside it, so the client reel lasts MinReelTime and the
--- server sees that plus both network legs (ReelMastery.Perfect).
+-- zone: the reel opens with ReelMastery.Settle (bar frozen, zone and fish centred),
+-- then progress only grows inside the zone, so the client reel lasts Settle +
+-- MinReelTime and the server sees that plus both network legs (ReelMastery.PerfectWindow).
 local function isPlausiblePerfect(session: Session, elapsed: number): boolean
-	local minTime = Rarities.MinReelTime(session.reel)
-	local cfg = ReelMastery.Perfect
-	return elapsed >= minTime * cfg.MinTimeFactor and elapsed <= minTime + cfg.MaxLateSeconds
+	local earliest, latest = ReelMastery.PerfectWindow(Rarities.MinReelTime(session.reel))
+	return elapsed >= earliest and elapsed <= latest
 end
 
 -- ReelFinish(castId: number, success: boolean, perfect: boolean?)
@@ -690,6 +866,7 @@ function FishingService.Init()
 	Net.Handle("CancelCast", handleCancelCast)
 	Net.Handle("ReelFinish", handleReelFinish)
 	Net.Handle("Equip", handleEquip)
+	Net.Handle("GetCatchOdds", handleGetCatchOdds)
 end
 
 function FishingService.Start()

@@ -1,29 +1,46 @@
 --!strict
--- Quest log and session records boards in riveted iron/steel nautical style.
+-- Top-left quest column and the Quests pop-up, on the lagoon tokens: Abyss panels with Brass
+-- trim and Driftwood header signs, Deep list wells, Shoal row cards, Kelp progress, Sun for
+-- Gold rewards.
 --
--- Phase 1 additions:
---   * The guide row carries the step's one-tap action ("GO FISH" on step 1).
---   * After the guide chain, a NEXT GOALS block: the next Gold purchase with
---     Gold still needed + an ETA at the current GoldPerSec, and the nearest Fish
---     Index milestone, closest first (GoalTracker).
---   * Phones: the quest boards stay collapsed behind the QUESTS toggle, and a
---     small "next step" card under it shows the guide step (or top goal) with
---     its action button, so a new player never has to open anything to start.
---   * A leaderboard button (trophy next to the toggle on phones, a full-width
---     button under the boards on desktop).
+-- The column (same on desktop and phones, reports/HUD content and popup panels.md step 3):
+--   1. a row with the QUESTS button ("QUESTS 1/3" = dailies done, plus a Coral count badge of
+--      quests completed since the pop-up was last opened) and the trophy that opens the
+--      leaderboards;
+--   2. a utility slot that hosts the HUD's Daily-claim + "?" guide row (MountUtility);
+--   3. the pinned next-step card: the guide step with its one-tap action while the chain runs,
+--      then the top NEXT GOAL (D4). The beginner step never hides behind a button (Andersen et
+--      al., CHI 2012: context-sensitive guidance beats on-demand help).
+-- On phones the column ends Kit.Compact.ThumbstickClearance above the bottom; if the card
+-- would cross that line, its detail text is dropped (the action button always stays). QUESTS,
+-- the trophy and the card's action are TOUCH_FLOOR tall on phones (D6: 44 pt at the 0.72 floor).
+--
+-- The Quests pop-up (own ScreenGui above the HUD) holds GUIDE (seven chain dots above the
+-- current step), NEXT GOALS (after the guide) and DAILY QUESTS (with the reset time in plain
+-- Mist text) in one scrolling body. Completed rows carry a "DONE" stamp, so colour is never the
+-- only cue. It closes by X, scrim, Escape, gamepad B, when a bite starts, and after any action
+-- run from inside it. SERVER BEST CATCHES lives in the leaderboards' "This Server" tab (D3).
+--
+-- A/B flag (step 5): the server publishes the Player attribute HudQuestsMode (LiveConfigService,
+-- a ConfigService experiment). "Popup" is the design above. "Sidebar" docks the same sections
+-- open in the column under the pinned card (non-modal, scrollable) and hides the QUESTS button;
+-- if the column has less than SIDEBAR_MIN_LIST of room left (the smallest phones), it falls back
+-- to the button and pop-up, because a docked list there would be a few pixels tall.
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Types = require(Shared.Types)
-local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
-local Creatures = require(Shared.Config.Creatures)
-local Rarities = require(Shared.Config.Rarities)
+local Quests = require(Shared.Config.Quests)
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local AudioController = require(script.Parent.AudioController)
 local Kit = require(script.Parent.Parent.UI.Kit)
+local Tokens = require(script.Parent.Parent.UI.Tokens)
 
 type Action = GoalTracker.Action
 type Goal = GoalTracker.Goal
@@ -33,10 +50,12 @@ export type Handlers = {
 	openLeaderboard: () -> (),
 }
 
+export type HudQuestsMode = "Popup" | "Sidebar"
+
 type GoalRow = {
 	frame: Frame,
 	title: TextLabel,
-	fill: Frame,
+	bar: Kit.ProgressBar,
 	percent: TextLabel,
 	detail: TextLabel,
 	button: TextButton,
@@ -44,59 +63,119 @@ type GoalRow = {
 
 local WIDTH = 282
 local GOAL_REFRESH_SECONDS = 1 -- goal text follows Gold / GoldPerSec once a second
-local DESKTOP_ACTION_HEIGHT = 30
+local DESKTOP_ACTION_HEIGHT = 30 -- action buttons inside the pop-up rows
 local INLINE_ACTION_WIDTH = 92
-local TROPHY_SIZE = 46
-local Theme = Kit.Theme
-local INK = Theme.PanelDark
-local ROW_BG = Color3.fromHex("#101622")
-local STEEL = Theme.Steel
-local STEEL_EDGE = Color3.fromRGB(112, 128, 150)
-local BRASS = Theme.Brass
-local SKY_TOP = Color3.fromRGB(92, 206, 255)
-local SKY_BOT = Color3.fromRGB(38, 128, 210)
-local GOLD_TOP = Color3.fromRGB(255, 214, 78)
-local GOLD_BOT = Color3.fromRGB(204, 134, 28)
-local GOOD_TOP = Color3.fromRGB(64, 218, 96)
-local GOOD_BOT = Color3.fromRGB(28, 140, 56)
-local MUTED = Theme.SubText
+local PROGRESS_HEIGHT = 10 -- quest / goal bar track height (design px)
+local GUIDE_COUNT = #Quests.Guide -- chain dots in the pop-up's GUIDE section
 
-local MEDALS: { { top: Color3, bot: Color3, rim: Color3 } } = {
-	{ top = Color3.fromRGB(255, 218, 86), bot = Color3.fromRGB(198, 132, 24), rim = Color3.fromRGB(255, 242, 174) },
-	{ top = Color3.fromRGB(224, 234, 248), bot = Color3.fromRGB(132, 146, 166), rim = Color3.fromRGB(246, 250, 255) },
-	{ top = Color3.fromRGB(232, 166, 112), bot = Color3.fromRGB(148, 86, 44), rim = Color3.fromRGB(248, 204, 164) },
-}
+-- D6 touch floor (report "HUD content and popup panels", decision D6): 44 pt / 0.72 compact
+-- UIScale floor = 61.1, so 62 design px (Kit.Compact.TouchFloor).
+local TOUCH_FLOOR = Kit.Compact.TouchFloor
+
+-- Column layout (design px; report "HUD content and popup panels" step 3 layout table).
+local DESKTOP_ORIGIN = Vector2.new(20, 16)
+local COMPACT_ORIGIN = Vector2.new(10, 10)
+local DESKTOP_ROW_HEIGHT = 40 -- QUESTS / trophy row on desktop
+local DESKTOP_QUESTS_WIDTH = 160
+local COMPACT_QUESTS_WIDTH = 156
+local DESKTOP_CARD_ACTION = 36 -- pinned card action button on desktop
+local DESKTOP_BOTTOM_RESERVE = 148 -- keeps the column off the CAST button / dock on desktop
+local DESKTOP_COLUMN_GAP = 8
+-- Phones: 2 px less between column items and inside the card, so the column (62 + 46 + card
+-- with a 62 px action) still clears the thumbstick line on the iPhone 7 preset under the top bar.
+local COMPACT_COLUMN_GAP = 6
+local DESKTOP_CARD_PAD_Y = 8
+local COMPACT_CARD_PAD_Y = 6
+-- "Sidebar" variant: the docked list needs at least this much height (about three rows) or the
+-- column falls back to the QUESTS button and pop-up.
+local SIDEBAR_MIN_LIST = 140
+
+-- Quests pop-up.
+local POPUP_DISPLAY_ORDER = 12 -- above the HUD (10), with the leaderboards; below reeling (20)
+local POPUP_SCRIM = 0.42
+local POPUP_MAX = Vector2.new(480, 560) -- desktop window cap
+local POPUP_DESKTOP_SHARE = Vector2.new(0.9, 0.86) -- of the safe area, for narrow desktop windows
+local POPUP_COMPACT_SHARE = Vector2.new(0.88, 0.86)
+local POPUP_DESKTOP_HEADER = 40
+local POPUP_PADDING = 12
+
+-- Guide chain dots (design px). Shape and size carry the state as well as colour: done = filled
+-- Kelp, current = larger Foam dot with a Brass ring, to do = hollow ring.
+local DOT_SIZE = 12
+local DOT_CURRENT = 16
+local DOT_GAP = 6
+
+-- Lagoon tokens (UI/Tokens.luau): Abyss panel bodies, Deep list wells, Shoal raised row cards,
+-- Brass trim, Driftwood header signs, Kelp progress and "go", Sun only for Gold rewards,
+-- Coral only for the count badge ("look here"), Mist for secondary text like the reset time.
+local C = Kit.Color
+local T = Kit.Tokens
+local CAPTION = T.Text.Caption
+local Motion = Tokens.Motion
 
 local SidebarController = {}
 
-local questList: Frame
-local bestList: Frame
-local bestPanel: Frame
-local resetLabel: TextLabel
-local toggle: TextButton
-local desktopCollapseBtn: TextButton
-local scroll: ScrollingFrame
-local openQuests = 0
-local collapsed = false
-local desktopCollapsed = false
-local hasBestCatches = false
-local compact = false
-local hasHydratedQuests = false
-local previousDoneById: { [string]: boolean } = {}
-local previousGuideId: string? = nil
+local player = Players.LocalPlayer
 
-local handlers: Handlers? = nil
-local goalsPanel: Frame
-local goalsList: Frame
-local goalRows: { GoalRow } = {}
-local goalSignature = ""
+-- Column
+local column: Frame
+local columnLayout: UIListLayout
+local columnScale: UIScale
+local topRow: Frame
+local questsButton: TextButton
+local questsBadge: TextLabel
+local questsBadgeScale: UIScale
+local trophyButton: TextButton
+local utilitySlot: Frame
+local utilityRow: Frame? = nil
 local nextCard: Frame
+local nextCardPadding: UIPadding
 local nextCardTitle: TextLabel
 local nextCardDetail: TextLabel
 local nextCardButton: TextButton
 local nextCardAction: Action? = nil
-local trophyButton: TextButton
+local nextCardKey = "" -- the card's title; the detail is re-tried when it changes
+local detailSuppressed = false -- the detail did not fit above the thumbstick zone
 local hasNextCard = false
+local dockBody: ScrollingFrame
+
+-- Pop-up
+local popupGui: ScreenGui
+local popupScale: UIScale
+local popupWindow: Frame
+local popupWindowScale: UIScale
+local popupHeader: Frame
+local popupClose: TextButton
+local popupBody: ScrollingFrame
+local isOpen = false
+local openListeners: { () -> () } = {}
+
+-- Quest sections (hosted by the pop-up body, or by the dock in the "Sidebar" variant)
+local sectionsHost: Frame
+local guidePanel: Frame
+local guideList: Frame
+local guideNote: TextLabel
+local guideDots: { Frame } = {}
+local dailyPanel: Frame
+local dailyList: Frame
+local resetLabel: TextLabel
+local goalsPanel: Frame
+local goalsList: Frame
+local goalRows: { GoalRow } = {}
+local goalSignature = ""
+
+local compact = false
+local hudMode: HudQuestsMode = "Popup"
+local isDocked = false
+local dockRoom = 0 -- design px left for the docked list (Sidebar variant)
+local dailiesDone = 0
+local dailiesTotal = 0
+local unseenDone = 0 -- quests completed since the pop-up was last opened (the badge)
+local hasHydratedQuests = false
+local previousDoneById: { [string]: boolean } = {}
+local previousGuideDone: number? = nil
+
+local handlers: Handlers? = nil
 
 local function runAction(action: Action?)
 	local current = handlers
@@ -105,16 +184,46 @@ local function runAction(action: Action?)
 	end
 end
 
+-- Actions run from inside the pop-up (guide row, goal rows) close it first, so the panel or
+-- travel they start is never hidden behind the scrim.
+local function runPopupAction(action: Action?)
+	SidebarController.Close()
+	runAction(action)
+end
+
 local function escapeRich(text: string): string
 	return (text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
 end
 
+-- Rows are rebuilt on every sync; frames marked Persistent (the guide chain dots) stay.
 local function clearRows(frame: Frame)
 	for _, child in frame:GetChildren() do
-		if child:IsA("Frame") then
+		if child:IsA("Frame") and child:GetAttribute("Persistent") ~= true then
 			child:Destroy()
 		end
 	end
+end
+
+local function richColor(color: Color3): string
+	return "#" .. color:ToHex()
+end
+
+local function columnGap(): number
+	return if compact then COMPACT_COLUMN_GAP else DESKTOP_COLUMN_GAP
+end
+
+-- A raised Shoal row card inside a Deep list well.
+local function rowCard(parent: Instance, order: number, rim: Color3): Frame
+	local row = Kit.Frame({
+		BackgroundColor3 = C.Shoal,
+		Size = UDim2.fromScale(1, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	Kit.Corner(row, T.Radius.S)
+	Kit.Stroke(row, rim, T.Stroke.Hairline)
+	return row
 end
 
 local function section(
@@ -126,14 +235,13 @@ local function section(
 ): (Frame, Frame, TextLabel, Frame)
 	local panel = Kit.Frame({
 		Name = name,
-		BackgroundColor3 = Color3.fromRGB(58, 70, 88),
+		BackgroundColor3 = C.Abyss,
 		Size = UDim2.new(1, -8, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = order,
 		Parent = parent,
 	})
-	Kit.Corner(panel, 8)
-	Kit.Gradient(panel, Color3.fromRGB(76, 90, 110), Color3.fromRGB(36, 44, 58))
+	Kit.Corner(panel, T.Radius.M)
 	Kit.Trim(panel, edge)
 
 	local content = Kit.Frame({
@@ -143,38 +251,39 @@ local function section(
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = panel,
 	})
-	Kit.Padding(content, 8, 8)
+	Kit.Padding(content, T.Space.S, T.Space.S)
 	Kit.List(content, Enum.FillDirection.Vertical, 6)
 
+	-- Driftwood header sign (the frame language: driftwood signs, brass trim).
 	local header = Kit.Frame({
 		Name = "Header",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = C.Driftwood,
 		Size = UDim2.new(1, 0, 0, 28),
 		LayoutOrder = 1,
 		Parent = content,
 	})
-	Kit.Corner(header, 5)
-	Kit.Gradient(header, Color3.fromRGB(96, 112, 134), Color3.fromRGB(46, 56, 74))
-	Kit.Stroke(header, INK, 1.5)
+	Kit.Corner(header, T.Radius.XS + 1)
+	Kit.Gradient(header, C.Driftwood:Lerp(C.Brass, 0.2), C.DriftwoodDark)
+	Kit.Stroke(header, C.Ink, T.Stroke.Hairline)
 	Kit.Gloss(header)
 
 	local heading = Kit.Label({
 		Text = title,
 		Font = Kit.FontHeavy,
-		TextSize = 14,
-		TextColor3 = Color3.new(1, 1, 1),
+		TextSize = CAPTION,
+		TextColor3 = C.Foam,
 		TextStrokeTransparency = 1,
 		Position = UDim2.fromOffset(10, 0),
 		Size = UDim2.new(1, -16, 1, 0),
 		Parent = header,
 	})
-	Kit.TextStroke(heading, INK, 1.4)
+	Kit.TextStroke(heading, C.Ink, 1.4)
 
 	local note = Kit.Label({
 		Text = "",
 		Font = Kit.FontBody,
-		TextColor3 = Color3.fromHex("#C8D4E4"),
-		TextSize = 12,
+		TextColor3 = C.Foam,
+		TextSize = CAPTION,
 		TextStrokeTransparency = 1,
 		TextWrapped = false,
 		TextXAlignment = Enum.TextXAlignment.Right,
@@ -182,137 +291,227 @@ local function section(
 		Size = UDim2.new(0.48, -10, 1, 0),
 		Parent = header,
 	})
+	Kit.TextStroke(note, C.DriftwoodDark, 1)
 	local list = Kit.Frame({
 		Name = "Rows",
-		BackgroundColor3 = Theme.Panel,
+		BackgroundColor3 = C.Deep,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 2,
 		Parent = content,
 	})
-	Kit.Corner(list, 5)
-	Kit.Stroke(list, INK, 1)
-	Kit.Padding(list, 8, 8)
-	Kit.List(list, Enum.FillDirection.Vertical, 8)
+	Kit.Corner(list, T.Radius.S)
+	Kit.Stroke(list, C.Ink, 1)
+	Kit.Padding(list, T.Space.S, T.Space.S)
+	Kit.List(list, Enum.FillDirection.Vertical, T.Space.S)
 	return panel, list, note, header
 end
 
-local function updateToggle()
-	toggle.Visible = compact
-	scroll.Visible = not compact or not collapsed
-	toggle.Text = if collapsed then `QUESTS  ({openQuests})  +` else "CLOSE QUESTS  -"
-	if desktopCollapseBtn then
-		desktopCollapseBtn.Visible = not compact
-		desktopCollapseBtn.Text = if desktopCollapsed then "+" else "-"
+-- Primary next-step buttons are "go" (Kelp); a Sell step spends nothing but earns Gold (Sun).
+local function primaryRole(action: Action?): Tokens.Role
+	if action and action.label == "SELL" then
+		return "Sun"
 	end
-	if resetLabel then
-		resetLabel.Size = UDim2.new(0.48, if compact then -10 else -34, 1, 0)
+	return "Kelp"
+end
+
+-- Badge ------------------------------------------------------------------------------------
+
+-- The badge reports a fact (quests completed since you last looked), never urgency: no loop,
+-- no timer styling. It pops once when the count rises, and not at all under reduced motion.
+local function updateBadge(popped: boolean?)
+	if not questsBadge then
+		return
 	end
-	local hideDesktopBody = (not compact) and desktopCollapsed
-	if questList then
-		questList.Visible = not hideDesktopBody
-	end
-	if bestPanel then
-		bestPanel.Visible = hasBestCatches and not hideDesktopBody
-	end
-	if goalsList then
-		goalsList.Visible = not hideDesktopBody
-	end
-	if nextCard then
-		nextCard.Visible = compact and collapsed and hasNextCard
-	end
-	if trophyButton then
-		trophyButton.Visible = compact
+	local show = unseenDone > 0 and not isDocked
+	questsBadge.Visible = show
+	questsBadge.Text = tostring(unseenDone)
+	if show and popped and not Kit.ReducedMotion() then
+		questsBadgeScale.Scale = Motion.StampFrom
+		TweenService:Create(questsBadgeScale, Motion.Stamp, { Scale = 1 }):Play()
+	else
+		questsBadgeScale.Scale = 1
 	end
 end
 
-local function renderQuests(quests: { Types.QuestView }, guideStep: GoalTracker.GuideStepInfo?)
-	clearRows(questList)
-	openQuests = 0
-	local completedAny = false
-	local nextDoneById: { [string]: boolean } = {}
-	local currentGuideId: string? = nil
-	for index, quest in quests do
-		nextDoneById[quest.id] = quest.done
-		if quest.kind == "Guide" then
-			currentGuideId = quest.id
-		end
-		if hasHydratedQuests and quest.done and previousDoneById[quest.id] == false then
-			completedAny = true
-		end
-		if not quest.done then
-			openQuests += 1
-		end
-		local isGuide = quest.kind == "Guide"
-		local row = Kit.Frame({
-			BackgroundColor3 = ROW_BG,
-			Size = UDim2.fromScale(1, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-			LayoutOrder = index,
-			Parent = questList,
-		})
-		Kit.Corner(row, 5)
-		Kit.Stroke(
-			row,
-			if isGuide and not quest.done then Color3.fromRGB(134, 104, 46) else Color3.fromRGB(36, 48, 66),
-			1
-		)
-		Kit.Padding(row, 10, 8)
-		Kit.List(row, Enum.FillDirection.Vertical, 4)
+local function updateChrome()
+	if questsButton then
+		questsButton.Text = if dailiesTotal > 0 then `QUESTS {dailiesDone}/{dailiesTotal}` else "QUESTS"
+		questsButton.Visible = not isDocked
+	end
+	if nextCard then
+		nextCard.Visible = hasNextCard
+	end
+	updateBadge()
+end
 
-		local title = quest.title
-		if isGuide then
-			local stepText = if guideStep then ` {guideStep.index}/{guideStep.count}` else ""
-			title = `<font color="#FFD044"><b>GUIDE{stepText}</b></font> - ` .. escapeRich(title)
+-- Column fitting ---------------------------------------------------------------------------
+
+-- Height (design px) of the column's fixed items: QUESTS row, utility row, pinned card and the
+-- gaps between them. The docked list is not counted; it takes whatever is left.
+local function fixedHeight(scale: number): number
+	local used = 0
+	local count = 0
+	for _, item: GuiObject in { topRow, utilitySlot, nextCard } :: { GuiObject } do
+		if item.Visible then
+			used += item.AbsoluteSize.Y / scale
+			count += 1
 		end
+	end
+	return used + math.max(count - 1, 0) * columnGap()
+end
+
+-- Drops the pinned card's detail line when the column would run into the reserved bottom
+-- area (thumbstick on phones, CAST / dock on desktop). It is retried when the card's title
+-- changes or the viewport resizes, never on a content-size change, so it cannot oscillate.
+local function fitColumn()
+	if not column or not columnScale then
+		return
+	end
+	local scale = if columnScale.Scale > 0 then columnScale.Scale else 1
+	local available = column.AbsoluteSize.Y / scale
+	if nextCardDetail.Visible and fixedHeight(scale) > available + 0.5 then
+		detailSuppressed = true
+		nextCardDetail.Visible = false
+	end
+end
+
+-- Puts the quest sections in the dock (Sidebar variant with room) or in the pop-up body.
+local function applyMode()
+	if not sectionsHost or not dockBody or not popupBody then
+		return
+	end
+	local docked = hudMode == "Sidebar" and dockRoom >= SIDEBAR_MIN_LIST
+	local host: Instance = if docked then dockBody else popupBody
+	if docked == isDocked and sectionsHost.Parent == host then
+		return
+	end
+	if docked then
+		SidebarController.Close()
+		unseenDone = 0 -- the list is always in view, so everything is seen
+	end
+	isDocked = docked
+	sectionsHost.Parent = host
+	dockBody.Visible = docked
+	updateChrome()
+end
+
+-- Sizes the docked list to the room left under the pinned card. The fixed items never depend
+-- on the dock, so this cannot feed back into itself.
+local function layoutDock()
+	if not column or not dockBody then
+		return
+	end
+	local scale = if columnScale.Scale > 0 then columnScale.Scale else 1
+	local available = column.AbsoluteSize.Y / scale
+	dockRoom = math.floor(available - fixedHeight(scale) - columnGap())
+	dockBody.Size = UDim2.new(1, -8, 0, math.max(dockRoom, 0))
+	applyMode()
+end
+
+local function relayout()
+	fitColumn()
+	layoutDock()
+end
+
+-- Quest rows -------------------------------------------------------------------------------
+
+-- The "DONE" stamp: text in a Kelp-rimmed pill, so completion never relies on colour alone.
+-- A freshly completed row stamps in (Motion.Stamp) unless reduced motion is on.
+local function doneStamp(parent: Instance, fresh: boolean)
+	local stamp = Kit.Pill({
+		Name = "DoneStamp",
+		Text = "DONE",
+		Font = Kit.FontHeavy,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.fromScale(1, 0.5),
+		Size = UDim2.fromOffset(0, 18),
+		Parent = parent,
+	}, C.Kelp)
+	if fresh and not Kit.ReducedMotion() then
+		local scale = Instance.new("UIScale")
+		scale.Scale = Motion.StampFrom
+		scale.Parent = stamp
+		TweenService:Create(scale, Motion.Stamp, { Scale = 1 }):Play()
+	end
+end
+
+local function questRow(
+	parent: Frame,
+	order: number,
+	quest: Types.QuestView,
+	guideStep: GoalTracker.GuideStepInfo?,
+	fresh: boolean
+)
+	local isGuide = quest.kind == "Guide"
+	-- The open guide step gets the Brass rim; finished quests sink back toward the well.
+	local row = rowCard(parent, order, if isGuide and not quest.done then C.Brass else C.Ink)
+	row.Name = if isGuide then "GuideStep" else "Daily" .. order
+	if quest.done then
+		row.BackgroundColor3 = C.Shoal:Lerp(C.Deep, 0.5)
+	end
+	Kit.Padding(row, 10, T.Space.S)
+	Kit.List(row, Enum.FillDirection.Vertical, T.Space.XS)
+
+	local title = quest.title
+	if isGuide then
+		local stepText = if guideStep then ` {guideStep.index}/{guideStep.count}` else ""
+		title = `<font color="{richColor(C.Brass)}"><b>GUIDE{stepText}</b></font> - ` .. escapeRich(title)
+	end
+	Kit.Label({
+		Name = "Objective",
+		Text = title,
+		Font = Kit.Font,
+		RichText = isGuide,
+		TextColor3 = if quest.done then C.Mist else C.Foam,
+		TextSize = CAPTION,
+		TextStrokeTransparency = 1,
+		Size = UDim2.fromScale(1, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = 1,
+		Parent = row,
+	})
+
+	-- The guide row carries the pinned card's hint too, so the card is a strict subset of it.
+	if isGuide and guideStep and guideStep.hint ~= "" and not quest.done then
 		Kit.Label({
-			Name = "Objective",
-			Text = title,
-			Font = Kit.Font,
-			RichText = isGuide,
-			TextColor3 = if quest.done then MUTED else Theme.Text,
-			TextSize = 14,
+			Name = "Hint",
+			Text = guideStep.hint,
+			Font = Kit.FontBody,
+			TextColor3 = C.Mist,
+			TextSize = CAPTION,
 			TextStrokeTransparency = 1,
 			Size = UDim2.fromScale(1, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
-			LayoutOrder = 1,
-			Parent = row,
-		})
-
-		local progress = Kit.Frame({
-			BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, 17),
 			LayoutOrder = 2,
 			Parent = row,
 		})
-		local track = Kit.Frame({
-			BackgroundColor3 = Color3.fromRGB(34, 44, 58),
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.fromScale(0, 0.5),
-			Size = UDim2.new(1, -78, 0, 8),
-			Parent = progress,
-		})
-		Kit.Corner(track, 4)
-		Kit.Stroke(track, INK, 1)
+	end
 
-		local fraction = if quest.goal > 0 then math.clamp(quest.progress / quest.goal, 0, 1) else 0
-		local fill = Kit.Frame({
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			Size = UDim2.fromScale(fraction, 1),
-			Visible = fraction > 0,
-			Parent = track,
-		})
-		Kit.Corner(fill, 4)
-		local fillTop = if quest.done then GOOD_TOP elseif isGuide then GOLD_TOP else SKY_TOP
-		local fillBot = if quest.done then GOOD_BOT elseif isGuide then GOLD_BOT else SKY_BOT
-		Kit.Gradient(fill, fillTop, fillBot)
+	local progress = Kit.Frame({
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 18),
+		LayoutOrder = 3,
+		Parent = row,
+	})
+	local fraction = if quest.goal > 0 then math.clamp(quest.progress / quest.goal, 0, 1) else 0
+	local bar = Kit.ProgressBar({
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0, 0.5),
+		Size = UDim2.new(1, -78, 0, PROGRESS_HEIGHT),
+		Parent = progress,
+	}, C.Kelp)
+	-- Rows are rebuilt on every state sync, so the bar is set, not tweened from zero.
+	bar.set(if quest.done then 1 else fraction, true)
 
-		local counterColor = if quest.done then Theme.Good elseif isGuide then Theme.Gold else SKY_TOP
+	if quest.done then
+		doneStamp(progress, fresh)
+	else
 		Kit.Label({
-			Text = if quest.done then "DONE" else `{Format.Number(quest.progress)}/{Format.Number(quest.goal)}`,
+			Text = `{Format.Number(quest.progress)}/{Format.Number(quest.goal)}`,
 			Font = Kit.Font,
-			TextColor3 = counterColor,
-			TextSize = 13,
+			TextColor3 = C.Foam,
+			TextSize = CAPTION,
 			TextStrokeTransparency = 1,
 			TextXAlignment = Enum.TextXAlignment.Right,
 			TextWrapped = false,
@@ -321,142 +520,145 @@ local function renderQuests(quests: { Types.QuestView }, guideStep: GoalTracker.
 			Size = UDim2.new(0, 74, 1, 0),
 			Parent = progress,
 		})
-		if not quest.done then
-			Kit.Label({
-				Text = "Reward: " .. quest.reward,
-				Font = Kit.FontBody,
-				TextColor3 = Color3.fromHex("#DAE2EE"),
-				TextSize = 13,
-				TextStrokeTransparency = 1,
-				Size = UDim2.fromScale(1, 0),
-				AutomaticSize = Enum.AutomaticSize.Y,
-				LayoutOrder = 3,
-				Parent = row,
-			})
-		end
-		local guideAction = if isGuide and not quest.done and guideStep then guideStep.action else nil
-		if guideAction then
-			local actionButton = Kit.ActionButton({
-				Name = "GuideAction",
-				Text = guideAction.label,
-				TextSize = 14,
-				Size = UDim2.new(1, 0, 0, DESKTOP_ACTION_HEIGHT),
-				LayoutOrder = 4,
-				Parent = row,
-			}, Theme.Good)
-			actionButton.Activated:Connect(function()
-				runAction(guideAction)
-			end)
-		end
+		-- The reward is earned value, so its amount is Sun; the prefix stays secondary.
+		Kit.Label({
+			Text = `<font color="{richColor(C.Mist)}">Reward:</font> ` .. escapeRich(quest.reward),
+			RichText = true,
+			Font = Kit.Font,
+			TextColor3 = C.Sun,
+			TextSize = CAPTION,
+			TextStrokeTransparency = 1,
+			Size = UDim2.fromScale(1, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = 4,
+			Parent = row,
+		})
 	end
-	if hasHydratedQuests and previousGuideId ~= nil and currentGuideId ~= previousGuideId then
-		completedAny = true
+
+	local guideAction = if isGuide and not quest.done and guideStep then guideStep.action else nil
+	if guideAction then
+		-- Same height as the pinned card's action on phones (D6 touch floor).
+		local actionHeight = if compact then TOUCH_FLOOR else DESKTOP_ACTION_HEIGHT
+		local actionButton = Kit.RoleButton({
+			Name = "GuideAction",
+			Text = guideAction.label,
+			TextSize = CAPTION + 2,
+			Size = UDim2.new(1, 0, 0, actionHeight),
+			LayoutOrder = 5,
+			Parent = row,
+		}, primaryRole(guideAction), actionHeight)
+		actionButton.Activated:Connect(function()
+			runPopupAction(guideAction)
+		end)
 	end
-	previousDoneById = nextDoneById
-	previousGuideId = currentGuideId
-	hasHydratedQuests = true
-	if completedAny then
-		AudioController.Play("QuestComplete")
-	end
-	updateToggle()
 end
 
-local function renderBest(catches: { Types.BestCatch })
-	clearRows(bestList)
-	hasBestCatches = #catches > 0
-	bestPanel.Visible = hasBestCatches and not ((not compact) and desktopCollapsed)
-	for index, entry in catches do
-		local species = Creatures.Get(entry.speciesId)
-		local isSelf = entry.userId == Players.LocalPlayer.UserId
-		local row = Kit.Frame({
-			BackgroundColor3 = if isSelf then Color3.fromRGB(28, 40, 58) else ROW_BG,
-			Size = UDim2.new(1, 0, 0, 42),
-			LayoutOrder = index,
-			Parent = bestList,
-		})
-		Kit.Corner(row, 5)
-		Kit.Stroke(row, if isSelf then Color3.fromRGB(92, 128, 174) else Color3.fromRGB(36, 48, 66), 1)
-
-		local medalStyle = MEDALS[index]
-		local medal = Kit.Frame({
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 6, 0.5, 0),
-			Size = UDim2.fromOffset(30, 30),
-			BackgroundColor3 = if medalStyle then Color3.new(1, 1, 1) else STEEL,
-			Parent = row,
-		})
-		Kit.Corner(medal, 15)
-		if medalStyle then
-			Kit.Gradient(medal, medalStyle.top, medalStyle.bot)
-			Kit.Stroke(medal, medalStyle.rim, 1.5)
+-- Seven dots for the guide chain: done (filled Kelp), current (larger, Foam with a Brass ring),
+-- to do (hollow Mist ring). The header note spells the step out ("Step 3 of 7").
+local function paintGuideDots(stepIndex: number, currentDone: boolean)
+	for index, dot in guideDots do
+		local stroke = dot:FindFirstChildOfClass("UIStroke")
+		local isDone = index < stepIndex or (index == stepIndex and currentDone)
+		local isCurrent = index == stepIndex and not currentDone
+		local side = if isCurrent then DOT_CURRENT else DOT_SIZE
+		dot.Size = UDim2.fromOffset(side, side)
+		if isDone then
+			dot.BackgroundColor3 = C.Kelp
+			dot.BackgroundTransparency = 0
+		elseif isCurrent then
+			dot.BackgroundColor3 = C.Foam
+			dot.BackgroundTransparency = 0
 		else
-			Kit.Stroke(medal, INK, 1)
+			dot.BackgroundColor3 = C.Deep
+			dot.BackgroundTransparency = 0
 		end
-
-		Kit.Label({
-			Text = "#" .. index,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			TextColor3 = if medalStyle then Color3.fromRGB(40, 26, 10) else Theme.Text,
-			TextSize = 13,
-			TextStrokeTransparency = 1,
-			Font = Kit.FontHeavy,
-			Size = UDim2.fromScale(1, 1),
-			Parent = medal,
-		})
-		Kit.Label({
-			Text = entry.name,
-			Font = Kit.Font,
-			TextSize = 14,
-			TextStrokeTransparency = 1,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			TextWrapped = false,
-			Position = UDim2.fromOffset(44, 3),
-			Size = UDim2.new(1, -118, 0, 19),
-			Parent = row,
-		})
-		Kit.Label({
-			Text = if species then species.name else "Unknown",
-			Font = Kit.FontBody,
-			TextColor3 = if species then Rarities.Get(species.rarity).color else MUTED,
-			TextSize = 13,
-			TextStrokeTransparency = 1,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			TextWrapped = false,
-			Position = UDim2.fromOffset(44, 21),
-			Size = UDim2.new(1, -118, 0, 17),
-			Parent = row,
-		})
-		Kit.Label({
-			Text = Format.Weight(entry.weight),
-			Font = Kit.Font,
-			TextSize = 13,
-			TextStrokeTransparency = 1,
-			TextColor3 = Color3.fromRGB(246, 240, 224),
-			TextXAlignment = Enum.TextXAlignment.Right,
-			TextWrapped = false,
-			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -8, 0, 0),
-			Size = UDim2.new(0, 68, 1, 0),
-			Parent = row,
-		})
+		if stroke then
+			stroke.Color = if isCurrent then C.Brass elseif isDone then C.Ink else C.Mist
+			stroke.Thickness = if isCurrent then T.Stroke.Rim else T.Stroke.Hairline
+		end
 	end
+end
+
+-- Guide steps completed so far (nil before the first state arrives).
+local function guideStepsDone(snapshot: Types.Snapshot): number?
+	if not snapshot.quests then
+		return nil
+	end
+	local step = GoalTracker.GuideStep(snapshot)
+	if step then
+		return step.index - 1 + (if step.quest.done then 1 else 0)
+	end
+	return GUIDE_COUNT
+end
+
+local function renderQuests(snapshot: Types.Snapshot)
+	local quests: { Types.QuestView } = snapshot.quests or {}
+	local guideStep = GoalTracker.GuideStep(snapshot)
+
+	-- Completions since the last render: dailies that turned done, and guide steps passed.
+	local newlyDone = 0
+	local freshIds: { [string]: boolean } = {}
+	local nextDoneById: { [string]: boolean } = {}
+	for _, quest in quests do
+		nextDoneById[quest.id] = quest.done
+		if hasHydratedQuests and quest.done and previousDoneById[quest.id] == false then
+			freshIds[quest.id] = true
+			if quest.kind ~= "Guide" then
+				newlyDone += 1
+			end
+		end
+	end
+	local guideDone = guideStepsDone(snapshot)
+	if hasHydratedQuests and guideDone and previousGuideDone then
+		newlyDone += math.max(guideDone - previousGuideDone, 0)
+	end
+	previousDoneById = nextDoneById
+	previousGuideDone = guideDone
+	hasHydratedQuests = true
+
+	-- GUIDE section: chain dots above the current step.
+	clearRows(guideList)
+	guidePanel.Visible = guideStep ~= nil
+	if guideStep then
+		guideNote.Text = `Step {guideStep.index} of {guideStep.count}`
+		paintGuideDots(guideStep.index, guideStep.quest.done)
+		questRow(guideList, 2, guideStep.quest, guideStep, freshIds[guideStep.quest.id] == true)
+	end
+
+	-- DAILY QUESTS section.
+	clearRows(dailyList)
+	dailiesDone = 0
+	dailiesTotal = 0
+	for index, quest in quests do
+		if quest.kind ~= "Guide" then
+			dailiesTotal += 1
+			if quest.done then
+				dailiesDone += 1
+			end
+			questRow(dailyList, index, quest, nil, freshIds[quest.id] == true)
+		end
+	end
+	dailyPanel.Visible = dailiesTotal > 0
+
+	if newlyDone > 0 then
+		AudioController.Play("QuestComplete")
+		if not isOpen and not isDocked then
+			unseenDone += newlyDone
+			updateChrome()
+			updateBadge(true)
+			return
+		end
+	end
+	updateChrome()
 end
 
 -- Next goals (after the guide) -------------------------------------------------------
 
 local function buildGoalRow(index: number): GoalRow
-	local row = Kit.Frame({
-		Name = "Goal" .. index,
-		BackgroundColor3 = ROW_BG,
-		Size = UDim2.fromScale(1, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		LayoutOrder = index,
-		Parent = goalsList,
-	})
-	Kit.Corner(row, 5)
-	Kit.Stroke(row, Color3.fromRGB(134, 104, 46), 1)
-	Kit.Padding(row, 10, 8)
-	Kit.List(row, Enum.FillDirection.Vertical, 4)
+	local row = rowCard(goalsList, index, C.Brass:Lerp(C.Ink, 0.35))
+	row.Name = "Goal" .. index
+	Kit.Padding(row, 10, T.Space.S)
+	Kit.List(row, Enum.FillDirection.Vertical, T.Space.XS)
 
 	local actionHeight = if compact then Kit.Compact.ButtonHeight else DESKTOP_ACTION_HEIGHT
 	local top = Kit.Frame({
@@ -469,48 +671,40 @@ local function buildGoalRow(index: number): GoalRow
 		Name = "Title",
 		Text = "",
 		Font = Kit.Font,
-		TextSize = 14,
+		TextSize = CAPTION,
+		TextColor3 = C.Foam,
 		TextStrokeTransparency = 1,
 		Size = UDim2.new(1, -(INLINE_ACTION_WIDTH + 6), 1, 0),
 		Parent = top,
 	})
-	local button = Kit.ActionButton({
+	-- Goal buttons only navigate (open a tab), so they are Lagoon, not the primary Kelp.
+	local button = Kit.RoleButton({
 		Name = "GoalAction",
 		Text = "",
-		TextSize = 13,
+		TextSize = CAPTION,
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
 		Size = UDim2.fromOffset(INLINE_ACTION_WIDTH, actionHeight),
 		Parent = top,
-	}, Theme.Accent)
+	}, "Lagoon", actionHeight)
 
 	local progress = Kit.Frame({
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, 17),
+		Size = UDim2.new(1, 0, 0, 18),
 		LayoutOrder = 2,
 		Parent = row,
 	})
-	local track = Kit.Frame({
-		BackgroundColor3 = Color3.fromRGB(34, 44, 58),
+	local bar = Kit.ProgressBar({
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.fromScale(0, 0.5),
-		Size = UDim2.new(1, -56, 0, 8),
+		Size = UDim2.new(1, -56, 0, PROGRESS_HEIGHT),
 		Parent = progress,
-	})
-	Kit.Corner(track, 4)
-	Kit.Stroke(track, INK, 1)
-	local fill = Kit.Frame({
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		Size = UDim2.fromScale(0, 1),
-		Parent = track,
-	})
-	Kit.Corner(fill, 4)
-	Kit.Gradient(fill, GOLD_TOP, GOLD_BOT)
+	}, C.Kelp)
 	local percent = Kit.Label({
 		Text = "",
 		Font = Kit.Font,
-		TextColor3 = Theme.Gold,
-		TextSize = 13,
+		TextColor3 = C.Foam,
+		TextSize = CAPTION,
 		TextStrokeTransparency = 1,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		TextWrapped = false,
@@ -523,22 +717,25 @@ local function buildGoalRow(index: number): GoalRow
 		Name = "Detail",
 		Text = "",
 		Font = Kit.FontBody,
-		TextColor3 = Color3.fromHex("#DAE2EE"),
-		TextSize = 13,
+		TextColor3 = C.Mist,
+		TextSize = CAPTION,
 		TextStrokeTransparency = 1,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 3,
 		Parent = row,
 	})
-	return { frame = row, title = title, fill = fill, percent = percent, detail = detail, button = button }
+	return { frame = row, title = title, bar = bar, percent = percent, detail = detail, button = button }
 end
 
 local function fillGoalRow(row: GoalRow, goal: Goal)
 	row.title.Text = goal.title
 	row.detail.Text = goal.detail
-	row.fill.Size = UDim2.fromScale(goal.progress, 1)
-	row.fill.Visible = goal.progress > 0
+	-- Tweened toward the new value; the bar only moves when the goal actually progresses.
+	if row.frame:GetAttribute("Progress") ~= goal.progress then
+		row.frame:SetAttribute("Progress", goal.progress)
+		row.bar.set(goal.progress)
+	end
 	row.percent.Text = `{math.floor(goal.progress * 100)}%`
 	local action = goal.action
 	row.button.Visible = action ~= nil
@@ -551,16 +748,26 @@ local function setNextCard(title: string?, detail: string, action: Action?)
 	if title then
 		nextCardTitle.Text = title
 		nextCardDetail.Text = detail
+		-- A new step or goal gets another chance to show its detail line.
+		if title ~= nextCardKey then
+			nextCardKey = title
+			detailSuppressed = false
+		end
+		nextCardDetail.Visible = detail ~= "" and not detailSuppressed
 		nextCardButton.Visible = action ~= nil
 		nextCardButton.Text = if action then action.label else ""
+		local role: Tokens.Role = primaryRole(action)
+		if nextCardButton:GetAttribute("KitRole") ~= role then
+			Kit.SetRole(nextCardButton, role)
+		end
 	end
-	updateToggle()
+	updateChrome()
 end
 
 -- Rebuilds goal rows only when the set of goals changes; otherwise updates text in
 -- place so the once-a-second refresh never flickers.
 local function renderGoals(snapshot: Types.Snapshot?)
-	local goals = GoalTracker.Goals(snapshot, Players.LocalPlayer)
+	local goals = GoalTracker.Goals(snapshot, player)
 	goalsPanel.Visible = #goals > 0
 	local parts: { string } = {}
 	for _, goal in goals do
@@ -578,7 +785,7 @@ local function renderGoals(snapshot: Types.Snapshot?)
 			local goalAction = goal.action
 			row.button.Activated:Connect(function()
 				-- Rows are rebuilt whenever the goal set changes, so this action stays current.
-				runAction(goalAction)
+				runPopupAction(goalAction)
 			end)
 			table.insert(goalRows, row)
 		end
@@ -591,139 +798,84 @@ local function renderGoals(snapshot: Types.Snapshot?)
 	end
 end
 
--- Phone card: the guide step while the chain runs, then the closest goal.
+-- Pinned card: the guide step while the chain runs, then the closest goal (D4).
 local function renderNextCard(snapshot: Types.Snapshot?)
 	if not nextCard then
 		return
 	end
 	local step = GoalTracker.GuideStep(snapshot)
 	if step and not step.quest.done then
-		setNextCard(`GUIDE {step.index}/{step.count} - {step.quest.title}`, step.hint, step.action)
+		local prefix = `<font color="{richColor(C.Brass)}"><b>GUIDE {step.index}/{step.count}</b></font>`
+		setNextCard(`{prefix} - {escapeRich(step.quest.title)}`, step.hint, step.action)
 		return
 	end
-	local goals = GoalTracker.Goals(snapshot, Players.LocalPlayer)
+	local goals = GoalTracker.Goals(snapshot, player)
 	local top = goals[1]
 	if top then
-		setNextCard(`NEXT GOAL - {top.title}`, top.detail, top.action)
+		local prefix = `<font color="{richColor(C.Brass)}"><b>NEXT GOAL</b></font>`
+		setNextCard(`{prefix} - {escapeRich(top.title)}`, top.detail, top.action)
 	else
 		setNextCard(nil, "", nil)
 	end
 end
 
+-- The daily reset time is plain Mist text: a fact, never styled as urgent.
 local function refreshReset()
 	local snapshot = ClientState.Snapshot
 	if snapshot and snapshot.questResetIn then
-		resetLabel.Text = "Reset " .. Format.Duration(ClientState.Remaining(snapshot.questResetIn))
+		resetLabel.Text = "New quests in " .. Format.Duration(ClientState.Remaining(snapshot.questResetIn))
 	end
 end
 
-function SidebarController.Init()
+-- Construction ------------------------------------------------------------------------
+
+local function buildColumn()
 	local gui = Kit.ScreenGui("Sidebar", 5)
-	local scale = Kit.AutoScale(gui)
-	compact = Kit.IsCompact()
-	collapsed = compact
-	local column = Kit.Frame({
+	columnScale = Kit.AutoScale(gui)
+
+	column = Kit.Frame({
 		Name = "Column",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(if compact then 10 else 20, if compact then 10 else 16),
-		Size = UDim2.new(0, WIDTH + 8, 1, -164),
+		Size = UDim2.new(0, WIDTH + 8, 1, 0),
 		Parent = gui,
 	})
+	columnLayout = Kit.List(column, Enum.FillDirection.Vertical, DESKTOP_COLUMN_GAP)
 
-	toggle = Kit.Button({
-		Name = "Toggle",
-		Text = "QUESTS",
-		Font = Kit.FontHeavy,
-		TextSize = 14,
-		TextStrokeTransparency = 1,
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		Size = UDim2.fromOffset(156, 46),
+	-- (a) QUESTS + trophy. Both open a panel (navigation), so Lagoon.
+	topRow = Kit.Frame({
+		Name = "TopRow",
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -8, 0, DESKTOP_ROW_HEIGHT),
+		LayoutOrder = 1,
 		Parent = column,
 	})
-	Kit.TextStroke(toggle, INK, 1.4)
-	Kit.Gradient(toggle, Color3.fromRGB(72, 86, 108), INK)
-	Kit.Trim(toggle, BRASS)
-	Kit.Gloss(toggle)
-	Kit.HoverScale(toggle, 1.04)
-	toggle.Activated:Connect(function()
-		collapsed = not collapsed
-		updateToggle()
+	Kit.List(topRow, Enum.FillDirection.Horizontal, DESKTOP_COLUMN_GAP)
+	questsButton = Kit.RoleButton({
+		Name = "QuestsButton",
+		Text = "QUESTS",
+		TextSize = CAPTION,
+		Size = UDim2.fromOffset(DESKTOP_QUESTS_WIDTH, DESKTOP_ROW_HEIGHT),
+		LayoutOrder = 1,
+		Parent = topRow,
+	}, "Lagoon", TOUCH_FLOOR)
+	questsButton.Activated:Connect(function()
+		SidebarController.Toggle()
 	end)
+	-- Coral count badge (Kit.Badge): quests completed since the pop-up was last opened.
+	questsBadge = Kit.Badge(questsButton, "")
+	questsBadge.Name = "DoneBadge"
+	questsBadge.Visible = false
+	questsBadgeScale = Instance.new("UIScale")
+	questsBadgeScale.Parent = questsBadge
 
-	scroll = Instance.new("ScrollingFrame")
-	scroll.Name = "Boards"
-	scroll.BackgroundTransparency = 1
-	scroll.BorderSizePixel = 0
-	scroll.ScrollBarThickness = 3
-	scroll.ScrollBarImageColor3 = STEEL_EDGE
-	scroll.ScrollingDirection = Enum.ScrollingDirection.Y
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.CanvasSize = UDim2.fromOffset(0, 0)
-	scroll.Parent = column
-	Kit.Padding(scroll, 3, 3)
-	local layout = Kit.List(scroll, Enum.FillDirection.Vertical, 10)
-
-	local _, quests, reset, questHeader = section(scroll, "Quests", "ACTIVE QUESTS", 1, BRASS)
-	questList = quests
-	resetLabel = reset
-
-	desktopCollapseBtn = Kit.Button({
-		Name = "DesktopCollapse",
-		Text = "-",
-		Font = Kit.FontHeavy,
-		TextSize = 16,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -4, 0.5, 0),
-		Size = UDim2.fromOffset(22, 22),
-		ZIndex = questHeader.ZIndex + 2,
-		Parent = questHeader,
-	})
-	Kit.Corner(desktopCollapseBtn, 5)
-	Kit.Gradient(desktopCollapseBtn, Color3.fromRGB(78, 94, 118), Color3.fromRGB(34, 44, 62))
-	Kit.Stroke(desktopCollapseBtn, BRASS, 1.3)
-	Kit.TextStroke(desktopCollapseBtn, INK, 1.2)
-	Kit.HoverScale(desktopCollapseBtn, 1.08)
-
-	local best, bestRows = section(scroll, "BestCatches", "SERVER BEST CATCHES", 2, STEEL_EDGE)
-	bestPanel = best
-	bestList = bestRows
-	bestPanel.Visible = false
-
-	local goals, goalRowsFrame, goalsNote = section(scroll, "Goals", "NEXT GOALS", 0, Theme.Gold)
-	goalsPanel = goals
-	goalsList = goalRowsFrame
-	goalsNote.Text = "closest first"
-	goalsPanel.Visible = false
-
-	-- Desktop: all-time leaderboards under the boards.
-	local boardsButton = Kit.ActionButton({
-		Name = "LeaderboardsButton",
-		Text = "🏆  ALL-TIME LEADERBOARDS",
-		TextSize = 14,
-		Size = UDim2.new(1, -8, 0, 36),
-		LayoutOrder = 10,
-		Parent = scroll,
-	}, Color3.fromRGB(176, 124, 40))
-	boardsButton.Activated:Connect(function()
-		local current = handlers
-		if current then
-			current.openLeaderboard()
-		end
-	end)
-
-	-- Phones: trophy button beside the QUESTS toggle.
-	trophyButton = Kit.ActionButton({
+	trophyButton = Kit.RoleButton({
 		Name = "LeaderboardsTrophy",
 		Text = "🏆",
-		TextSize = 20,
-		Position = UDim2.fromOffset(164, 0),
-		Size = UDim2.fromOffset(TROPHY_SIZE, TROPHY_SIZE),
-		Visible = compact,
-		Parent = column,
-	}, Color3.fromRGB(176, 124, 40))
+		TextSize = T.Text.Button,
+		Size = UDim2.fromOffset(DESKTOP_ROW_HEIGHT, DESKTOP_ROW_HEIGHT),
+		LayoutOrder = 2,
+		Parent = topRow,
+	}, "Lagoon", TOUCH_FLOOR)
 	trophyButton.Activated:Connect(function()
 		local current = handlers
 		if current then
@@ -731,82 +883,322 @@ function SidebarController.Init()
 		end
 	end)
 
-	-- Phones: the next-step card under the toggle while the boards are collapsed.
-	nextCard = Kit.Frame({
-		Name = "NextStepCard",
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		Position = UDim2.fromOffset(0, 52),
+	-- (b) Utility slot: the HUD's Daily-claim + "?" row lands here (MountUtility).
+	utilitySlot = Kit.Frame({
+		Name = "UtilitySlot",
+		BackgroundTransparency = 1,
 		Size = UDim2.new(1, -8, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = 2,
 		Visible = false,
 		Parent = column,
 	})
-	Kit.Corner(nextCard, 8)
-	Kit.Gradient(nextCard, Color3.fromRGB(76, 90, 110), Color3.fromRGB(36, 44, 58))
-	Kit.Trim(nextCard, BRASS)
-	Kit.Padding(nextCard, 10, 8)
-	Kit.List(nextCard, Enum.FillDirection.Vertical, 6)
+
+	-- (c) The pinned next-step card.
+	nextCard = Kit.Frame({
+		Name = "NextStepCard",
+		BackgroundColor3 = C.Abyss,
+		Size = UDim2.new(1, -8, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = 3,
+		Visible = false,
+		Parent = column,
+	})
+	Kit.Corner(nextCard, T.Radius.M)
+	Kit.Trim(nextCard, C.Brass)
+	-- Content goes in an inner frame: a list layout on the trimmed card itself would stack
+	-- Kit.Trim's four corner plates in a column at the card's top-left.
+	local nextCardContent = Kit.Frame({
+		Name = "Content",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Parent = nextCard,
+	})
+	nextCardPadding = Kit.Padding(nextCardContent, 10, DESKTOP_CARD_PAD_Y)
+	Kit.List(nextCardContent, Enum.FillDirection.Vertical, 6)
 	nextCardTitle = Kit.Label({
 		Name = "Title",
 		Text = "",
 		Font = Kit.Font,
-		TextSize = 14,
-		TextColor3 = Theme.Gold,
+		RichText = true,
+		TextSize = CAPTION,
+		TextColor3 = C.Foam,
 		TextStrokeTransparency = 1,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 1,
-		Parent = nextCard,
+		Parent = nextCardContent,
 	})
 	nextCardDetail = Kit.Label({
 		Name = "Detail",
 		Text = "",
 		Font = Kit.FontBody,
-		TextSize = 13,
-		TextColor3 = Color3.fromHex("#DAE2EE"),
+		TextSize = CAPTION,
+		TextColor3 = C.Mist,
 		TextStrokeTransparency = 1,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 2,
-		Parent = nextCard,
+		Parent = nextCardContent,
 	})
-	nextCardButton = Kit.ActionButton({
+	nextCardButton = Kit.RoleButton({
 		Name = "NextStepAction",
 		Text = "",
-		TextSize = 16,
-		Size = UDim2.new(1, 0, 0, Kit.Compact.ButtonHeight),
+		TextSize = T.Text.Body,
+		Size = UDim2.new(1, 0, 0, DESKTOP_CARD_ACTION),
 		LayoutOrder = 3,
-		Parent = nextCard,
-	}, Theme.Good)
+		Parent = nextCardContent,
+	}, "Kelp", TOUCH_FLOOR)
 	nextCardButton.Activated:Connect(function()
 		runAction(nextCardAction)
 	end)
 
-	local function resize()
-		local newCompact = Kit.IsCompact()
-		if compact ~= newCompact then
-			compact = newCompact
-			collapsed = compact
-		end
-		column.Position = UDim2.fromOffset(if compact then 10 else 20, if compact then 10 else 16)
-		local top = if compact then 52 else 0
-		local available = math.max(0, column.AbsoluteSize.Y / scale.Scale - top)
-		local height = math.min(available, layout.AbsoluteContentSize.Y / scale.Scale + 8)
-		scroll.Position = UDim2.fromOffset(0, top)
-		scroll.Size = UDim2.new(1, 0, 0, height)
-		updateToggle()
+	-- (d) "Sidebar" variant: the quest sections docked open under the card (non-modal).
+	dockBody = Instance.new("ScrollingFrame")
+	dockBody.Name = "QuestDock"
+	dockBody.BackgroundTransparency = 1
+	dockBody.BorderSizePixel = 0
+	dockBody.ScrollBarThickness = 4
+	dockBody.ScrollBarImageColor3 = C.Mist
+	dockBody.ScrollingDirection = Enum.ScrollingDirection.Y
+	dockBody.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	dockBody.CanvasSize = UDim2.fromOffset(0, 0)
+	dockBody.Size = UDim2.new(1, -8, 0, 0)
+	dockBody.LayoutOrder = 4
+	dockBody.Visible = false
+	dockBody.Parent = column
+	Kit.List(dockBody, Enum.FillDirection.Vertical, 10)
+
+	local function layoutColumn()
+		compact = Kit.IsCompact()
+		local origin = if compact then COMPACT_ORIGIN else DESKTOP_ORIGIN
+		local reserve = if compact then Kit.Compact.ThumbstickClearance else DESKTOP_BOTTOM_RESERVE
+		column.Position = UDim2.fromOffset(origin.X, origin.Y)
+		column.Size = UDim2.new(0, WIDTH + 8, 1, -(origin.Y + reserve))
+		columnLayout.Padding = UDim.new(0, columnGap())
+
+		-- Phones: QUESTS, the trophy (matches QUESTS) and the card action at the touch floor;
+		-- the utility row keeps the HUD's own height.
+		local rowHeight = if compact then TOUCH_FLOOR else DESKTOP_ROW_HEIGHT
+		topRow.Size = UDim2.new(1, -8, 0, rowHeight)
+		questsButton.Size = UDim2.fromOffset(if compact then COMPACT_QUESTS_WIDTH else DESKTOP_QUESTS_WIDTH, rowHeight)
+		questsButton.TextSize = if compact then T.Text.Body else CAPTION
+		trophyButton.Size = UDim2.fromOffset(rowHeight, rowHeight)
+		trophyButton.TextSize = if compact then T.Text.Title else T.Text.Button
+		nextCardButton.Size = UDim2.new(1, 0, 0, if compact then TOUCH_FLOOR else DESKTOP_CARD_ACTION)
+		local padY = if compact then COMPACT_CARD_PAD_Y else DESKTOP_CARD_PAD_Y
+		nextCardPadding.PaddingTop = UDim.new(0, padY)
+		nextCardPadding.PaddingBottom = UDim.new(0, padY)
+
+		-- A new viewport may have room for the detail line again.
+		detailSuppressed = false
+		nextCardDetail.Visible = nextCardDetail.Text ~= "" and hasNextCard
+		relayout()
 	end
-	desktopCollapseBtn.Activated:Connect(function()
-		desktopCollapsed = not desktopCollapsed
-		updateToggle()
-		resize()
-	end)
-	column:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
-	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(resize)
-	scale:GetPropertyChangedSignal("Scale"):Connect(resize)
-	gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
-	resize()
+	column:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutColumn)
+	columnScale:GetPropertyChangedSignal("Scale"):Connect(layoutColumn)
+	for _, item: GuiObject in { topRow, utilitySlot, nextCard } :: { GuiObject } do
+		item:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
+		item:GetPropertyChangedSignal("Visible"):Connect(relayout)
+	end
+	gui.Parent = player:WaitForChild("PlayerGui")
+	layoutColumn()
 end
+
+-- The GUIDE / NEXT GOALS / DAILY QUESTS sections, built once into a host frame that moves
+-- between the pop-up body and the dock.
+local function buildSections()
+	sectionsHost = Kit.Frame({
+		Name = "QuestSections",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	})
+	Kit.List(sectionsHost, Enum.FillDirection.Vertical, 10)
+
+	-- GUIDE: chain dots, then the current step (the pinned card's superset).
+	local guide, guideRows, note = section(sectionsHost, "Guide", "GUIDE", 1, C.Brass)
+	guidePanel = guide
+	guideList = guideRows
+	guideNote = note
+	guidePanel.Visible = false
+	local dots = Kit.Frame({
+		Name = "ChainDots",
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, DOT_CURRENT + 2),
+		LayoutOrder = 1,
+		Parent = guideRows,
+	})
+	dots:SetAttribute("Persistent", true) -- kept when clearRows rebuilds the step row
+	local dotsLayout = Kit.List(dots, Enum.FillDirection.Horizontal, DOT_GAP)
+	dotsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	for index = 1, GUIDE_COUNT do
+		local dot = Kit.Frame({
+			Name = "Dot" .. index,
+			BackgroundColor3 = C.Deep,
+			Size = UDim2.fromOffset(DOT_SIZE, DOT_SIZE),
+			LayoutOrder = index,
+			Parent = dots,
+		})
+		Kit.Corner(dot, DOT_CURRENT)
+		Kit.Stroke(dot, C.Mist, T.Stroke.Hairline)
+		table.insert(guideDots, dot)
+	end
+
+	local goals, goalRowsFrame, goalsNote = section(sectionsHost, "Goals", "NEXT GOALS", 2, C.Brass)
+	goalsPanel = goals
+	goalsList = goalRowsFrame
+	goalsNote.Text = "closest first"
+	goalsPanel.Visible = false
+
+	local daily, dailyRows = section(sectionsHost, "Quests", "DAILY QUESTS", 3, C.Brass)
+	dailyPanel = daily
+	dailyList = dailyRows
+	-- The reset time sits under the rows in plain Mist (never Coral, never animated).
+	local content = dailyRows.Parent
+	resetLabel = Kit.Label({
+		Name = "ResetNote",
+		Text = "",
+		Font = Kit.FontBody,
+		TextColor3 = C.Mist,
+		TextSize = CAPTION,
+		TextStrokeTransparency = 1,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Size = UDim2.new(1, 0, 0, 18),
+		LayoutOrder = 3,
+		Parent = content,
+	})
+end
+
+local function buildPopup()
+	popupGui = Kit.ScreenGui("QuestsPopup", POPUP_DISPLAY_ORDER)
+	popupGui.Enabled = false
+	popupScale = Kit.AutoScale(popupGui)
+
+	local backdrop = Kit.Button({
+		Name = "Backdrop",
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = C.Ink,
+		BackgroundTransparency = POPUP_SCRIM,
+		Parent = popupGui,
+	})
+	Kit.CoverTopInset(backdrop)
+	backdrop.Activated:Connect(function()
+		SidebarController.Close()
+	end)
+
+	-- Abyss body with Brass trim, the same shell as the other modals.
+	popupWindow = Kit.Frame({
+		Name = "QuestsWindow",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(POPUP_MAX.X, POPUP_MAX.Y),
+		Active = true, -- taps on the window must not fall through to the scrim
+		ZIndex = 2,
+		Parent = popupGui,
+	})
+	Kit.Corner(popupWindow, T.Radius.L)
+	Kit.Gradient(popupWindow, C.Abyss:Lerp(C.Shoal, 0.22), C.Abyss)
+	Kit.Trim(popupWindow, C.Brass)
+	popupWindowScale = Instance.new("UIScale")
+	popupWindowScale.Name = "OpenScale"
+	popupWindowScale.Parent = popupWindow
+
+	local content = Kit.Frame({
+		Name = "Content",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Parent = popupWindow,
+	})
+	Kit.Padding(content, POPUP_PADDING, POPUP_PADDING)
+
+	-- Driftwood sign header: title + the one close button (Coral).
+	popupHeader = Kit.Frame({
+		Name = "Header",
+		BackgroundColor3 = C.Driftwood,
+		Size = UDim2.new(1, 0, 0, POPUP_DESKTOP_HEADER),
+		Parent = content,
+	})
+	Kit.Corner(popupHeader, T.Radius.S)
+	Kit.Gradient(popupHeader, C.Driftwood, C.DriftwoodDark)
+	Kit.Stroke(popupHeader, C.Brass, T.Stroke.Rim)
+	Kit.Gloss(popupHeader)
+	local title = Kit.Label({
+		Name = "Title",
+		Text = "QUESTS",
+		Font = Kit.FontHeavy,
+		TextSize = T.Text.Title,
+		TextColor3 = C.Foam,
+		TextWrapped = false,
+		Position = UDim2.fromOffset(T.Space.M, 0),
+		Size = UDim2.new(1, -(POPUP_DESKTOP_HEADER + T.Space.M * 2), 1, 0),
+		Parent = popupHeader,
+	})
+	Kit.TextStroke(title, C.Ink, 1.6)
+	popupClose = Kit.CloseButton({
+		Name = "Close",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.fromScale(1, 0.5),
+		Size = UDim2.fromOffset(POPUP_DESKTOP_HEADER, POPUP_DESKTOP_HEADER),
+		ZIndex = popupHeader.ZIndex + 2,
+		Parent = popupHeader,
+	}, TOUCH_FLOOR)
+	popupClose.Activated:Connect(function()
+		SidebarController.Close()
+	end)
+
+	popupBody = Instance.new("ScrollingFrame")
+	popupBody.Name = "Body"
+	popupBody.BackgroundTransparency = 1
+	popupBody.BorderSizePixel = 0
+	popupBody.ScrollBarThickness = 4
+	popupBody.ScrollBarImageColor3 = C.Mist
+	popupBody.ScrollingDirection = Enum.ScrollingDirection.Y
+	popupBody.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	popupBody.CanvasSize = UDim2.fromOffset(0, 0)
+	popupBody.Parent = content
+	Kit.Padding(popupBody, 3, 3)
+	Kit.List(popupBody, Enum.FillDirection.Vertical, 10)
+
+	sectionsHost.Parent = popupBody
+
+	local function layoutPopup()
+		local isCompact = Kit.IsCompact()
+		local scale = if popupScale.Scale > 0 then popupScale.Scale else 1
+		local area = popupGui.AbsoluteSize / scale
+		local share = if isCompact then POPUP_COMPACT_SHARE else POPUP_DESKTOP_SHARE
+		local width = area.X * share.X
+		local height = area.Y * share.Y
+		if not isCompact then
+			width = math.min(width, POPUP_MAX.X)
+			height = math.min(height, POPUP_MAX.Y)
+		end
+		popupWindow.Size = UDim2.fromOffset(math.floor(width), math.floor(height))
+
+		-- The close button meets the D6 touch floor on phones too.
+		local headerHeight = if isCompact then TOUCH_FLOOR else POPUP_DESKTOP_HEADER
+		popupHeader.Size = UDim2.new(1, 0, 0, headerHeight)
+		popupClose.Size = UDim2.fromOffset(headerHeight, headerHeight)
+		title.Size = UDim2.new(1, -(headerHeight + T.Space.M * 2), 1, 0)
+		popupBody.Position = UDim2.fromOffset(0, headerHeight + T.Space.S)
+		popupBody.Size = UDim2.new(1, 0, 1, -(headerHeight + T.Space.S))
+	end
+	popupGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutPopup)
+	popupScale:GetPropertyChangedSignal("Scale"):Connect(layoutPopup)
+	popupGui.Parent = player:WaitForChild("PlayerGui")
+	layoutPopup()
+end
+
+-- The A/B arm the server assigned (Player attribute HudQuestsMode); "Popup" until it arrives.
+local function readHudMode()
+	local value = player:GetAttribute("HudQuestsMode")
+	hudMode = if value == "Sidebar" then "Sidebar" else "Popup"
+	applyMode()
+end
+
+-- Public API ---------------------------------------------------------------------------
 
 -- Wired by the client bootstrap: how to run a guide/goal action and open the
 -- leaderboards (keeps this controller free of HUD requires).
@@ -814,9 +1206,101 @@ function SidebarController.SetHandlers(value: Handlers)
 	handlers = value
 end
 
+-- Hosts another controller's row (the HUD's Daily-claim + "?" guide row) in the column,
+-- between the QUESTS row and the pinned card. The row keeps its own height.
+function SidebarController.MountUtility(row: Frame)
+	if utilityRow and utilityRow ~= row and utilityRow.Parent == utilitySlot then
+		utilityRow.Parent = nil
+	end
+	utilityRow = row
+	row.AnchorPoint = Vector2.zero
+	row.Position = UDim2.fromOffset(0, 0)
+	row.Size = UDim2.new(1, 0, 0, row.Size.Y.Offset)
+	row.LayoutOrder = 1
+	row.Parent = utilitySlot
+	utilitySlot.Visible = true
+end
+
+-- Called just before the pop-up opens (the bootstrap closes HUD panels and the leaderboards).
+function SidebarController.OnOpen(fn: () -> ())
+	table.insert(openListeners, fn)
+end
+
+function SidebarController.IsOpen(): boolean
+	return isOpen
+end
+
+-- The quest layout in use: "Sidebar" only while the docked list actually has room.
+function SidebarController.GetMode(): HudQuestsMode
+	return if isDocked then "Sidebar" else "Popup"
+end
+
+function SidebarController.Open()
+	if isOpen or not popupGui then
+		return
+	end
+	-- Sidebar variant: the list is already open in the column; bring it back to the top.
+	if isDocked then
+		dockBody.CanvasPosition = Vector2.zero
+		return
+	end
+	-- A bite needs the screen.
+	if player:GetAttribute("FishingState") == "Biting" then
+		return
+	end
+	for _, fn in openListeners do
+		fn()
+	end
+	isOpen = true
+	-- Opening the pop-up is "looking": the completion badge clears.
+	unseenDone = 0
+	updateBadge()
+	popupBody.CanvasPosition = Vector2.zero
+	popupGui.Enabled = true
+	if Kit.ReducedMotion() then
+		popupWindowScale.Scale = 1
+	else
+		popupWindowScale.Scale = Motion.PanelInFrom
+		TweenService:Create(popupWindowScale, Motion.PanelIn, { Scale = 1 }):Play()
+	end
+	if Kit.PreferredInput() == "Gamepad" then
+		GuiService.SelectedObject = popupClose
+	end
+end
+
+function SidebarController.Close()
+	if not isOpen then
+		return
+	end
+	isOpen = false
+	popupGui.Enabled = false
+	local selected = GuiService.SelectedObject
+	if selected and selected:IsDescendantOf(popupGui) then
+		GuiService.SelectedObject = if Kit.PreferredInput() == "Gamepad" and questsButton.Visible
+			then questsButton
+			else nil
+	end
+end
+
+function SidebarController.Toggle()
+	if isOpen then
+		SidebarController.Close()
+	else
+		SidebarController.Open()
+	end
+end
+
+function SidebarController.Init()
+	compact = Kit.IsCompact()
+	buildSections()
+	buildColumn()
+	buildPopup()
+	readHudMode()
+end
+
 function SidebarController.Start()
 	ClientState.OnState(function(snapshot: Types.Snapshot)
-		renderQuests(snapshot.quests or {}, GoalTracker.GuideStep(snapshot))
+		renderQuests(snapshot)
 		renderGoals(snapshot)
 		renderNextCard(snapshot)
 		refreshReset()
@@ -831,17 +1315,24 @@ function SidebarController.Start()
 			end
 		end
 	end)
-	Net.Event("BestCatches").OnClientEvent:Connect(renderBest)
-	task.spawn(function()
-		local response = Net.Invoke("GetBestCatches")
-		if response.ok then
-			renderBest(response.catches :: { Types.BestCatch })
-		end
-	end)
 	task.spawn(function()
 		while true do
 			task.wait(30)
 			refreshReset()
+		end
+	end)
+
+	player:GetAttributeChangedSignal("HudQuestsMode"):Connect(readHudMode)
+
+	-- A bite needs the screen: get the pop-up out of the reeling minigame's way.
+	player:GetAttributeChangedSignal("FishingState"):Connect(function()
+		if isOpen and player:GetAttribute("FishingState") == "Biting" then
+			SidebarController.Close()
+		end
+	end)
+	UserInputService.InputBegan:Connect(function(input: InputObject)
+		if isOpen and (input.KeyCode == Enum.KeyCode.Escape or input.KeyCode == Enum.KeyCode.ButtonB) then
+			SidebarController.Close()
 		end
 	end)
 end

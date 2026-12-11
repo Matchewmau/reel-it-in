@@ -84,7 +84,7 @@ Rods.Defs = {
 		barSizeBonus = 0.30, -- GDD: 0
 		hookSpeed = 1,
 		mutationAffinity = { Golden = 2 },
-		description = "Gold calls to gold: doubled Golden mutation odds.",
+		description = "Gold calls to gold: Golden mutation ×2.",
 	},
 	AbyssalTrident = {
 		id = "AbyssalTrident",

@@ -11,6 +11,10 @@
 --
 -- Layout: plain panel rows, so the panel's compact (phone) layout applies unchanged; each
 -- row keeps to one or two buttons with short labels.
+--
+-- Colour (UI/Tokens.luau): Pearl is prestige's own colour and appears only on the Tide
+-- Reset card and the Pearl upgrades. The armed confirm is Coral (a destructive confirm);
+-- locked and maxed states use the Disabled role.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -22,6 +26,7 @@ local Prestige = require(Shared.Config.Prestige)
 local Travel = require(Shared.Config.Travel)
 
 local Kit = require(script.Parent.Kit)
+local Tokens = require(script.Parent.Tokens)
 local ManagementPanel = require(script.Parent.ManagementPanel)
 
 type Row = ManagementPanel.Row
@@ -34,9 +39,9 @@ export type Context = {
 	toast: (text: string, kind: string?) -> (),
 }
 
-local Theme = Kit.Theme
-local PEARL_COLOR = Color3.fromRGB(132, 222, 236)
-local LOCKED_COLOR = Color3.fromRGB(96, 110, 130)
+local C = Kit.Color
+local PEARL_COLOR = C.Pearl -- Tide Reset and prestige only (was the same 132,222,236)
+local LOCKED_COLOR = C.Disabled -- was 96,110,130
 
 local TidePage = {}
 
@@ -48,6 +53,17 @@ local buying = false
 local function pearls(amount: number): string
 	return `{Format.Number(amount)} {if amount == 1 then Prestige.CurrencySingular else Prestige.CurrencyName}`
 end
+
+-- An action painted in a Kit role. `color` carries the role's face colour (what the panel
+-- paints today); `role` rides along so the panel can paint the full role (Kit.SetRole)
+-- once ManagementPanel.Action accepts it.
+local function roleAction(role: Tokens.Role, action: ManagementPanel.Action): ManagementPanel.Action
+	action.color = Tokens.Role(role).face;
+	(action :: any).role = role
+	return action
+end
+
+local function noop() end
 
 local function percent(fraction: number): string
 	return `{math.floor(fraction * 100 + 0.5)}%`
@@ -88,12 +104,12 @@ end
 local function resetButton(view: Types.PrestigeView, ctx: Context): ManagementPanel.Action
 	local armed = armedUntil > os.clock() and armedLevel == view.level
 	if not view.canReset then
-		return { text = "LOCKED", disabled = true, onClick = function() end }
+		return roleAction("Disabled", { text = "LOCKED", disabled = true, onClick = noop })
 	end
 	if armed then
-		return {
+		-- Armed: Coral, the destructive-confirm colour.
+		return roleAction("Coral", {
 			text = "TAP TO CONFIRM",
-			color = Theme.Danger,
 			onClick = function()
 				if resetting then
 					return
@@ -113,11 +129,10 @@ local function resetButton(view: Types.PrestigeView, ctx: Context): ManagementPa
 				end)
 				ctx.refresh()
 			end,
-		}
+		})
 	end
-	return {
+	return roleAction("Pearl", {
 		text = `TIDE RESET +{Format.Number(view.pending)}`,
-		color = Theme.Gold,
 		onClick = function()
 			armedUntil = os.clock() + Prestige.ConfirmWindowSeconds
 			armedLevel = view.level
@@ -125,14 +140,14 @@ local function resetButton(view: Types.PrestigeView, ctx: Context): ManagementPa
 			-- Disarm the button on screen when the window runs out.
 			task.delay(Prestige.ConfirmWindowSeconds + 0.05, ctx.refresh)
 		end,
-	}
+	})
 end
 
 function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 	local view = snapshot.prestige
 	if not view then
 		return {
-			{ title = "Tide Reset", subtitle = "Loading your tide...", color = Theme.Steel },
+			{ title = "Tide Reset", subtitle = "Loading your tide...", color = C.Shoal },
 		}, ""
 	end
 
@@ -159,7 +174,7 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 		},
 		{
 			title = "What a Tide Reset does",
-			color = Theme.Steel,
+			color = C.Shoal,
 			subtitle = `Resets: your Gold, pond slots 4-{need} and every fish in your pond and backpack (locked fish too).\nKeeps: rods and their stars, baits, your Fish Index and Mutation Index (and their Luck), stats, leaderboards and Robux pond slots.\nYou get: Tide Pearls for upgrades that last forever, and Tide level +1.`,
 		},
 	}
@@ -183,7 +198,7 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 			title = destinationName(biome),
 			quality = if open then "UNLOCKED" else `Tide level {needLevel}`,
 			landmark = biome,
-			color = if open then Theme.Good else LOCKED_COLOR,
+			color = if open then C.Kelp else LOCKED_COLOR,
 			silhouette = not open,
 			subtitle = if open
 				then "Open to you. Travel there from the Travel menu and cast in its waters."
@@ -201,12 +216,11 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 		local upgradeId = def.id
 		local button: ManagementPanel.Action
 		if not cost then
-			button = { text = "MAX", disabled = true, onClick = function() end }
+			button = roleAction("Disabled", { text = "MAX", disabled = true, onClick = noop })
 		else
 			local affordable = view.currency >= cost
-			button = {
+			button = roleAction(if affordable then "Pearl" else "Disabled", {
 				text = `Buy ({Format.Number(cost)})`,
-				color = if affordable then PEARL_COLOR else nil,
 				disabled = not affordable,
 				onClick = function()
 					if buying then
@@ -221,7 +235,7 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 						buying = false
 					end)
 				end,
-			}
+			})
 		end
 		table.insert(rows, {
 			title = def.name,

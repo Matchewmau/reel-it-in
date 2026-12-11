@@ -36,7 +36,10 @@ local Effects = require(script.Parent.Parent.Visual.Effects)
 local Lod = require(script.Parent.Parent.Visual.Lod)
 local HUDController = require(script.Parent.HUDController)
 
-local Theme = Kit.Theme
+-- Lagoon tokens. Pills are info (Kelp for the Luck buff the player has, Lagoon for the co-op
+-- storm count); Gold rewards announce in Sun; Coral is never used here (nothing is an alert).
+local C = Kit.Color
+local T = Kit.Tokens
 local player = Players.LocalPlayer
 
 local DISPLAY_ORDER = 9 -- under the HUD (10), so its banner and toasts draw on top
@@ -48,8 +51,8 @@ local REFRESH_SECONDS = 0.25
 local RING_SECONDS = 3.2
 local ROUTE_DELAY = 2.5 -- seconds after the character spawns before a launchData trip
 local OPT_IN_MAX_WAIT = 30 -- seconds the card waits for the line to come in
-local STORM_COLOR = Color3.fromRGB(150, 176, 255)
-local RIDE_COLOR = Color3.fromRGB(120, 232, 170)
+local STORM_COLOR = C.Lagoon
+local RIDE_COLOR = C.Kelp
 
 local SocialController = {}
 
@@ -70,33 +73,26 @@ local function rarityColor(rarity: any): Color3
 	if type(rarity) == "string" then
 		for _, tier: Types.Rarity in Rarities.Order do
 			if tier == rarity then
-				return Rarities.Get(tier).color
+				return Kit.RarityColor(tier)
 			end
 		end
 	end
-	return Theme.Gold
+	return C.Brass
 end
 
+-- Kit.Pill sizes itself to its text, so a long co-op line never truncates; the holder centres it.
 local function makePill(name: string, color: Color3, order: number): TextLabel
-	local pill = Kit.Label({
+	local pill = Kit.Pill({
 		Name = name,
 		Text = "",
-		Font = Kit.Font,
-		TextSize = 14,
-		TextColor3 = Theme.Text,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		TextWrapped = false,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		BackgroundColor3 = Theme.PanelDark,
+		TextSize = T.Text.Caption,
 		BackgroundTransparency = 0.15,
-		Size = UDim2.new(1, 0, 0, PILL_HEIGHT),
+		Size = UDim2.fromOffset(0, PILL_HEIGHT),
 		LayoutOrder = order,
 		Visible = false,
 		Parent = pillHolder,
-	})
-	Kit.Corner(pill, 8)
-	Kit.Stroke(pill, color, 1.5)
-	Kit.TextStroke(pill, Theme.PanelDark, 1.2)
+	}, color)
+	Kit.TextStroke(pill, C.Ink, 1.2)
 	return pill
 end
 
@@ -160,9 +156,9 @@ end
 local function layoutPills()
 	local compact = Kit.IsCompact()
 	pillHolder.Size = UDim2.fromOffset(if compact then PILL_WIDTH_COMPACT else PILL_WIDTH, PILL_HEIGHT * 2 + 4)
-	local textSize = if compact then 13 else 14
-	ridePill.TextSize = textSize
-	coopPill.TextSize = textSize
+	-- The Caption floor on both layouts (Kit.Pill's default; ~10 px at the 0.72 compact scale).
+	ridePill.TextSize = T.Text.Caption
+	coopPill.TextSize = T.Text.Caption
 end
 
 -- Spectacle: the ride-along ring ----------------------------------------------------------
@@ -201,7 +197,8 @@ end
 local function onSpectacle(data: { [string]: any })
 	local catcher = if type(data.userId) == "number" then Players:GetPlayerByUserId(data.userId) else nil
 	local root = rootOf(catcher)
-	local color = if data.colossal == true and data.rarity ~= "Mythic" then Theme.Gold else rarityColor(data.rarity)
+	-- Colossal owns the gold display treatment (Brass), a Mythic keeps its own colour.
+	local color = if data.colossal == true and data.rarity ~= "Mythic" then C.Brass else rarityColor(data.rarity)
 	local radius = if type(data.radius) == "number" then data.radius else Social.RideAlong.Radius
 	if root and not Lod.LowVfx() then
 		drawRideAlongRing(root.Position, radius, color)
@@ -249,21 +246,16 @@ local function onReferral(data: { [string]: any })
 		SpectacleBanner.Show(
 			`INVITED BY {string.upper(name)}`,
 			"Land your first catch and you both get a reward!",
-			Theme.Brass,
+			C.Brass,
 			5.5
 		)
 	elseif data.role == "Invitee" then
-		SpectacleBanner.Show(
-			"FRIEND REFERRAL REWARD!",
-			`+{gold} Gold{baitText(data)}, thanks to {name}`,
-			Theme.Good,
-			5.5
-		)
+		SpectacleBanner.Show("FRIEND REFERRAL REWARD!", `+{gold} Gold{baitText(data)}, thanks to {name}`, C.Sun, 5.5)
 	elseif data.role == "Inviter" then
 		SpectacleBanner.Show(
 			`{string.upper(name)} LANDED THEIR FIRST CATCH!`,
 			`Thanks for the invite: +{gold} Gold{baitText(data)}`,
-			Theme.Good,
+			C.Sun,
 			5.5
 		)
 	end
@@ -319,37 +311,47 @@ local function showOptInCard(reason: string)
 		Position = UDim2.new(0.5, 0, 0.5, if compact then 10 else 40),
 		Size = UDim2.fromOffset(width, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = Theme.Panel,
+		BackgroundColor3 = C.Abyss,
 		Parent = gui,
 	})
-	Kit.Trim(card, Theme.Brass)
-	Kit.Padding(card, 14, 12)
-	Kit.List(card, Enum.FillDirection.Vertical, 8)
+	Kit.Trim(card, C.Brass)
+	-- Content goes in an inner frame: a list layout on the trimmed card itself would stack
+	-- Kit.Trim's four corner plates down its left edge.
+	local content = Kit.Frame({
+		Name = "Content",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Parent = card,
+	})
+	Kit.Padding(content, 14, 12)
+	Kit.List(content, Enum.FillDirection.Vertical, 8)
 	optInCard = card
 
 	local headline = if reason == "OfflineEarnings" then "Your pond kept earning!" else "Nice catch!"
-	Kit.Label({
+	local title = Kit.Label({
 		Name = "Title",
 		Text = headline,
 		Font = Kit.FontHeavy,
-		TextSize = 20,
-		TextColor3 = Theme.Gold,
+		TextSize = T.Text.Button,
+		TextColor3 = C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Size = UDim2.new(1, 0, 0, 24),
 		LayoutOrder = 1,
-		Parent = card,
+		Parent = content,
 	})
+	Kit.TextStroke(title, C.Ink, T.Stroke.Hairline)
 	Kit.Label({
 		Name = "Body",
 		Text = "Want a heads-up when your pond's 2-hour vault is full? At most one notification a day, and you can turn them off any time.",
 		Font = Kit.FontBody,
-		TextSize = 15,
-		TextColor3 = Theme.SubText,
+		TextSize = T.Text.Body,
+		TextColor3 = C.Mist,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 2,
-		Parent = card,
+		Parent = content,
 	})
 
 	local row = Kit.Frame({
@@ -357,7 +359,7 @@ local function showOptInCard(reason: string)
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, if compact then Kit.Compact.ButtonHeight else 38),
 		LayoutOrder = 3,
-		Parent = card,
+		Parent = content,
 	})
 	local rowLayout = Kit.List(row, Enum.FillDirection.Horizontal, 10)
 	rowLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
@@ -377,22 +379,24 @@ local function showOptInCard(reason: string)
 		end
 	end
 
-	local accept = Kit.ActionButton({
+	-- "Turn on" is the go action (Kelp); "Not now" is the neutral secondary (Lagoon), never
+	-- greyed out: declining is a first-class answer, not a disabled one.
+	local accept = Kit.RoleButton({
 		Name = "TurnOn",
 		Text = "Turn on",
-		TextSize = 17,
+		TextSize = T.Text.Button,
 		Size = UDim2.fromOffset(140, 38),
 		LayoutOrder = 1,
 		Parent = row,
-	}, Theme.Good)
-	local decline = Kit.ActionButton({
+	}, "Kelp")
+	local decline = Kit.RoleButton({
 		Name = "NotNow",
 		Text = "Not now",
-		TextSize = 17,
+		TextSize = T.Text.Button,
 		Size = UDim2.fromOffset(140, 38),
 		LayoutOrder = 2,
 		Parent = row,
-	}, Theme.Steel)
+	}, "Lagoon")
 	accept.Activated:Connect(function()
 		answer("Accepted")
 	end)
