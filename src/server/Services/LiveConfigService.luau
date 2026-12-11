@@ -25,17 +25,43 @@
 --   LiveLuck, LiveGold, LiveMutation  number  effective multipliers (always set)
 --   NextUpdateAt     number   next weekly update slot (nil if the slot is disabled)
 -- All times are Workspace:GetServerTimeNow() seconds, the clock clients count down on.
+--
+-- HUD quests A/B flag (reports/HUD content and popup panels.md, step 5). Configs key
+-- HudQuestsMode (string): "Popup" (default: QUESTS button + pop-up, guide pinned) or "Sidebar"
+-- (the quest list docked open under the pinned guide card). It is assigned per player through
+-- a ConfigService experiment on that key, so the value is read from the player's own snapshot
+-- (GetConfigForPlayerAsync); the first GetValue on it is what enrolls the player. Enrollment is
+-- targeted (the skill's "only enroll players who reach the feature"): a player whose guide is
+-- not finished when their profile loads is enrolled; anyone past the guide gets the published
+-- value without being enrolled, so veterans do not dilute a guide-completion / D1 test. The
+-- result is published as the Player attribute HudQuestsMode, and AnalyticsBridgeService tags
+-- the onboarding funnel and guide rewards with it (WaitHudQuestsMode).
 
 local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local LiveEvents = require(ReplicatedStorage.Shared.Config.LiveEvents)
+local Quests = require(ReplicatedStorage.Shared.Config.Quests)
+local Types = require(ReplicatedStorage.Shared.Types)
 
+local DataService = require(script.Parent.DataService)
 local WeatherService = require(script.Parent.WeatherService)
 
 type LiveEvent = LiveEvents.LiveEvent
 type Multipliers = LiveEvents.Multipliers
+type Profile = Types.Profile
+
+export type HudQuestsMode = "Popup" | "Sidebar"
+
+-- HUD quests flag. The key and its values are a contract with Creator Hub Configs and
+-- SidebarController, not tunables. HUD_MODE_WAIT bounds how long analytics holds a funnel step
+-- for the assignment: GetConfigForPlayerAsync normally answers in well under a second, and a
+-- step logged after the wait carries the default rather than being lost.
+local HUD_MODE_KEY = "HudQuestsMode"
+local HUD_MODE_DEFAULT: HudQuestsMode = "Popup"
+local HUD_MODE_WAIT = 10 -- seconds
 
 local LiveConfigService = {}
 
@@ -44,6 +70,8 @@ local effective: Multipliers = { luck = 1, gold = 1, mutation = 1 }
 local calendar: { LiveEvent } = LiveEvents.DefaultCalendar
 local schedule: LiveEvents.UpdateSchedule = LiveEvents.DefaultSchedule
 local started = false
+local hudModes: { [Player]: HudQuestsMode } = {}
+local hudModeResolved = Instance.new("BindableEvent") -- (player, mode)
 
 local function now(): number
 	return Workspace:GetServerTimeNow()
@@ -161,8 +189,99 @@ function LiveConfigService.ScaleGold(amount: number): number
 	return math.floor(amount * effective.gold)
 end
 
+-- HUD quests flag ------------------------------------------------------------------------
+
+local function parseHudMode(value: any): HudQuestsMode?
+	if value == "Popup" then
+		return "Popup"
+	elseif value == "Sidebar" then
+		return "Sidebar"
+	end
+	return nil
+end
+
+local function resolveHudMode(player: Player, mode: HudQuestsMode)
+	if player.Parent == nil or hudModes[player] then
+		return
+	end
+	hudModes[player] = mode
+	player:SetAttribute(HUD_MODE_KEY, mode)
+	hudModeResolved:Fire(player, mode)
+end
+
+-- Reads the flag for one player: their own snapshot (enrolls them) while the guide is
+-- unfinished, the published global value otherwise. Any failure falls back to the default.
+local function assignHudMode(player: Player, profile: Profile)
+	local guideFinished = profile.quests.step > #Quests.Guide
+	local mode: HudQuestsMode? = nil
+	local okService, configService = pcall(function(): any
+		return (game :: any):GetService("ConfigService")
+	end)
+	if okService and configService then
+		-- GetConfigAsync never enrolls; GetConfigForPlayerAsync + GetValue does.
+		local okSnapshot, snapshot = pcall(function(): any
+			if guideFinished then
+				return configService:GetConfigAsync()
+			end
+			return configService:GetConfigForPlayerAsync(player)
+		end)
+		if okSnapshot and snapshot then
+			local raw = readValue(snapshot, HUD_MODE_KEY)
+			mode = parseHudMode(raw)
+			if raw ~= nil and mode == nil then
+				warn(`[LiveConfig] {HUD_MODE_KEY} = {tostring(raw)} is not "Popup" or "Sidebar"; using the default`)
+			end
+		end
+	end
+	resolveHudMode(player, mode or HUD_MODE_DEFAULT)
+end
+
+-- The player's HUD quests mode, or nil while it is still being assigned.
+function LiveConfigService.GetHudQuestsMode(player: Player): HudQuestsMode?
+	return hudModes[player]
+end
+
+-- Yields until the player's HUD quests mode is assigned (at most HUD_MODE_WAIT seconds), then
+-- returns it, or the default if it never arrived or the player left. Call from its own thread.
+function LiveConfigService.WaitHudQuestsMode(player: Player): HudQuestsMode
+	local known: HudQuestsMode? = hudModes[player]
+	if known ~= nil then
+		return known
+	end
+	local thread = coroutine.running()
+	local finished = false
+	local connection: RBXScriptConnection? = nil
+	local function finish(mode: HudQuestsMode?)
+		if finished then
+			return
+		end
+		finished = true
+		if connection then
+			connection:Disconnect()
+		end
+		task.spawn(thread, mode)
+	end
+	connection = hudModeResolved.Event:Connect(function(resolvedPlayer: Player, mode: HudQuestsMode)
+		if resolvedPlayer == player then
+			finish(mode)
+		end
+	end)
+	task.delay(HUD_MODE_WAIT, finish, nil)
+	local mode: HudQuestsMode? = coroutine.yield()
+	return mode or HUD_MODE_DEFAULT
+end
+
 function LiveConfigService.Init()
 	refresh()
+
+	-- Assigned as the profile loads (the guide step decides enrollment). The ConfigService call
+	-- yields, and profile-loaded callbacks run in sequence, so it gets its own thread.
+	DataService.OnProfileLoaded(function(player: Player, profile: Profile)
+		task.spawn(assignHudMode, player, profile)
+	end)
+	Players.PlayerRemoving:Connect(function(player: Player)
+		hudModes[player] = nil
+	end)
 end
 
 function LiveConfigService.Start()

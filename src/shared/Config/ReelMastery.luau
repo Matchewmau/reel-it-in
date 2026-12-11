@@ -12,8 +12,8 @@
 -- Authority: the minigame runs on the client, so "perfect" is a client claim. The
 -- server (FishingService) only honours it when the reel itself was a valid catch and
 -- the reel time is what a never-left-the-zone reel takes: gain only happens inside
--- the zone, so such a reel lasts exactly Rarities.MinReelTime on the client, and the
--- server sees that plus the two network legs. A claim faster than that, or much
+-- the zone, so such a reel lasts exactly Settle.Seconds + Rarities.MinReelTime on the
+-- client (see Settle below), and the server sees that plus the two network legs. A claim faster than that, or much
 -- slower (time was lost outside the zone), is refused. A cheat can still claim a
 -- Perfect on a reel it played perfectly by timing alone; the bounded reward is what
 -- keeps that harmless.
@@ -41,6 +41,32 @@ ReelMastery.Perfect = {
 	-- the zone (drain + regain) lands later than this.
 	MaxLateSeconds = 2.0,
 }
+
+-- Settle (owner request, 2026-12-12): for the first SettleSeconds after a bite the
+-- fish marker and the player's catch zone are both pinned to the middle of the
+-- meter and the catch bar is frozen (no gain, no drain). Every reel therefore starts
+-- inside the zone, so a Perfect (and the combo) is decided by play after the start,
+-- not by how far the zone happened to sit from the fish on frame one. After the
+-- settle the reel runs exactly as before (BITE_GRACE and all), so an honest reel now
+-- lasts SettleSeconds + Rarities.MinReelTime on the client. The plain-catch
+-- anti-cheat floor (MinReelTime x 0.85 in FishingService) is unchanged; the Perfect
+-- window below moves later by SettleSeconds so legitimate Perfects still pass.
+-- 0.5 s: long enough to read "ready" and get a thumb on the button, short enough
+-- that it never feels like waiting (a Common reel is ~2 s of fill).
+ReelMastery.Settle = {
+	Seconds = 0.5,
+}
+
+-- Server window, in seconds after the bite, for a claimed Perfect on a reel whose
+-- Rarities.MinReelTime is `minReelTime`. A never-left-the-zone reel takes exactly
+-- Settle + MinReelTime on the client and the network only adds to it, so the floor
+-- is MinReelTime x MinTimeFactor + Settle (never under the anti-cheat floor) and the
+-- ceiling allows MaxLateSeconds of network and frame slack on top of that.
+function ReelMastery.PerfectWindow(minReelTime: number): (number, number)
+	local cfg = ReelMastery.Perfect
+	local settle = ReelMastery.Settle.Seconds
+	return minReelTime * cfg.MinTimeFactor + settle, minReelTime + settle + cfg.MaxLateSeconds
+end
 
 ReelMastery.Combo = {
 	-- Each consecutive Perfect after the first adds +1% weight, up to 4 steps (the

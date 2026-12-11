@@ -31,6 +31,14 @@ export type MutationDef = {
 	weatherChance: { [WeatherId]: number }?,
 	description: string,
 	visual: MutationVisual,
+	-- UI badge colour: the mutation pill in the Backpack, Index and catch cards. Mutation owns a
+	-- corner pill (rarity owns the frame), so the world tint and the UI share one source
+	-- (reports/Reel It In UI redesign.md, "Rarity needs a conventional order"). Badge hues stay
+	-- clear of every Config/Rarities colour (grey, green, blue, purple, orange, rose-magenta),
+	-- so a mutation pill never reads as a rarity.
+	badge: Color3,
+	-- Optional light rim for a badge too dark to stand out on the dark panels on its own.
+	badgeRim: Color3?,
 }
 
 export type RollContext = {
@@ -53,6 +61,7 @@ Mutations.Defs = {
 		baseChance = 0,
 		condition = "Never",
 		description = "Standard VoxelMorph palette.",
+		badge = Color3.fromRGB(168, 180, 198), -- neutral slate
 		visual = { tintStrength = 0 },
 	},
 	Albino = {
@@ -62,6 +71,7 @@ Mutations.Defs = {
 		baseChance = 0.08,
 		condition = "Always",
 		description = "White/pastel body with a sparkle trail.",
+		badge = Color3.fromRGB(238, 232, 255), -- pale pearl
 		visual = {
 			tint = Color3.fromRGB(250, 246, 255),
 			tintStrength = 0.85,
@@ -75,6 +85,8 @@ Mutations.Defs = {
 		baseChance = 0.03,
 		condition = "Always",
 		description = "Reflective gold body shedding coin particles.",
+		-- Metallic gold, kept off Legendary orange (255,150,36) and the Sun currency yellow.
+		badge = Color3.fromRGB(230, 200, 90), -- was 255,208,68 (coin gold)
 		visual = {
 			tint = Color3.fromRGB(255, 200, 40),
 			tintStrength = 0.9,
@@ -89,6 +101,7 @@ Mutations.Defs = {
 		baseChance = 0.025,
 		condition = "Night",
 		description = "Glowing cyan/magenta fins. Appears at night or with deep-water bait.",
+		badge = Color3.fromRGB(62, 234, 255), -- glow cyan
 		visual = {
 			tintStrength = 0,
 			finNeon = Color3.fromRGB(0, 240, 255),
@@ -104,6 +117,8 @@ Mutations.Defs = {
 		condition = "Weather",
 		weatherChance = { Clear = 0, Rain = 0.06, Storm = 0.15 }, -- GDD/initial: Clear 0, Rain 0.005, Storm 0.02
 		description = "Crackling with electricity. Only hooks during rain and thunderstorms.",
+		-- Pale electric yellow-white: the old lightning blue read as Rare (56,150,255).
+		badge = Color3.fromRGB(240, 240, 150), -- was 130,188,255 (lightning blue)
 		visual = {
 			tint = Color3.fromRGB(120, 170, 255),
 			tintStrength = 0.35,
@@ -119,6 +134,9 @@ Mutations.Defs = {
 		baseChance = 0.005,
 		condition = "Unlock",
 		description = "Obsidian core wrapped in a purple glitch aura. Needs a Mythic rod or void-grade bait.",
+		-- Near-black violet-grey with a light rim: the old violet read as Epic (178,92,255).
+		badge = Color3.fromRGB(60, 40, 80), -- was 196,104,255 (void violet)
+		badgeRim = Color3.fromRGB(214, 208, 228),
 		visual = {
 			tint = Color3.fromRGB(22, 12, 34),
 			tintStrength = 0.92,
@@ -129,12 +147,27 @@ Mutations.Defs = {
 	},
 } :: { [MutationId]: MutationDef }
 
+-- Rim colour for a mutation badge: its light rim when it has one, else the badge colour.
+function Mutations.BadgeRimColor(id: MutationId): Color3
+	local def = Mutations.Defs[id]
+	if def and def.badgeRim then
+		return def.badgeRim
+	end
+	return Mutations.BadgeColor(id)
+end
+
 -- Rarest first.
 local ROLL_ORDER: { MutationId } = { "VoidTouched", "StormCharged", "Bioluminescent", "Golden", "Albino" }
 Mutations.RollOrder = ROLL_ORDER
 
 function Mutations.Get(id: MutationId): MutationDef
 	return Mutations.Defs[id]
+end
+
+-- UI badge colour for a mutation (falls back to Normal's for an unknown id).
+function Mutations.BadgeColor(id: MutationId): Color3
+	local def = Mutations.Defs[id]
+	return if def then def.badge else Mutations.Get("Normal").badge
 end
 
 function Mutations.GetMultiplier(id: MutationId): number

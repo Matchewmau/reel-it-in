@@ -1,26 +1,41 @@
 --!strict
--- Shared UI construction kit and nautical wood-and-riveted-steel HUD theme.
+-- Shared UI construction kit. Theme: the "lagoon" redesign (UI/Tokens.luau) on a driftwood
+-- and brass frame language; see reports/Reel It In UI redesign.md.
 
+local GuiService = game:GetService("GuiService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
+local Types = require(ReplicatedStorage.Shared.Types)
+local Rarities = require(ReplicatedStorage.Shared.Config.Rarities)
+local ClientSettings = require(script.Parent.Parent.ClientSettings)
+local Tokens = require(script.Parent.Tokens)
+
 local Kit = {}
 
+Kit.Tokens = Tokens
+Kit.Color = Tokens.Color
+
+local C = Tokens.Color
+
+-- Legacy keys mapped onto the tokens, so code not yet migrated moves to the new palette.
+-- New code should use the token names (Kit.Color.Abyss, Kit.Color.Kelp, ...).
 Kit.Theme = {
-	Panel = Color3.fromRGB(20, 29, 43), -- #141D2B deep navy-slate
-	PanelLight = Color3.fromRGB(74, 90, 112), -- #4A5A70 brushed steel
-	PanelDark = Color3.fromRGB(12, 18, 28),
-	Stroke = Color3.fromRGB(108, 122, 140),
-	Brass = Color3.fromRGB(229, 175, 69), -- #E5AF45 warm brass/gold
-	Wood = Color3.fromRGB(158, 102, 48), -- #9E6630 carved wood
-	Steel = Color3.fromRGB(74, 90, 112), -- #4A5A70 brushed steel
-	Text = Color3.fromRGB(255, 250, 238),
-	SubText = Color3.fromRGB(196, 206, 218),
-	Gold = Color3.fromRGB(255, 208, 68),
-	Good = Color3.fromRGB(46, 196, 77), -- #2EC44D emerald green
-	Bad = Color3.fromRGB(240, 84, 78),
-	Accent = Color3.fromRGB(46, 124, 246), -- #2E7CF6 royal blue
-	Danger = Color3.fromRGB(217, 59, 50), -- #D93B32 ruby red
+	Panel = C.Abyss, -- was 20,29,43 navy-slate
+	PanelLight = C.Shoal, -- was 74,90,112 brushed steel
+	PanelDark = C.Ink, -- was 12,18,28
+	Stroke = Color3.fromRGB(78, 136, 160), -- was 108,122,140; a lifted Shoal rim
+	Brass = C.Brass,
+	Wood = C.Driftwood,
+	Steel = C.Shoal, -- was 74,90,112
+	Text = C.Foam,
+	SubText = C.Mist,
+	Gold = C.Sun, -- was 255,208,68
+	Good = C.Kelp, -- was 46,196,77
+	Bad = C.Coral, -- was 240,84,78
+	Accent = C.Lagoon, -- was 46,124,246 royal blue
+	Danger = C.Coral, -- was 217,59,50; red has one job (Coral)
 }
 
 Kit.Font = Enum.Font.BuilderSansBold
@@ -28,9 +43,18 @@ Kit.FontHeavy = Enum.Font.FredokaOne
 Kit.FontBody = Enum.Font.BuilderSansMedium
 
 type Props = { [string]: any }
+type Rarity = Types.Rarity
 
-local HOVER_TWEEN = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-local PRESS_TWEEN = TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local Motion = Tokens.Motion
+
+-- True when either the in-game Reduced Motion setting or Roblox's system setting is on.
+-- Pops, shakes, shines and scale bounces should become short fades (or nothing) then.
+function Kit.ReducedMotion(): boolean
+	if GuiService.ReducedMotionEnabled then
+		return true
+	end
+	return ClientSettings.Get().reducedMotion == true
+end
 
 local soundHandler: ((eventName: string) -> ())? = nil
 
@@ -90,7 +114,7 @@ function Kit.TextStroke(label: GuiObject, color: Color3?, thickness: number?): U
 		label.TextStrokeTransparency = 1
 	end
 	local stroke = Instance.new("UIStroke")
-	stroke.Color = color or Color3.fromRGB(14, 19, 28)
+	stroke.Color = color or C.Ink
 	stroke.Thickness = thickness or 1.4
 	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
 	stroke.LineJoinMode = Enum.LineJoinMode.Round
@@ -152,10 +176,20 @@ function Kit.Gloss(parent: GuiObject): Frame
 	return gloss
 end
 
--- Smooth hover (1.04x) and press (0.96x) scale feedback; cleanly disabled when not Interactable.
-function Kit.HoverScale(button: GuiButton, hoverScale: number?): UIScale
-	local targetHover = hoverScale or 1.04
-	local targetPress = 0.96
+-- Hover and press feedback. Hover lightens the button's face and press darkens it; the
+-- button's size, border and text never move. (It used to grow 4% on hover, which scaled
+-- the border with it and pushed the button into its neighbours.) Lip buttons (RoleButton,
+-- ActionButton) tint their face colour (the "KitFace" attribute); other buttons, whose face
+-- is a gradient over a white background, get a faint tint overlay instead. The returned
+-- UIScale stays at 1; it is kept for callers that animate a pop of their own.
+local HOVER_LIGHTEN = 0.16 -- share of white mixed into the face under the pointer
+local PRESS_DARKEN = 0.2 -- share of Ink mixed into the face while held
+local HOVER_OVERLAY = 0.88 -- overlay transparency on hover (buttons without a KitFace)
+local PRESS_OVERLAY = 0.8 -- Ink overlay transparency while held
+local TINT_TWEEN = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+function Kit.HoverScale(button: GuiButton, _legacyScale: number?): UIScale
+	button.AutoButtonColor = false
 	local existing = button:FindFirstChildOfClass("UIScale")
 	local uiScale: UIScale
 	if existing then
@@ -167,52 +201,114 @@ function Kit.HoverScale(button: GuiButton, hoverScale: number?): UIScale
 		uiScale = created
 	end
 	local hovered = false
+	local pressed = false
 	local activeTween: Tween? = nil
+	local overlay: Frame? = nil
 
-	local function tweenTo(value: number, info: TweenInfo)
+	local function ensureOverlay(): Frame
+		if overlay then
+			return overlay
+		end
+		local created = Instance.new("Frame")
+		created.Name = "HoverTint"
+		created.BackgroundColor3 = Color3.new(1, 1, 1)
+		created.BackgroundTransparency = 1
+		created.BorderSizePixel = 0
+		created.Size = UDim2.fromScale(1, 1)
+		created.Active = false
+		created.ZIndex = button.ZIndex
+		local corner = button:FindFirstChildOfClass("UICorner")
+		if corner then
+			local copy = Instance.new("UICorner")
+			copy.CornerRadius = corner.CornerRadius
+			copy.Parent = created
+		end
+		created.Parent = button
+		overlay = created
+		return created
+	end
+
+	local function play(target: Instance, goal: { [string]: any })
 		if activeTween then
 			activeTween:Cancel()
+			activeTween = nil
 		end
-		local tween = TweenService:Create(uiScale, info, { Scale = value })
+		if Kit.ReducedMotion() then
+			for key, value in goal do
+				(target :: any)[key] = value
+			end
+			return
+		end
+		local tween = TweenService:Create(target, TINT_TWEEN, goal)
 		activeTween = tween
 		tween:Play()
 	end
 
+	local function refreshTint()
+		local state = if not button.Interactable
+			then 0
+			elseif pressed then -1
+			elseif hovered and UserInputService.MouseEnabled then 1
+			else 0
+		local face = button:GetAttribute("KitFace")
+		if typeof(face) == "Color3" then
+			local target = if state > 0
+				then face:Lerp(Color3.new(1, 1, 1), HOVER_LIGHTEN)
+				elseif state < 0 then face:Lerp(C.Ink, PRESS_DARKEN)
+				else face
+			play(button, { BackgroundColor3 = target })
+		elseif state ~= 0 or overlay then
+			local tint = ensureOverlay()
+			tint.BackgroundColor3 = if state < 0 then C.Ink else Color3.new(1, 1, 1)
+			play(tint, {
+				BackgroundTransparency = if state > 0 then HOVER_OVERLAY elseif state < 0 then PRESS_OVERLAY else 1,
+			})
+		end
+	end
+
 	button.MouseEnter:Connect(function()
 		hovered = true
-		if button.Interactable then
-			tweenTo(targetHover, HOVER_TWEEN)
-		end
+		refreshTint()
 	end)
 	button.MouseLeave:Connect(function()
 		hovered = false
-		tweenTo(1, HOVER_TWEEN)
+		pressed = false
+		refreshTint()
 	end)
 	button.MouseButton1Down:Connect(function()
-		if button.Interactable then
-			tweenTo(targetPress, PRESS_TWEEN)
-		end
+		pressed = true
+		refreshTint()
 	end)
 	button.MouseButton1Up:Connect(function()
-		if button.Interactable then
-			tweenTo(if hovered then targetHover else 1, HOVER_TWEEN)
-		else
-			tweenTo(1, HOVER_TWEEN)
-		end
+		pressed = false
+		refreshTint()
 	end)
-	button:GetPropertyChangedSignal("Interactable"):Connect(function()
-		if not button.Interactable then
-			tweenTo(1, HOVER_TWEEN)
-		end
-	end)
+	button:GetPropertyChangedSignal("Interactable"):Connect(refreshTint)
+	-- SetRole repaints the face; re-apply so a hovered button keeps its highlight.
+	button:GetAttributeChangedSignal("KitPaint"):Connect(refreshTint)
 
 	return uiScale
 end
 
+local RESERVED_STROKES: { [string]: boolean } = { Rim = true, Edge = true, RarityRim = true, TextOutline = true }
+
 -- Brass/iron edging with riveted corner brackets from the nautical HUD reference.
 function Kit.Trim(parent: GuiObject, color: Color3?)
 	local trimColor = color or Kit.Theme.Brass
-	local edge = parent:FindFirstChildOfClass("UIStroke") or Kit.Stroke(parent)
+	-- Reuse the frame's plain border stroke, but never one Kit painted for another job
+	-- (a lip button's Rim/Edge, a rarity rim, or a text outline).
+	local found: UIStroke? = nil
+	for _, child in parent:GetChildren() do
+		if
+			child:IsA("UIStroke")
+			and not RESERVED_STROKES[child.Name]
+			and child.ApplyStrokeMode == Enum.ApplyStrokeMode.Border
+		then
+			found = child
+			break
+		end
+	end
+	local edge: UIStroke = found or Kit.Stroke(parent)
 	edge.Color = trimColor
 	edge.Thickness = 2.5
 
@@ -250,7 +346,7 @@ end
 -- A rounded, stroked panel.
 function Kit.Panel(props: Props?): Frame
 	local frame = Kit.Frame(props)
-	Kit.Corner(frame, 10)
+	Kit.Corner(frame, Tokens.Radius.M)
 	Kit.Stroke(frame)
 	return frame
 end
@@ -277,7 +373,7 @@ function Kit.Button(props: Props?): TextButton
 	button.TextColor3 = Kit.Theme.Text
 	button.TextSize = 14
 	apply(button, props)
-	Kit.Corner(button, 8)
+	Kit.Corner(button, Tokens.Radius.S)
 	button.MouseEnter:Connect(function()
 		if button.Interactable and UserInputService.MouseEnabled then
 			emitSound("UiHover")
@@ -301,6 +397,89 @@ function Kit.ScreenGui(name: string, displayOrder: number): ScreenGui
 	return gui
 end
 
+-- Full-screen backdrops live in ScreenGuis that keep the top-bar inset, so a
+-- Size (1, 1) frame leaves an undimmed strip under the Roblox top bar. This
+-- stretches the frame up over the inset and pads its content by the same
+-- amount, so children laid out by scale stay centred in the safe area. The
+-- inset is re-measured whenever the frame is shown (it reads 0 until the top
+-- bar has loaded) and divided by the ScreenGui's AutoScale.
+function Kit.CoverTopInset(frame: GuiObject)
+	local padding = Instance.new("UIPadding")
+	padding.Name = "TopInsetPadding"
+	padding.Parent = frame
+
+	local function refresh()
+		local inset = GuiService:GetGuiInset().Y
+		local gui = frame:FindFirstAncestorOfClass("ScreenGui")
+		local uiScale = gui and gui:FindFirstChildOfClass("UIScale")
+		local scale = if uiScale and uiScale.Scale > 0 then uiScale.Scale else 1
+		local offset = math.ceil(inset / scale)
+		frame.Position = UDim2.fromOffset(0, -offset)
+		frame.Size = UDim2.new(1, 0, 1, offset)
+		padding.PaddingTop = UDim.new(0, offset)
+	end
+
+	-- Some backdrops are shown by enabling their whole ScreenGui rather than the frame, and
+	-- the gui's AutoScale can be added after this call, so the gui and UIScale signals are
+	-- bound whenever they first appear (the frame may also be parented later).
+	local boundGui: ScreenGui? = nil
+	local boundScale: UIScale? = nil
+	local guiConnections: { RBXScriptConnection } = {}
+	local scaleConnection: RBXScriptConnection? = nil
+
+	local function bindScale(uiScale: UIScale?)
+		if uiScale == boundScale then
+			return
+		end
+		if scaleConnection then
+			scaleConnection:Disconnect()
+			scaleConnection = nil
+		end
+		boundScale = uiScale
+		if uiScale then
+			scaleConnection = uiScale:GetPropertyChangedSignal("Scale"):Connect(refresh)
+		end
+	end
+
+	local function bindGui()
+		local gui = frame:FindFirstAncestorOfClass("ScreenGui")
+		if gui ~= boundGui then
+			for _, connection in guiConnections do
+				connection:Disconnect()
+			end
+			table.clear(guiConnections)
+			boundGui = gui
+			if gui then
+				table.insert(guiConnections, gui:GetPropertyChangedSignal("Enabled"):Connect(refresh))
+				table.insert(
+					guiConnections,
+					gui.ChildAdded:Connect(function(child: Instance)
+						if child:IsA("UIScale") then
+							bindScale(child)
+							refresh()
+						end
+					end)
+				)
+			end
+		end
+		bindScale(if gui then gui:FindFirstChildOfClass("UIScale") else nil)
+	end
+
+	bindGui()
+	refresh()
+	frame:GetPropertyChangedSignal("Visible"):Connect(function()
+		if frame.Visible then
+			refresh()
+		end
+	end)
+	frame.AncestryChanged:Connect(function()
+		bindGui()
+		refresh()
+	end)
+	-- The top bar loads after early UI is built.
+	GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(refresh)
+end
+
 -- Scales fixed-pixel layouts down on small (mobile) viewports.
 -- Compact mode = phones and other small or touch-only screens. Layouts are
 -- authored for an 820-pixel-tall desktop viewport; shrinking that to a phone
@@ -315,6 +494,11 @@ Kit.Compact = {
 	ThumbstickClearance = 190, -- design pixels kept free at the bottom-left
 	JumpClearance = 190, -- design pixels kept free at the bottom-right
 	ButtonHeight = 46, -- row buttons, so they stay tappable after scaling
+	-- Decision D6 (reports/HUD content and popup panels.md): pop-up controls must render at
+	-- 44 pt or more on the smallest phone (Apple's 44x44 pt minimum; Roblox GUI pixels on iOS
+	-- are points). At the 0.72 MinScale floor that is 44 / 0.72 = 61.1, so 62 design px.
+	-- ButtonHeight (46) renders at about 33 pt there and stays only for legacy rows.
+	TouchFloor = 62,
 }
 
 function Kit.IsCompact(): boolean
@@ -340,7 +524,9 @@ function Kit.AutoScale(gui: ScreenGui): UIScale
 			if math.abs(snapped - 1) <= 0.05 then
 				snapped = 1
 			end
-			scale.Scale = snapped
+			-- Rounding must never undercut the floor: 0.72 used to snap to 0.70, which left
+			-- 46 px compact buttons at about 32 pt on the smallest phones.
+			scale.Scale = math.max(snapped, minimum)
 		end
 	end
 	update()
@@ -365,28 +551,473 @@ function Kit.PreferredInput(): InputKind
 	return "KeyboardAndMouse"
 end
 
--- A small rounded action button sized for the current layout: at least
--- Kit.Compact.ButtonHeight tall on compact screens.
-function Kit.ActionButton(props: Props?, color: Color3?, compactHeight: number?): TextButton
-	local base = color or Kit.Theme.Good
-	local button = Kit.Button(props)
-	button.Font = Kit.FontHeavy
-	button.TextColor3 = Color3.new(1, 1, 1)
-	button.AutoButtonColor = true
+-- Tactile "lip" button paint --------------------------------------------------------------
+-- The face colour is the button's BackgroundColor3 and one gradient shades it: full face
+-- down the top, a slight darkening toward the bottom, then a hard step into the darker lip
+-- (Tokens.LipShare). A UIGradient on a TextButton/TextLabel multiplies the TEXT as well as
+-- the background, so the gradient holds only brightness multipliers (white where the text
+-- sits) and never the face colour itself; otherwise white text is tinted to the face colour
+-- and vanishes into it. An inner rim stroke catches the light and an outer Ink edge
+-- separates the button from any background. The pieces are named so SetRole can repaint
+-- them (e.g. Disabled <-> Kelp) without rebuilding the button.
+
+local WHITE = Color3.new(1, 1, 1)
+
+-- Per-channel multiplier that turns `face` into `target` (both darker-or-equal targets).
+local function shadeOf(face: Color3, target: Color3): Color3
+	local function channel(f: number, t: number): number
+		if f <= 0.001 then
+			return 1
+		end
+		return math.clamp(t / f, 0, 1)
+	end
+	return Color3.new(channel(face.R, target.R), channel(face.G, target.G), channel(face.B, target.B))
+end
+
+local function lipSequence(face: Color3, lip: Color3): ColorSequence
+	local edge = 1 - Tokens.LipShare
+	local lipShade = shadeOf(face, lip)
+	return ColorSequence.new({
+		ColorSequenceKeypoint.new(0, WHITE),
+		ColorSequenceKeypoint.new(0.5, WHITE),
+		ColorSequenceKeypoint.new(edge - 0.001, WHITE:Lerp(lipShade, 0.25)),
+		ColorSequenceKeypoint.new(edge, lipShade),
+		ColorSequenceKeypoint.new(1, lipShade),
+	})
+end
+
+-- Button-text outline thickness by text size. FredokaOne's strokes are heavy, so
+-- a 1.4 px ink outline fills the letter counters on small labels and smears them
+-- (seen on 14-16 px tabs and quest buttons); big titles need the heavier edge.
+local function outlineThickness(button: GuiObject): number
+	local size = if button:IsA("TextButton") or button:IsA("TextLabel") then (button :: any).TextSize else 20
+	if size <= Tokens.Text.Body then
+		return Tokens.Stroke.Hairline - 0.5
+	elseif size < Tokens.Text.Title then
+		return 1.4
+	end
+	return 2
+end
+
+local function paintLip(button: GuiObject, face: Color3, lip: Color3, text: Color3, textStroke: Color3)
+	button.BackgroundColor3 = face
+	-- Kit.HoverScale tints from this colour (set after BackgroundColor3 so its re-apply wins).
+	local gradient = button:FindFirstChild("LipGradient")
+	if not (gradient and gradient:IsA("UIGradient")) then
+		local created = Instance.new("UIGradient")
+		created.Name = "LipGradient"
+		created.Rotation = 90
+		created.Parent = button
+		gradient = created
+	end
+	(gradient :: UIGradient).Color = lipSequence(face, lip)
+
+	local rim = button:FindFirstChild("Rim")
+	if not (rim and rim:IsA("UIStroke")) then
+		local created = Instance.new("UIStroke")
+		created.Name = "Rim"
+		created.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		created.BorderStrokePosition = Enum.BorderStrokePosition.Inner
+		created.Thickness = Tokens.Stroke.Hairline
+		created.Transparency = 0.35
+		created.Parent = button
+		rim = created
+	end
+	(rim :: UIStroke).Color = face:Lerp(Color3.new(1, 1, 1), 0.55)
+
+	local edgeStroke = button:FindFirstChild("Edge")
+	if not (edgeStroke and edgeStroke:IsA("UIStroke")) then
+		local created = Instance.new("UIStroke")
+		created.Name = "Edge"
+		created.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		created.BorderStrokePosition = Enum.BorderStrokePosition.Outer
+		created.Thickness = 2
+		created.Color = C.Ink
+		created.Parent = button
+	end
+
+	if button:IsA("TextButton") or button:IsA("TextLabel") then
+		-- (Cast: the analyzer cannot write through the TextButton | TextLabel union.)
+		(button :: any).TextColor3 = text
+		local outline = button:FindFirstChild("TextOutline")
+		if not (outline and outline:IsA("UIStroke")) then
+			local created = Kit.TextStroke(button, textStroke, outlineThickness(button))
+			created.Name = "TextOutline"
+			outline = created
+			-- Callers often set TextSize after the button is painted.
+			button:GetPropertyChangedSignal("TextSize"):Connect(function()
+				created.Thickness = outlineThickness(button)
+			end)
+		end
+		(outline :: UIStroke).Color = textStroke
+	end
+	button:SetAttribute("KitFace", face)
+	-- Bumped on every paint (an unchanged KitFace fires no change signal), so a hovered
+	-- button that repaints with the same colour gets its highlight back.
+	local paints = button:GetAttribute("KitPaint")
+	button:SetAttribute("KitPaint", (if type(paints) == "number" then paints else 0) + 1)
+end
+
+local function ensureCompactHeight(button: GuiObject, compactHeight: number?)
 	if Kit.IsCompact() then
 		local size = button.Size
 		button.Size = UDim2.new(
 			size.X.Scale,
 			size.X.Offset,
-			0,
-			math.max(size.Y.Offset, compactHeight or Kit.Compact.ButtonHeight)
+			size.Y.Scale,
+			if size.Y.Scale > 0
+				then size.Y.Offset
+				else math.max(size.Y.Offset, compactHeight or Kit.Compact.ButtonHeight)
 		)
 	end
-	Kit.Gradient(button, base, base:Lerp(Kit.Theme.PanelDark, 0.45))
-	Kit.Stroke(button, base:Lerp(Color3.new(1, 1, 1), 0.35), 1.5)
-	Kit.TextStroke(button, Kit.Theme.PanelDark, 1.3)
-	Kit.HoverScale(button, 1.04)
+end
+
+-- Keep the label centred on the face, above the lip band.
+local function liftTextOffLip(button: GuiObject)
+	if button:FindFirstChild("LipPadding") then
+		return
+	end
+	local padding = Instance.new("UIPadding")
+	padding.Name = "LipPadding"
+	padding.PaddingBottom = UDim.new(Tokens.LipShare * 0.8, 0)
+	padding.Parent = button
+end
+
+-- A role button (Sun, Kelp, Lagoon, Coral, Pearl, Robux, Driftwood, Disabled): the default
+-- builder for any new button. At least Kit.Compact.ButtonHeight tall on compact screens.
+function Kit.RoleButton(props: Props?, role: Tokens.Role, compactHeight: number?): TextButton
+	local style = Tokens.Role(role)
+	local button = Kit.Button(props)
+	button.Font = Kit.FontHeavy
+	button.AutoButtonColor = false
+	ensureCompactHeight(button, compactHeight)
+	paintLip(button, style.face, style.lip, style.text, style.textStroke)
+	liftTextOffLip(button)
+	Kit.HoverScale(button)
+	button:SetAttribute("KitRole", role)
 	return button
+end
+
+-- Repaint a RoleButton / ActionButton in another role (e.g. Disabled while unaffordable).
+function Kit.SetRole(button: GuiObject, role: Tokens.Role)
+	local style = Tokens.Role(role)
+	paintLip(button, style.face, style.lip, style.text, style.textStroke)
+	button:SetAttribute("KitRole", role)
+end
+
+-- Legacy colour-driven action button, now painted with the same lip as RoleButton. Prefer
+-- RoleButton for new code: a colour has one job, and a role says which.
+function Kit.ActionButton(props: Props?, color: Color3?, compactHeight: number?): TextButton
+	local base = color or C.Kelp
+	local button = Kit.Button(props)
+	button.Font = Kit.FontHeavy
+	button.AutoButtonColor = false
+	ensureCompactHeight(button, compactHeight)
+	paintLip(button, base, base:Lerp(C.Ink, 0.42), C.Foam, C.Ink)
+	liftTextOffLip(button)
+	Kit.HoverScale(button)
+	return button
+end
+
+-- The one close button: a Coral lip button with a drawn cross (no letter "X"), so every
+-- panel and modal closes the same way. `size` is the side length; it is also the compact
+-- height, so pass at least Kit.Compact.ButtonHeight on phones.
+function Kit.CloseButton(props: Props?, size: number): TextButton
+	local button = Kit.RoleButton(props, "Coral", size)
+	button.Name = if props and props.Name then props.Name else "Close"
+	button.Text = ""
+	for i, angle in { 45, -45 } do
+		local bar = Kit.Frame({
+			Name = "CloseIcon" .. i,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5 - Tokens.LipShare * 0.4),
+			Size = UDim2.new(0.52, 0, 0, 4),
+			Rotation = angle,
+			BackgroundColor3 = C.Foam,
+			Active = false,
+			ZIndex = button.ZIndex + 1,
+			Parent = button,
+		})
+		Kit.Corner(bar, 2)
+		Kit.Stroke(bar, C.Ink, 1)
+	end
+	return button
+end
+
+-- Pills and badges ------------------------------------------------------------------------
+
+-- A rounded tag (rarity name, mutation, status). Auto-sizes to its text.
+function Kit.Pill(props: Props?, color: Color3?): TextLabel
+	local tint = color or C.Lagoon
+	local pill = Kit.Label({
+		Font = Kit.Font,
+		TextSize = Tokens.Text.Caption,
+		TextColor3 = C.Foam,
+		TextWrapped = false,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundTransparency = 0,
+		BackgroundColor3 = tint:Lerp(C.Ink, 0.55),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 22),
+	})
+	apply(pill, props)
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0.5, 0)
+	corner.Parent = pill
+	Kit.Stroke(pill, tint, Tokens.Stroke.Hairline)
+	Kit.Padding(pill, Tokens.Space.S, 0)
+	return pill
+end
+
+-- The one count / NEW badge: Coral, top-right of its parent. Red means "look here".
+function Kit.Badge(parent: GuiObject, text: string?): TextLabel
+	local badge = Kit.Label({
+		Name = "Badge",
+		Text = text or "",
+		Font = Kit.FontHeavy,
+		TextSize = Tokens.Text.Caption,
+		TextColor3 = C.Foam,
+		TextWrapped = false,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		BackgroundTransparency = 0,
+		BackgroundColor3 = C.Coral,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(1, -4, 0, 4),
+		Size = UDim2.fromOffset(20, 20),
+		AutomaticSize = Enum.AutomaticSize.X,
+		ZIndex = parent.ZIndex + 3,
+		Parent = parent,
+	})
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0.5, 0)
+	corner.Parent = badge
+	Kit.Stroke(badge, C.Ink, Tokens.Stroke.Hairline)
+	Kit.Padding(badge, 5, 0)
+	return badge
+end
+
+-- Progress bar ----------------------------------------------------------------------------
+
+export type ProgressBar = {
+	frame: Frame,
+	fill: Frame,
+	set: (fraction: number, instant: boolean?) -> (),
+}
+
+-- A rounded track with a tweened fill (never snapped, except under reduced motion).
+function Kit.ProgressBar(props: Props?, color: Color3?): ProgressBar
+	local tint = color or C.Kelp
+	local track = Kit.Frame({
+		Name = "ProgressBar",
+		BackgroundColor3 = C.Ink,
+		BackgroundTransparency = 0.2,
+		Size = UDim2.new(1, 0, 0, 12),
+		ClipsDescendants = true,
+	})
+	apply(track, props)
+	local trackCorner = Instance.new("UICorner")
+	trackCorner.CornerRadius = UDim.new(0.5, 0)
+	trackCorner.Parent = track
+	Kit.Stroke(track, C.Ink, Tokens.Stroke.Hairline)
+
+	local fill = Kit.Frame({
+		Name = "Fill",
+		Size = UDim2.fromScale(0, 1),
+		ZIndex = track.ZIndex,
+		Parent = track,
+	})
+	local fillCorner = Instance.new("UICorner")
+	fillCorner.CornerRadius = UDim.new(0.5, 0)
+	fillCorner.Parent = fill
+	Kit.Gradient(fill, tint:Lerp(Color3.new(1, 1, 1), 0.25), tint:Lerp(C.Ink, 0.2))
+
+	local active: Tween? = nil
+	local function set(fraction: number, instant: boolean?)
+		local target = UDim2.fromScale(math.clamp(fraction, 0, 1), 1)
+		if active then
+			active:Cancel()
+			active = nil
+		end
+		if instant or Kit.ReducedMotion() then
+			fill.Size = target
+			return
+		end
+		local tween = TweenService:Create(fill, Motion.Bar, { Size = target })
+		active = tween
+		tween:Play()
+	end
+
+	return { frame = track, fill = fill, set = set }
+end
+
+-- Rarity ------------------------------------------------------------------------------------
+-- Rarity owns the frame: rim colour, a tinted gradient, pips (one per tier) and, for Mythic,
+-- a moving prismatic rim. Colour never carries rarity alone (pips + names do too).
+
+function Kit.RarityColor(rarity: Rarity): Color3
+	return Rarities.Get(rarity).color
+end
+
+function Kit.RarityTier(rarity: Rarity): number
+	return table.find(Rarities.Order, rarity) or 1
+end
+
+local prismaticRims: { [UIGradient]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+local prismaticConnection: RBXScriptConnection? = nil
+
+local PRISMATIC = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 70, 170)),
+	ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 200, 48)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(72, 206, 96)),
+	ColorSequenceKeypoint.new(0.75, Color3.fromRGB(40, 178, 226)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(178, 92, 255)),
+})
+-- The Mythic rainbow, for anything that should match the rim (confetti, the bite mark).
+Kit.Prismatic = PRISMATIC
+
+-- True when the stroke's frame and every GuiObject above it are visible and its ScreenGui
+-- is enabled; hidden Mythic rims (a closed panel) are not rotated.
+local function rimOnScreen(gradient: UIGradient): boolean
+	local node: Instance? = gradient.Parent and gradient.Parent.Parent
+	while node do
+		if node:IsA("GuiObject") then
+			if not node.Visible then
+				return false
+			end
+		elseif node:IsA("LayerCollector") then
+			return node.Enabled
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+local function trackPrismatic(gradient: UIGradient)
+	prismaticRims[gradient] = true
+	if prismaticConnection then
+		return
+	end
+	-- One connection drives every Mythic rim; it rotates the gradient, never rewrites it.
+	prismaticConnection = game:GetService("RunService").Heartbeat:Connect(function(dt: number)
+		if Kit.ReducedMotion() then
+			return
+		end
+		local any = false
+		for rimGradient in prismaticRims do
+			if rimGradient.Parent then
+				if rimOnScreen(rimGradient) then
+					rimGradient.Rotation = (rimGradient.Rotation + dt * 90) % 360
+				end
+				any = true
+			else
+				prismaticRims[rimGradient] = nil
+			end
+		end
+		if not any and prismaticConnection then
+			prismaticConnection:Disconnect()
+			prismaticConnection = nil
+		end
+	end)
+end
+
+-- A row of small diamonds, one per tier, so rarity reads without colour.
+function Kit.RarityPips(parent: GuiObject, rarity: Rarity, pipSize: number?): Frame
+	local size = pipSize or 6
+	local tier = Kit.RarityTier(rarity)
+	local color = Kit.RarityColor(rarity)
+	local existing = parent:FindFirstChild("RarityPips")
+	if existing then
+		existing:Destroy()
+	end
+	local row = Kit.Frame({
+		Name = "RarityPips",
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Size = UDim2.fromOffset(0, 0),
+		ZIndex = parent.ZIndex + 2,
+		Active = false,
+		Parent = parent,
+	})
+	local layout = Kit.List(row, Enum.FillDirection.Horizontal, 2)
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	for i = 1, tier do
+		local pip = Kit.Frame({
+			Name = "Pip" .. i,
+			BackgroundColor3 = color,
+			Rotation = 45,
+			Size = UDim2.fromOffset(size, size),
+			LayoutOrder = i,
+			ZIndex = row.ZIndex,
+			Active = false,
+			Parent = row,
+		})
+		Kit.Stroke(pip, C.Ink, 1)
+	end
+	return row
+end
+
+export type RarityFrameOptions = {
+	tint: number?, -- top tint strength, 0-1 (default 0.4: the 35-45% band in the report)
+	pips: boolean?, -- add the pip row at the bottom-left (default true)
+	base: Color3?, -- body colour the tint fades into (default Abyss)
+}
+
+-- Paint a card frame for a rarity. Safe to call again when the rarity changes.
+-- `frame` must not show text: a UIGradient on a TextLabel/TextButton multiplies its text
+-- too, so the dark tint would swallow the label. Put text in a child label instead.
+function Kit.RarityFrame(frame: GuiObject, rarity: Rarity, options: RarityFrameOptions?)
+	local opts: RarityFrameOptions = options or {}
+	if (frame:IsA("TextLabel") or frame:IsA("TextButton")) and (frame :: any).Text ~= "" then
+		warn(`Kit.RarityFrame: {frame:GetFullName()} shows text; the rarity tint will darken it`)
+	end
+	local color = Kit.RarityColor(rarity)
+	local tier = Kit.RarityTier(rarity)
+	local base = opts.base or C.Abyss
+	local tint = opts.tint or (if tier == 1 then 0 else 0.4)
+
+	frame.BackgroundColor3 = Color3.new(1, 1, 1)
+	local gradient = frame:FindFirstChild("RarityTint")
+	if not (gradient and gradient:IsA("UIGradient")) then
+		local created = Instance.new("UIGradient")
+		created.Name = "RarityTint"
+		created.Rotation = 90
+		created.Parent = frame
+		gradient = created
+	end
+	local top = if tier == 1 then C.Shoal else C.Shoal:Lerp(color, tint);
+	(gradient :: UIGradient).Color = ColorSequence.new(top, base)
+
+	local rim = frame:FindFirstChild("RarityRim")
+	if not (rim and rim:IsA("UIStroke")) then
+		local created = Instance.new("UIStroke")
+		created.Name = "RarityRim"
+		created.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		created.Parent = frame
+		rim = created
+	end
+	local rimStroke = rim :: UIStroke
+	rimStroke.Thickness = if tier >= 5 then Tokens.Stroke.Rim + 0.5 else Tokens.Stroke.Rim
+	rimStroke.Color = if rarity == "Mythic" then Color3.new(1, 1, 1) else color
+
+	local prismatic = rimStroke:FindFirstChild("Prismatic")
+	if rarity == "Mythic" then
+		if not (prismatic and prismatic:IsA("UIGradient")) then
+			local created = Instance.new("UIGradient")
+			created.Name = "Prismatic"
+			created.Color = PRISMATIC
+			created.Parent = rimStroke
+			prismatic = created
+		end
+		trackPrismatic(prismatic :: UIGradient)
+	elseif prismatic then
+		prismatic:Destroy()
+	end
+
+	if opts.pips ~= false then
+		local pips = Kit.RarityPips(frame, rarity)
+		pips.AnchorPoint = Vector2.new(0, 1)
+		pips.Position = UDim2.new(0, 6, 1, -5)
+	end
 end
 
 return Kit

@@ -62,7 +62,7 @@ Baits.Defs = {
 		rarityMultipliers = { Epic = 2, Legendary = 2 },
 		price = 15_000,
 		bundle = 5,
-		description = "Freshwater only. 2x Epic and Legendary odds.",
+		description = "Freshwater only. Epic & Legendary ×2.",
 	},
 	SquidInkCapsule = {
 		id = "SquidInkCapsule",
@@ -74,7 +74,7 @@ Baits.Defs = {
 		unlocksMutations = { Bioluminescent = true },
 		price = 15_000,
 		bundle = 5,
-		description = "Saltwater only. 2x Bioluminescent odds, even in daylight.",
+		description = "Saltwater only. Bioluminescent ×2, even in daylight.",
 	},
 	-- Thermal (the Hot Springs, plan 3.2). Counter-only: they are not in the crate or the
 	-- Merchant rotation, which every player sees, because the Hot Springs open only after
@@ -103,7 +103,7 @@ Baits.Defs = {
 		minWeightRatio = 1.25,
 		price = 15_000, -- same as the other Rare baits
 		bundle = 5,
-		description = "Thermal only. 2x Golden odds and at least 1.25x weight.",
+		description = "Thermal only. Golden ×2, weight at least ×1.25.",
 	},
 	StarlightRoe = {
 		id = "StarlightRoe",
@@ -114,7 +114,7 @@ Baits.Defs = {
 		unlocksMutations = { VoidTouched = true },
 		minWeightRatio = 1.5,
 		bundle = 1,
-		description = "Any water. 4x Mythic odds, minimum 1.5x weight, and a whisper of the Void.",
+		description = "Any water. Mythic ×4, weight at least ×1.5, and a whisper of the Void.",
 	},
 } :: { [string]: BaitDef }
 

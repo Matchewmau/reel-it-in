@@ -9,6 +9,11 @@
 -- Optimization works), then the server's cached price, then the config fallback.
 -- Buying: PurchaseIntent (server validates) -> Roblox's purchase prompt. Grants only
 -- ever happen on the server, from the receipt or the ownership check.
+--
+-- Colour (UI/Tokens.luau): every Robux purchase button uses the Robux role (inverted white
+-- face, Robux-green text) and nothing else does; Sun (Gold) never touches a Robux item.
+-- Owned states are pills, never buttons. Secondary actions (Odds, Remove finish, Go to the
+-- Rod Shrine) are Lagoon; Wear (equip) is Kelp.
 
 local AdService = game:GetService("AdService")
 local MarketplaceService = game:GetService("MarketplaceService")
@@ -22,6 +27,7 @@ local Format = require(Shared.Util.Format)
 local Monetization = require(Shared.Config.Monetization)
 
 local Kit = require(script.Parent.Kit)
+local Tokens = require(script.Parent.Tokens)
 local ManagementPanel = require(script.Parent.ManagementPanel)
 local OddsModal = require(script.Parent.OddsModal)
 
@@ -52,13 +58,13 @@ type StoreItem = {
 	order: number,
 }
 
-local Theme = Kit.Theme
+local C = Kit.Color
 local player = Players.LocalPlayer
 
 local StorePage = {}
 
 local PRICE_REFRESH_SECONDS = 600
-local ROBUX_COLOR = Color3.fromRGB(0, 176, 111) -- distinct from Gold buttons
+local ROBUX_INK = C.RobuxText -- card ink for paid items (was 0,176,111); never Sun
 
 local handlers: Handlers? = nil
 local items: { StoreItem } = {}
@@ -204,7 +210,14 @@ end
 local function priceText(item: StoreItem): string
 	local client = clientPrices[item.key]
 	if item.kind == "Subscription" then
-		local period = if client and client.period then string.lower(client.period) else "month"
+		-- DisplaySubscriptionPeriod already carries its slash ("/month"); strip it so the label
+		-- reads "50 Robux / month" rather than "50 Robux / /month".
+		local period = if client and client.period
+			then (string.gsub(string.lower(client.period), "^%s*/%s*", ""))
+			else "month"
+		if period == "" then
+			period = "month"
+		end
 		if client and client.robux then
 			return `{Format.Number(client.robux)} Robux / {period}`
 		elseif client and client.display then
@@ -215,9 +228,9 @@ local function priceText(item: StoreItem): string
 	return `{Format.Number(priceOf(item))} Robux`
 end
 
-local function buy(item: StoreItem)
+local function buyKey(key: string)
 	task.spawn(function()
-		local response = Net.Invoke("PurchaseIntent", item.key)
+		local response = Net.Invoke("PurchaseIntent", key)
 		if not response.ok then
 			toast(tostring(response.error or "That can't be bought right now."), "bad")
 			return
@@ -238,6 +251,30 @@ local function buy(item: StoreItem)
 	end)
 end
 
+local function buy(item: StoreItem)
+	buyKey(item.key)
+end
+
+-- Buys a catalog item by its Monetization key from outside the Store page (the Pond Full
+-- pop-up offers the pond passes). Same path: PurchaseIntent, then Roblox's own prompt.
+function StorePage.Buy(key: string)
+	buyKey(key)
+end
+
+-- The Robux price the player's own region sees, once the Store has loaded; nil before.
+function StorePage.PriceFor(key: string): number?
+	local client = clientPrices[key]
+	if client and client.robux then
+		return client.robux
+	end
+	for _, item in items do
+		if item.key == key and item.priceKnown then
+			return item.robux
+		end
+	end
+	return nil
+end
+
 local function equipSkin(skinId: string)
 	task.spawn(function()
 		local response = Net.Invoke("EquipRodSkin", skinId)
@@ -252,21 +289,31 @@ local function equipSkin(skinId: string)
 	end)
 end
 
+-- An action painted in a Kit role. `color` carries the role's face colour (what the panel
+-- paints today); `role` rides along so the panel can paint the full role (Kit.SetRole:
+-- lip, text colour, the Robux white face) once ManagementPanel.Action accepts it.
+local function roleAction(role: Tokens.Role, action: Action): Action
+	action.color = Tokens.Role(role).face;
+	(action :: any).role = role
+	return action
+end
+
+local function noop() end
+
 local function buyButton(item: StoreItem): Action
 	if item.comingSoon then
-		return { text = "Coming soon", color = Theme.Steel, disabled = true, onClick = function() end }
+		return roleAction("Disabled", { text = "Coming soon", disabled = true, onClick = noop })
 	end
 	local client = clientPrices[item.key]
 	if client and not client.forSale then
-		return { text = "Not on sale", color = Theme.Steel, disabled = true, onClick = function() end }
+		return roleAction("Disabled", { text = "Not on sale", disabled = true, onClick = noop })
 	end
-	return {
+	return roleAction("Robux", {
 		text = priceText(item),
-		color = ROBUX_COLOR,
 		onClick = function()
 			buy(item)
 		end,
-	}
+	})
 end
 
 local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): Row
@@ -275,12 +322,12 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 	local pills: { ManagementPanel.Pill } = {}
 	local subtitle = item.description
 	local quality = if item.kind == "Subscription"
-		then "[ROBUX · MONTHLY]"
-		elseif item.kind == "GamePass" then "[ROBUX · ONE-TIME]"
-		else "[ROBUX]"
+		then "Robux · monthly"
+		elseif item.kind == "GamePass" then "Robux · one-time"
+		else "Robux"
 
 	if item.comingSoon then
-		table.insert(pills, { text = "COMING SOON (STUDIO ONLY)", color = Theme.Steel })
+		table.insert(pills, { text = "COMING SOON (STUDIO ONLY)", color = C.Disabled })
 	end
 
 	if item.kind == "Subscription" then
@@ -289,13 +336,13 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 		end
 		subtitle ..= "\nRenews monthly until you cancel in your Roblox subscriptions."
 		if owned then
-			table.insert(pills, { text = "MEMBER", color = Theme.Good })
+			table.insert(pills, { text = "MEMBER", color = C.Kelp })
 		else
 			table.insert(buttons, buyButton(item))
 		end
 	elseif item.kind == "GamePass" then
 		if owned then
-			table.insert(pills, { text = "OWNED", color = Theme.Good })
+			table.insert(pills, { text = "OWNED", color = C.Kelp })
 		else
 			table.insert(buttons, buyButton(item))
 		end
@@ -308,21 +355,25 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 	if skinId and view and view.ownedSkins[skinId] then
 		local skin = Monetization.GetRodSkin(skinId)
 		if view.rodSkin == skinId then
-			table.insert(buttons, {
-				text = "Remove finish",
-				color = Theme.Steel,
-				onClick = function()
-					equipSkin("")
-				end,
-			})
+			table.insert(
+				buttons,
+				roleAction("Lagoon", {
+					text = "Remove finish",
+					onClick = function()
+						equipSkin("")
+					end,
+				})
+			)
 		else
-			table.insert(buttons, {
-				text = `Wear {if skin then skin.name else "finish"}`,
-				color = Theme.Accent,
-				onClick = function()
-					equipSkin(skinId)
-				end,
-			})
+			table.insert(
+				buttons,
+				roleAction("Kelp", {
+					text = `Wear {if skin then skin.name else "finish"}`,
+					onClick = function()
+						equipSkin(skinId)
+					end,
+				})
+			)
 		end
 	end
 
@@ -332,17 +383,20 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 		if def and def.grants.rodPulls then
 			pulls = def.grants.rodPulls
 		end
-		table.insert(buttons, 1, {
-			text = "Odds",
-			color = Theme.Brass,
-			onClick = function()
-				if handlers then
-					handlers.openOdds(function()
-						return OddsModal.BlessingSheet(item.name, pulls, pity)
-					end)
-				end
-			end,
-		})
+		table.insert(
+			buttons,
+			1,
+			roleAction("Lagoon", {
+				text = "Odds",
+				onClick = function()
+					if handlers then
+						handlers.openOdds(function()
+							return OddsModal.BlessingSheet(item.name, pulls, pity)
+						end)
+					end
+				end,
+			})
+		)
 		subtitle ..= "\nRandom item: tap Odds for every outcome and its chance before buying."
 	end
 
@@ -350,7 +404,8 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 		title = item.name,
 		subtitle = subtitle,
 		quality = quality,
-		color = if item.kind == "Subscription" then Theme.Gold else ROBUX_COLOR,
+		-- The Club used to wear Gold here; a paid item never does (Sun is earned Gold only).
+		color = ROBUX_INK,
 		pills = if #pills > 0 then pills else nil,
 		buttons = buttons,
 	}
@@ -376,15 +431,15 @@ function StorePage.Rows(snapshot: Snapshot): ({ Row }, string)
 			local gold = view.offlineDoubleGold
 			table.insert(rows, {
 				title = "Offline Bonus • optional",
-				quality = "[FREE · VIDEO AD]",
-				color = Theme.Gold,
+				quality = "Free · video ad",
+				-- Free and pays Gold, so Sun is right here: nothing is bought with Robux.
+				color = C.Sun,
 				subtitle = `Watch a short video ad to collect your last offline earnings again: +{Format.Number(gold)} Gold. Free; skip it any time. Offer ends in {Format.Duration(
 					endsIn
 				)}.`,
 				buttons = {
-					{
+					roleAction(if watchingAd then "Disabled" else "Sun", {
 						text = `Watch Ad: +{Format.Number(gold)} Gold`,
-						color = Theme.Gold,
 						disabled = watchingAd,
 						onClick = function()
 							if watchingAd then
@@ -404,7 +459,7 @@ function StorePage.Rows(snapshot: Snapshot): ({ Row }, string)
 								refresh()
 							end)
 						end,
-					},
+					}),
 				},
 			})
 		end
@@ -413,7 +468,7 @@ function StorePage.Rows(snapshot: Snapshot): ({ Row }, string)
 	if not loaded then
 		table.insert(rows, {
 			title = "Loading the store...",
-			color = Theme.Steel,
+			color = C.Shoal,
 			subtitle = "Fetching items and prices.",
 		})
 		return rows, "Robux items are cosmetic or convenience only."
@@ -437,7 +492,7 @@ function StorePage.Rows(snapshot: Snapshot): ({ Row }, string)
 			end)
 			table.insert(rows, {
 				title = CATEGORY_TITLES[category] or category,
-				color = Theme.Brass,
+				color = C.Brass,
 			})
 			for _, item in list do
 				table.insert(rows, itemRow(item, view, snapshot.pity.rod))
@@ -449,18 +504,18 @@ function StorePage.Rows(snapshot: Snapshot): ({ Row }, string)
 	if randomOffered and paidRandomRestricted then
 		table.insert(rows, {
 			title = "Shrine Blessings unavailable",
-			color = Theme.Steel,
+			color = C.Shoal,
 			subtitle = "Shrine Blessings aren't offered in your region. Rod Shrine pulls with Gold work as usual.",
 			buttons = {
-				{
+				-- Navigation (Lagoon), not a Gold spend, so no Sun on a Robux page.
+				roleAction("Lagoon", {
 					text = "Go to the Rod Shrine",
-					color = Theme.Gold,
 					onClick = function()
 						if handlers then
 							handlers.openTab("Shop")
 						end
 					end,
-				},
+				}),
 			},
 		})
 	end
@@ -468,7 +523,7 @@ function StorePage.Rows(snapshot: Snapshot): ({ Row }, string)
 	if #items == 0 then
 		table.insert(rows, {
 			title = "Nothing for sale yet",
-			color = Theme.Steel,
+			color = C.Shoal,
 			subtitle = "Check back after the next update.",
 		})
 	end

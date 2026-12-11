@@ -6,17 +6,22 @@
 --
 -- Sheets are built from the same config the server rolls with (Rods.GetPullOdds,
 -- Baits.GetCrateOdds), so the disclosure cannot drift from the roll.
+--
+-- Built on the shared pop-up shell (UI/Modal.luau): Abyss body with Brass trim, a Driftwood
+-- sign header, Coral close top-right. Each outcome row carries its rarity three ways (colour
+-- stripe, tier pips, tier name) so the table reads without colour, and the pity counter
+-- sits at the top as a bar ("Epic+ guaranteed in 12 pulls") rather than in the footnotes.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Types = require(Shared.Types)
 local Format = require(Shared.Util.Format)
-local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 
 local Kit = require(script.Parent.Kit)
+local Modal = require(script.Parent.Modal)
 
 type Rarity = Types.Rarity
 
@@ -24,6 +29,12 @@ export type OddsLine = {
 	label: string,
 	pct: number?, -- nil = section header
 	color: Color3?,
+	rarity: Rarity?, -- outcome rarity: drawn as stripe + pips + tier name
+}
+
+export type PityInfo = {
+	current: number, -- pulls since the last Epic+
+	threshold: number, -- the pull that is guaranteed Epic+
 }
 
 export type OddsSheet = {
@@ -31,6 +42,7 @@ export type OddsSheet = {
 	subtitle: string?,
 	lines: { OddsLine },
 	notes: { string },
+	pity: PityInfo?, -- shown as a bar above the table
 }
 
 export type Handle = {
@@ -40,11 +52,16 @@ export type Handle = {
 	IsOpen: () -> boolean,
 }
 
-local Theme = Kit.Theme
+local C = Kit.Color
+local T = Kit.Tokens
 local OddsModal = {}
 
-local ROUNDING_NOTE = "Shown rounded; the exact chances add up to 100%."
+-- Paid-random-items policy: rounding is allowed with a note that the rounded figures
+-- may not total 100% (the unrounded chances do).
+local ROUNDING_NOTE = "Rounded figures may not add up to exactly 100%."
 local NO_BOOST_NOTE = "No boosts apply: Luck, weather and live events never change these odds."
+-- Above the management panel it opens from (Shop, Store).
+local MODAL_ZINDEX = 50
 
 -- Sheet builders --------------------------------------------------------------------------
 
@@ -54,13 +71,14 @@ local function addPullLines(lines: { OddsLine }, pity: number, guaranteeEpic: bo
 		local def = Rods.Get(entry.rodId)
 		local rarity: Rarity = entry.rarity
 		table.insert(lines, {
-			label = `{if def then def.name else entry.rodId} ({rarity})`,
+			label = if def then def.name else entry.rodId,
 			pct = entry.pct,
-			color = Rarities.Get(rarity).color,
+			color = Kit.RarityColor(rarity),
+			rarity = rarity,
 		})
 		total += entry.pct
 	end
-	table.insert(lines, { label = "Total", pct = total, color = Theme.SubText })
+	table.insert(lines, { label = "Total", pct = total, color = C.Mist })
 end
 
 local function pityNotes(pity: number): { string }
@@ -92,6 +110,7 @@ function OddsModal.ShrineSheet(pity: number): OddsSheet
 		subtitle = "Each pull gives one rod. Duplicates add a shard toward the rod's next star.",
 		lines = lines,
 		notes = pityNotes(pity),
+		pity = { current = pity, threshold = Rods.Gacha.PityThreshold },
 	}
 end
 
@@ -109,6 +128,7 @@ function OddsModal.BlessingSheet(name: string, pulls: number, pity: number): Odd
 		subtitle = `{pulls} pull{if pulls == 1 then "" else "s"}. Paid with Robux.`,
 		lines = lines,
 		notes = pityNotes(pity),
+		pity = { current = pity, threshold = Rods.Gacha.PityThreshold },
 	}
 end
 
@@ -117,14 +137,16 @@ function OddsModal.CrateSheet(): OddsSheet
 	local total = 0
 	for _, entry in Baits.GetCrateOdds() do
 		local def = Baits.Get(entry.baitId)
+		local rarity: Rarity? = if def then def.rarity else nil
 		table.insert(lines, {
 			label = `{if def then def.name else entry.baitId} x{entry.amount}`,
 			pct = entry.pct,
-			color = Theme.Good,
+			color = if rarity then Kit.RarityColor(rarity) else C.Kelp,
+			rarity = rarity,
 		})
 		total += entry.pct
 	end
-	table.insert(lines, { label = "Total", pct = total, color = Theme.SubText })
+	table.insert(lines, { label = "Total", pct = total, color = C.Mist })
 	return {
 		title = "BAIT CRATE ODDS",
 		subtitle = `One bundle per crate ({Format.Number(Baits.Crate.Cost)} Gold).`,
@@ -135,96 +157,35 @@ end
 
 -- Modal ----------------------------------------------------------------------------------
 
+local PIPS_WIDTH = 50 -- six 6 px pips plus gaps, so names line up whatever the tier
+local TIER_WIDTH = 100 -- room for the widest tier pill ("LEGENDARY")
+local PCT_WIDTH = 68
+
 function OddsModal.Create(parentGui: ScreenGui): Handle
 	local compact = Kit.IsCompact()
 	local builder: (() -> OddsSheet)? = nil
 
-	local overlay = Kit.Frame({
-		Name = "OddsModalOverlay",
-		BackgroundColor3 = Color3.fromRGB(6, 10, 18),
-		BackgroundTransparency = 0.42,
-		Size = UDim2.fromScale(1, 1),
-		Visible = false,
-		Active = true,
-		ZIndex = 50,
-		Parent = parentGui,
+	-- The shared shell (UI/Modal) owns the scrim, sign, close button, Escape / ButtonB, focus
+	-- and one-at-a-time; the window keeps the names playtests use (OddsWindow.Title,
+	-- OddsWindow.Close, BackdropDismiss).
+	local modal = Modal.Create(parentGui, {
+		name = "Odds",
+		title = "",
+		subtitle = "",
+		size = {
+			desktop = UDim2.fromScale(0.5, 0.74),
+			compact = UDim2.fromScale(0.88, 0.86),
+			max = Vector2.new(480, 520),
+		},
+		zIndex = MODAL_ZINDEX,
+		body = "Scroll",
+		bodyName = "Lines",
 	})
+	local scroll = modal.Body :: ScrollingFrame
+	Kit.List(scroll, Enum.FillDirection.Vertical, T.Space.XS)
+	Kit.Padding(scroll, T.Space.XS, T.Space.XS)
 
-	local backdrop = Instance.new("TextButton")
-	backdrop.Name = "BackdropDismiss"
-	backdrop.Text = ""
-	backdrop.BackgroundTransparency = 1
-	backdrop.Size = UDim2.fromScale(1, 1)
-	backdrop.AutoButtonColor = false
-	backdrop.ZIndex = 50
-	backdrop.Parent = overlay
-
-	local root = Kit.Frame({
-		Name = "OddsWindow",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = if compact then UDim2.fromScale(0.88, 0.86) else UDim2.fromScale(0.5, 0.74),
-		BackgroundColor3 = Theme.Panel,
-		Active = true,
-		ZIndex = 51,
-		Parent = overlay,
-	})
-	local constraint = Instance.new("UISizeConstraint")
-	constraint.MaxSize = Vector2.new(480, 520)
-	constraint.Parent = root
-	Kit.Corner(root, 12)
-	Kit.Gradient(root, Color3.fromRGB(54, 66, 86), Color3.fromRGB(22, 30, 42))
-	Kit.Stroke(root, Theme.Brass, 2)
-
-	local title = Kit.Label({
-		Name = "Title",
-		Font = Kit.FontHeavy,
-		TextSize = if compact then 18 else 20,
-		TextColor3 = Theme.Gold,
-		Position = UDim2.fromOffset(14, 10),
-		Size = UDim2.new(1, -80, 0, 26),
-		ZIndex = 52,
-		Parent = root,
-	})
-	Kit.TextStroke(title, Theme.PanelDark, 1.5)
-
-	local closeSize = if compact then Kit.Compact.ButtonHeight else 34
-	local closeBtn = Kit.ActionButton({
-		Name = "Close",
-		Text = "X",
-		TextSize = 18,
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -8, 0, 6),
-		Size = UDim2.fromOffset(closeSize, closeSize),
-		ZIndex = 52,
-		Parent = root,
-	}, Theme.Danger, closeSize)
-
-	local subtitle = Kit.Label({
-		Name = "Subtitle",
-		Font = Kit.FontBody,
-		TextSize = 14,
-		TextColor3 = Theme.SubText,
-		Position = UDim2.fromOffset(14, 38),
-		Size = UDim2.new(1, -28, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		ZIndex = 52,
-		Parent = root,
-	})
-
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Name = "Lines"
-	scroll.BackgroundTransparency = 1
-	scroll.BorderSizePixel = 0
-	scroll.Position = UDim2.fromOffset(10, 76)
-	scroll.Size = UDim2.new(1, -20, 1, -86)
-	scroll.CanvasSize = UDim2.new()
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.ScrollBarThickness = 6
-	scroll.ZIndex = 52
-	scroll.Parent = root
-	Kit.List(scroll, Enum.FillDirection.Vertical, 4)
-	Kit.Padding(scroll, 4, 4)
+	local rowHeight = if compact then 34 else 30
 
 	local function clear()
 		for _, child in scroll:GetChildren() do
@@ -234,60 +195,169 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 		end
 	end
 
+	-- Pity on a Shoal card at the top of the table: the sentence plus a bar toward Epic+.
+	local function addPityMeter(pity: PityInfo, order: number)
+		local untilPity = Rods.PullsUntilPity(pity.current)
+		local card = Kit.Frame({
+			Name = "PityMeter",
+			BackgroundColor3 = C.Shoal,
+			Size = UDim2.new(1, -8, 0, 52),
+			LayoutOrder = order,
+			ZIndex = 53,
+			Parent = scroll,
+		})
+		Kit.Corner(card, T.Radius.S)
+		Kit.Stroke(card, Kit.RarityColor("Epic"), T.Stroke.Hairline)
+		local headline = Kit.Label({
+			Text = if untilPity <= 1
+				then "Epic+ guaranteed on your next pull"
+				else `Epic+ guaranteed in {untilPity} pulls`,
+			Font = Kit.FontHeavy,
+			TextSize = 16,
+			TextColor3 = C.Foam,
+			TextWrapped = false,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Position = UDim2.fromOffset(10, 5),
+			Size = UDim2.new(1, -(PCT_WIDTH + 20), 0, 22),
+			ZIndex = 54,
+			Parent = card,
+		})
+		Kit.TextStroke(headline, C.Ink, 1.2)
+		Kit.Label({
+			Text = `pity {pity.current}/{pity.threshold}`,
+			TextSize = T.Text.Caption,
+			TextColor3 = C.Mist,
+			TextWrapped = false,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -10, 0, 5),
+			Size = UDim2.fromOffset(PCT_WIDTH + 20, 22),
+			ZIndex = 54,
+			Parent = card,
+		})
+		local bar = Kit.ProgressBar({
+			Position = UDim2.fromOffset(10, 32),
+			Size = UDim2.new(1, -20, 0, 10),
+			ZIndex = 54,
+			Parent = card,
+		}, Kit.RarityColor("Epic"))
+		bar.set(pity.current / math.max(1, pity.threshold), true)
+	end
+
+	local function addSectionHeader(text: string, order: number)
+		local header = Kit.Label({
+			Text = string.upper(text),
+			Font = Kit.FontHeavy,
+			TextSize = T.Text.Caption,
+			TextColor3 = C.Brass,
+			Size = UDim2.new(1, -8, 0, 24),
+			LayoutOrder = order,
+			ZIndex = 53,
+			Parent = scroll,
+		})
+		Kit.TextStroke(header, C.Ink, 1.1)
+	end
+
+	local function addOutcomeRow(line: OddsLine, pct: number, order: number)
+		local maybeRarity: Rarity? = line.rarity
+		local row = Kit.Frame({
+			Size = UDim2.new(1, -8, 0, rowHeight),
+			BackgroundColor3 = C.Deep,
+			LayoutOrder = order,
+			ZIndex = 53,
+			Parent = scroll,
+		})
+		Kit.Corner(row, T.Radius.S)
+		Kit.Stroke(row, C.Ink, T.Stroke.Hairline)
+
+		local nameLeft = 10
+		if maybeRarity then
+			-- (Annotated local: the analyzer widens the narrowed union to string otherwise.)
+			local rarity: Rarity = maybeRarity
+			-- Colour stripe, tier pips and tier name: rarity never rides on colour alone.
+			local stripe = Kit.Frame({
+				Name = "RarityStripe",
+				BackgroundColor3 = Kit.RarityColor(rarity),
+				Position = UDim2.fromOffset(0, 0),
+				Size = UDim2.new(0, 5, 1, 0),
+				ZIndex = 54,
+				Parent = row,
+			})
+			Kit.Corner(stripe, 3)
+			local pipsHolder = Kit.Frame({
+				Name = "PipsHolder",
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(12, 0),
+				Size = UDim2.new(0, PIPS_WIDTH, 1, 0),
+				ZIndex = 54,
+				Parent = row,
+			})
+			local pips = Kit.RarityPips(pipsHolder, rarity, 6)
+			pips.AnchorPoint = Vector2.new(0, 0.5)
+			pips.Position = UDim2.fromScale(0, 0.5)
+			nameLeft = 12 + PIPS_WIDTH + 6
+
+			Kit.Pill({
+				Name = "Tier",
+				Text = string.upper(rarity),
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -(PCT_WIDTH + 6), 0.5, 0),
+				ZIndex = 54,
+				Parent = row,
+			}, Kit.RarityColor(rarity))
+		end
+
+		local isTotal = line.rarity == nil and line.color == C.Mist
+		Kit.Label({
+			Name = "Outcome",
+			Text = line.label,
+			TextSize = 15,
+			TextColor3 = if isTotal then C.Mist else C.Foam,
+			Position = UDim2.fromOffset(nameLeft, 0),
+			Size = UDim2.new(1, -(nameLeft + (if maybeRarity then TIER_WIDTH else 0) + PCT_WIDTH + 12), 1, 0),
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextWrapped = false,
+			ZIndex = 54,
+			Parent = row,
+		})
+		Kit.Label({
+			Name = "Chance",
+			Text = Format.Odds(pct),
+			Font = Kit.FontHeavy,
+			TextSize = 16,
+			TextColor3 = if isTotal then C.Mist else C.Foam,
+			TextWrapped = false,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -8, 0, 0),
+			Size = UDim2.new(0, PCT_WIDTH, 1, 0),
+			ZIndex = 54,
+			Parent = row,
+		})
+	end
+
 	local function render()
 		local build = builder
 		if not build then
 			return
 		end
 		local sheet = build()
-		title.Text = sheet.title
-		subtitle.Text = sheet.subtitle or ""
+		modal.SetTitle(sheet.title)
+		modal.SetSubtitle(sheet.subtitle or "")
 		clear()
 		local order = 0
+		local pity = sheet.pity
+		if pity then
+			order += 1
+			addPityMeter(pity, order)
+		end
 		for _, line in sheet.lines do
 			order += 1
 			local pct = line.pct
 			if pct == nil then
-				Kit.Label({
-					Text = string.upper(line.label),
-					Font = Kit.FontHeavy,
-					TextSize = 14,
-					TextColor3 = Theme.Brass,
-					Size = UDim2.new(1, -8, 0, 24),
-					LayoutOrder = order,
-					ZIndex = 53,
-					Parent = scroll,
-				})
+				addSectionHeader(line.label, order)
 			else
-				local row = Kit.Frame({
-					Size = UDim2.new(1, -8, 0, if compact then 30 else 26),
-					BackgroundColor3 = Theme.PanelDark,
-					BackgroundTransparency = 0.35,
-					LayoutOrder = order,
-					ZIndex = 53,
-					Parent = scroll,
-				})
-				Kit.Corner(row, 6)
-				Kit.Label({
-					Text = line.label,
-					TextSize = 15,
-					TextColor3 = line.color or Theme.Text,
-					Position = UDim2.fromOffset(8, 0),
-					Size = UDim2.new(0.68, -8, 1, 0),
-					TextTruncate = Enum.TextTruncate.AtEnd,
-					TextWrapped = false,
-					ZIndex = 54,
-					Parent = row,
-				})
-				Kit.Label({
-					Text = Format.Odds(pct),
-					TextSize = 15,
-					TextXAlignment = Enum.TextXAlignment.Right,
-					Position = UDim2.fromScale(0.68, 0),
-					Size = UDim2.new(0.32, -8, 1, 0),
-					ZIndex = 54,
-					Parent = row,
-				})
+				addOutcomeRow(line, pct, order)
 			end
 		end
 		for _, note in sheet.notes do
@@ -295,8 +365,8 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 			Kit.Label({
 				Text = "• " .. note,
 				Font = Kit.FontBody,
-				TextSize = 13,
-				TextColor3 = Theme.SubText,
+				TextSize = T.Text.Caption,
+				TextColor3 = C.Mist,
 				Size = UDim2.new(1, -8, 0, 0),
 				AutomaticSize = Enum.AutomaticSize.Y,
 				LayoutOrder = order,
@@ -306,31 +376,26 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 		end
 	end
 
-	local function close()
+	-- However it closes (X, scrim, Escape, ButtonB, a bite, another pop-up opening).
+	modal.OnClose(function()
 		builder = nil
-		overlay.Visible = false
 		clear()
-	end
-
-	backdrop.Activated:Connect(close)
-	closeBtn.Activated:Connect(close)
+	end)
 
 	return {
 		Open = function(build: () -> OddsSheet)
 			builder = build
-			overlay.Visible = true
-			scroll.CanvasPosition = Vector2.zero
 			render()
+			scroll.CanvasPosition = Vector2.zero
+			modal.Open()
 		end,
 		Refresh = function()
-			if overlay.Visible then
+			if modal.IsOpen() then
 				render()
 			end
 		end,
-		Close = close,
-		IsOpen = function(): boolean
-			return overlay.Visible
-		end,
+		Close = modal.Close,
+		IsOpen = modal.IsOpen,
 	}
 end
 

@@ -1,9 +1,14 @@
 --!strict
--- All-time leaderboards panel (Phase 1.6): tabs for the three persistent boards
--- served by LeaderboardService, a Global / Friends filter on Heaviest Catch, the
--- local player's row highlighted, and a refresh that respects the server's rate
--- limit. Opened from the sidebar. Phones get taller tap targets and a shorter
--- panel that fits the smallest landscape preset.
+-- Leaderboards panel (Phase 1.6): tabs for the three persistent boards served by
+-- LeaderboardService, a Global / Friends filter on Heaviest Catch, the local player's
+-- row highlighted, and a refresh that respects the server's rate limit. Opened from the
+-- sidebar's trophy. Phones get taller tap targets and a shorter panel that fits the
+-- smallest landscape preset.
+--
+-- A fourth tab, THIS SERVER, is the Server Best Catches board (each player's heaviest catch
+-- since this server started, BestCatchService). It moved here from the quest sidebar
+-- (reports/HUD content and popup panels.md, decision D3: it is a ranking, not a quest). It is
+-- pushed live by the BestCatches event, so it has no refresh; late joiners fetch it once.
 --
 -- Read-only: renders server responses and the player's own snapshot stats.
 
@@ -15,13 +20,18 @@ local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStor
 local Types = require(Shared.Types)
 local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
+local Creatures = require(Shared.Config.Creatures)
+local Tokens = require(script.Parent.Parent.UI.Tokens)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Parent.UI.Kit)
 
 type BoardKey = Types.LeaderboardBoardKey
 type Entry = Types.LeaderboardEntry
+type BestCatch = Types.BestCatch
 type Scope = "Global" | "Friends"
+-- The persistent boards plus "server" (this server's best catches, live).
+export type TabKey = BoardKey | "server"
 
 type BoardSpec = {
 	key: BoardKey,
@@ -31,7 +41,10 @@ type BoardSpec = {
 	friends: boolean, -- has a Friends filter (server: LeaderboardService FRIENDS_BOARDS)
 }
 
-local Theme = Kit.Theme
+-- Lagoon tokens: Abyss panel with Brass trim, a Deep well for the list, Shoal raised rows,
+-- Lagoon for tabs and Refresh (navigation), Coral for close, Brass marks "you".
+local C = Kit.Color
+local T = Kit.Tokens
 local DISPLAY_ORDER = 12 -- above the HUD (10), below the reeling minigame (20)
 local REFRESH_COOLDOWN = 2.5 -- seconds; the server allows one request per 2 s
 local STALE_AFTER = 30 -- seconds; reopening after this refetches automatically
@@ -42,11 +55,17 @@ local COMPACT_SIZE = Vector2.new(520, 430)
 local DESKTOP_ROW = 38
 local COMPACT_ROW = 40
 local DESKTOP_CONTROL = 34
+local DESKTOP_SERVER_ROW = 42 -- This Server rows carry two lines (player, species)
+local COMPACT_SERVER_ROW = 46
+local PIP_SIZE = 6
+local SERVER_LABEL = "THIS SERVER"
 
-local SELF_FILL = Color3.fromRGB(58, 48, 20)
-local ROW_FILL = Color3.fromHex("#101622")
+local SELF_FILL = C.Shoal:Lerp(C.Brass, 0.22)
+local ROW_FILL = C.Shoal
+-- Podium medals are a placement convention, not a role colour: first place reuses Brass,
+-- silver and bronze stay local.
 local MEDALS = {
-	Color3.fromRGB(255, 208, 68),
+	C.Brass,
 	Color3.fromRGB(206, 218, 236),
 	Color3.fromRGB(222, 150, 96),
 }
@@ -88,11 +107,12 @@ local youLabel: TextLabel
 local updatedLabel: TextLabel
 local refreshButton: TextButton
 local scopeRow: Frame
-local tabButtons: { [BoardKey]: TextButton } = {}
+local serverNote: TextLabel
+local tabButtons: { [TabKey]: TextButton } = {}
 local scopeButtons: { [Scope]: TextButton } = {}
 
 local isOpen = false
-local activeBoard: BoardKey = "heaviest"
+local activeBoard: TabKey = "heaviest"
 local activeScope: Scope = "Global"
 local globalBoards: { [string]: { Entry } }? = nil
 local globalFetchedAt = -math.huge
@@ -103,8 +123,10 @@ local lastRequestAt = -math.huge
 local loading = false
 local lastError: string? = nil
 local openListeners: { () -> () } = {}
+local serverCatches: { BestCatch } = {}
+local serverLoaded = false
 
-local function boardSpec(key: BoardKey): BoardSpec
+local function boardSpec(key: TabKey): BoardSpec
 	for _, spec in BOARDS do
 		if spec.key == key then
 			return spec
@@ -136,15 +158,38 @@ local function clearList()
 	end
 end
 
--- A UIGradient also tints the button's text, so it stays a light shade (white to grey)
--- and the colour lives in BackgroundColor3; a dark gradient would turn white labels black.
-local TOGGLE_SHADE = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(196, 196, 196))
-local TOGGLE_ACTIVE = Color3.fromRGB(240, 186, 64)
-local TOGGLE_IDLE = Color3.fromRGB(52, 64, 84)
+-- Tabs and the scope filter are Lagoon role buttons. The selected one keeps the full Lagoon
+-- face with a Brass rim (the active-tab rule); the others sit back as Deep chips with Mist text.
+-- They stay pressable, so they are not painted Disabled ("can't use").
+local IDLE_FACE = C.Deep:Lerp(C.Shoal, 0.6)
+-- Brightness only: a UIGradient on a TextButton also multiplies its text, so the colour lives
+-- in BackgroundColor3 and the gradient just darkens the lower half (toward Deep).
+local IDLE_TAB = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+	ColorSequenceKeypoint.new(0.5, Color3.new(1, 1, 1)),
+	ColorSequenceKeypoint.new(1, Color3.new(0.76, 0.76, 0.76)),
+})
 
 local function styleToggle(button: TextButton, active: boolean)
-	button.BackgroundColor3 = if active then TOGGLE_ACTIVE else TOGGLE_IDLE
-	button.TextColor3 = if active then Color3.fromRGB(40, 26, 8) else Color3.new(1, 1, 1)
+	Kit.SetRole(button, "Lagoon")
+	local rim = button:FindFirstChild("Rim")
+	if active then
+		if rim and rim:IsA("UIStroke") then
+			rim.Color = C.Brass
+			rim.Transparency = 0
+		end
+		return
+	end
+	local gradient = button:FindFirstChild("LipGradient")
+	if gradient and gradient:IsA("UIGradient") then
+		gradient.Color = IDLE_TAB
+	end
+	button.BackgroundColor3 = IDLE_FACE
+	if rim and rim:IsA("UIStroke") then
+		rim.Color = C.Shoal
+		rim.Transparency = 0.35 -- Kit's resting rim transparency (the active tab sets 0)
+	end
+	button.TextColor3 = C.Mist
 end
 
 local function currentEntries(): ({ Entry }?, boolean)
@@ -152,7 +197,95 @@ local function currentEntries(): ({ Entry }?, boolean)
 		return friendsEntries, true
 	end
 	local boards = globalBoards
-	return if boards then boards[activeBoard] else nil, false
+	if not boards or activeBoard == "server" then
+		return nil, false
+	end
+	return boards[activeBoard], false
+end
+
+local function rankBadge(row: Frame, rank: number, height: number)
+	local medalColor = MEDALS[rank]
+	local badge = Kit.Label({
+		Text = `#{rank}`,
+		Font = Kit.FontHeavy,
+		TextSize = T.Text.Caption,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextColor3 = if medalColor then C.Ink else C.Foam,
+		BackgroundColor3 = medalColor or C.Deep,
+		BackgroundTransparency = 0,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 6, 0.5, 0),
+		Size = UDim2.fromOffset(40, height - 10),
+		Parent = row,
+	})
+	Kit.Corner(badge, T.Radius.XS + 2)
+end
+
+-- One This Server row: rank, player, species (rarity colour + pips) and weight. Names are
+-- plain text (RichText off), so a player name can never inject markup.
+local function makeServerRow(entry: BestCatch, index: number, rowHeight: number)
+	local species = Creatures.Get(entry.speciesId)
+	local isSelf = entry.userId == player.UserId
+	local row = Kit.Frame({
+		Name = "Server" .. index,
+		BackgroundColor3 = if isSelf then SELF_FILL else ROW_FILL,
+		Size = UDim2.new(1, -6, 0, rowHeight),
+		LayoutOrder = index,
+		Parent = list,
+	})
+	Kit.Corner(row, T.Radius.S)
+	Kit.Stroke(row, if isSelf then C.Brass else C.Ink, if isSelf then 2 else 1)
+	rankBadge(row, index, rowHeight)
+
+	local lineHeight = math.floor((rowHeight - 6) / 2)
+	Kit.Label({
+		Name = "Player",
+		Text = if isSelf then `{entry.name} (You)` else entry.name,
+		Font = Kit.Font,
+		RichText = false,
+		TextSize = T.Text.Caption,
+		TextColor3 = if isSelf then C.Brass else C.Foam,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextWrapped = false,
+		Position = UDim2.fromOffset(54, 3),
+		Size = UDim2.new(1, -180, 0, lineHeight),
+		Parent = row,
+	})
+	-- Rarity reads three ways: the species name in its rarity colour, the tier pips beside the
+	-- weight, and (for colour-blind players) the pip count alone.
+	local speciesLabel = Kit.Label({
+		Name = "Species",
+		Text = if species then species.name else "Unknown",
+		Font = Kit.Font,
+		RichText = false,
+		TextSize = T.Text.Caption,
+		TextColor3 = if species then Kit.RarityColor(species.rarity) else C.Mist,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextWrapped = false,
+		Position = UDim2.fromOffset(54, 3 + lineHeight),
+		Size = UDim2.new(1, -180, 0, lineHeight),
+		Parent = row,
+	})
+	Kit.TextStroke(speciesLabel, C.Ink, 1)
+	local weightLabel = Kit.Label({
+		Name = "Weight",
+		Text = Format.Weight(entry.weight),
+		Font = Kit.FontHeavy,
+		TextSize = T.Text.Body,
+		TextColor3 = C.Foam,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextWrapped = false,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -10, 0, 2),
+		Size = UDim2.fromOffset(110, lineHeight),
+		Parent = row,
+	})
+	Kit.TextStroke(weightLabel, C.Ink, 1.2)
+	if species then
+		local pips = Kit.RarityPips(row, species.rarity, PIP_SIZE)
+		pips.AnchorPoint = Vector2.new(1, 0.5)
+		pips.Position = UDim2.new(1, -12, 0, 3 + lineHeight + lineHeight / 2)
+	end
 end
 
 local function makeRow(entry: Entry, index: number, spec: BoardSpec, rowHeight: number)
@@ -164,41 +297,32 @@ local function makeRow(entry: Entry, index: number, spec: BoardSpec, rowHeight: 
 		LayoutOrder = index,
 		Parent = list,
 	})
-	Kit.Corner(row, 6)
-	Kit.Stroke(row, if isSelf then Theme.Gold else Color3.fromRGB(36, 48, 66), if isSelf then 2 else 1)
+	Kit.Corner(row, T.Radius.S)
+	Kit.Stroke(row, if isSelf then C.Brass else C.Ink, if isSelf then 2 else 1)
 
-	local medalColor = MEDALS[entry.rank]
-	local badge = Kit.Label({
-		Text = `#{entry.rank}`,
-		Font = Kit.FontHeavy,
-		TextSize = 14,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		TextColor3 = if medalColor then Color3.fromRGB(40, 26, 10) else Theme.Text,
-		BackgroundColor3 = medalColor or Theme.Steel,
-		BackgroundTransparency = 0,
-		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 6, 0.5, 0),
-		Size = UDim2.fromOffset(40, rowHeight - 10),
-		Parent = row,
-	})
-	Kit.Corner(badge, 6)
+	rankBadge(row, entry.rank, rowHeight)
 
 	Kit.Label({
 		Text = if isSelf then `{entry.name} (You)` else entry.name,
 		Font = Kit.Font,
-		TextSize = 15,
-		TextColor3 = if isSelf then Theme.Gold else Theme.Text,
+		TextSize = T.Text.Body,
+		TextColor3 = if isSelf then C.Brass else C.Foam,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		TextWrapped = false,
 		Position = UDim2.fromOffset(54, 0),
 		Size = UDim2.new(1, -170, 1, 0),
 		Parent = row,
 	})
-	Kit.Label({
+	-- The Mythics board's counts take the Mythic colour (the tab names the rarity); Gold earned
+	-- is the one Gold figure, so it is Sun.
+	local valueLabel = Kit.Label({
 		Text = spec.format(entry.value),
 		Font = Kit.FontHeavy,
-		TextSize = 15,
-		TextColor3 = Color3.fromRGB(246, 240, 224),
+		TextSize = T.Text.Body,
+		TextColor3 = if spec.key == "mythics"
+			then Kit.RarityColor("Mythic")
+			elseif spec.key == "richest" then C.Sun
+			else C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		TextWrapped = false,
 		AnchorPoint = Vector2.new(1, 0),
@@ -206,6 +330,7 @@ local function makeRow(entry: Entry, index: number, spec: BoardSpec, rowHeight: 
 		Size = UDim2.new(0, 110, 1, 0),
 		Parent = row,
 	})
+	Kit.TextStroke(valueLabel, C.Ink, 1.2)
 end
 
 local renderMeta: () -> ()
@@ -218,12 +343,23 @@ local function render()
 	for key, button in tabButtons do
 		styleToggle(button, key == activeBoard)
 	end
-	scopeRow.Visible = spec.friends
+	local isServer = activeBoard == "server"
+	scopeRow.Visible = spec.friends and not isServer
+	refreshButton.Visible = not isServer
+	serverNote.Visible = isServer
 	for scope, button in scopeButtons do
 		styleToggle(button, scope == activeScope)
 	end
 
 	clearList()
+	if isServer then
+		local rowHeight = if Kit.IsCompact() then COMPACT_SERVER_ROW else DESKTOP_SERVER_ROW
+		for index, entry in serverCatches do
+			makeServerRow(entry, index, rowHeight)
+		end
+		renderMeta()
+		return
+	end
 	local entries = currentEntries()
 	local rowHeight = if Kit.IsCompact() then COMPACT_ROW else DESKTOP_ROW
 	if entries then
@@ -234,9 +370,34 @@ local function render()
 	renderMeta()
 end
 
+-- Status and footer for the This Server tab (live board, no refresh or cooldown).
+local function renderServerMeta()
+	local selfRank: number? = nil
+	local selfWeight: number? = nil
+	for index, entry in serverCatches do
+		if entry.userId == player.UserId then
+			selfRank = index
+			selfWeight = entry.weight
+		end
+	end
+	statusLabel.Text = if not serverLoaded
+		then "Loading..."
+		elseif #serverCatches == 0 then "No catches on this server yet. Land one to take #1!"
+		else ""
+	statusLabel.Visible = statusLabel.Text ~= ""
+	youLabel.Text = if selfRank and selfWeight
+		then `Your best on this server: {Format.Weight(selfWeight)}  ·  You are #{selfRank}`
+		else "Your best on this server: none on the board yet"
+	updatedLabel.Text = "This server only · live · clears when the server closes"
+end
+
 -- Status, footer and refresh button only (cheap; runs every second while open).
 renderMeta = function()
 	if not root then
+		return
+	end
+	if activeBoard == "server" then
+		renderServerMeta()
 		return
 	end
 	local spec = boardSpec(activeBoard)
@@ -267,7 +428,8 @@ renderMeta = function()
 		then `You are #{selfRank}`
 		elseif isFriends then "Catch something to join your friends' board"
 		else `Not in the top {GLOBAL_TOP} yet`
-	youLabel.Text = `{spec.youLabel}: {spec.format(ownValue(activeBoard))}  ·  {rankText}`
+	local ownKey: BoardKey = spec.key
+	youLabel.Text = `{spec.youLabel}: {spec.format(ownValue(ownKey))}  ·  {rankText}`
 
 	local fetchedAt = if isFriends then friendsFetchedAt else globalFetchedAt
 	if fetchedAt > -math.huge then
@@ -280,6 +442,11 @@ renderMeta = function()
 
 	local cooling = os.clock() - lastRequestAt < REFRESH_COOLDOWN
 	refreshButton.Interactable = not cooling and not loading
+	-- Greyed while it can't be pressed (one Disabled style for every unusable button).
+	local refreshRole: Tokens.Role = if refreshButton.Interactable then "Lagoon" else "Disabled"
+	if refreshButton:GetAttribute("KitRole") ~= refreshRole then
+		Kit.SetRole(refreshButton, refreshRole)
+	end
 	refreshButton.Text = if loading then "..." elseif cooling then "WAIT" else "REFRESH"
 end
 
@@ -320,7 +487,28 @@ local function fetch()
 	end)
 end
 
+-- The This Server board arrives by push (BestCatches); this fetch is for late joiners.
+local function fetchServer()
+	task.spawn(function()
+		local response = Net.Invoke("GetBestCatches")
+		if response.ok and type(response.catches) == "table" then
+			serverCatches = response.catches :: { BestCatch }
+			serverLoaded = true
+		end
+		if isOpen and activeBoard == "server" then
+			render()
+		end
+	end)
+end
+
 local function fetchIfStale()
+	if activeBoard == "server" then
+		if not serverLoaded then
+			fetchServer()
+		end
+		render()
+		return
+	end
 	local isFriends = activeBoard == "heaviest" and activeScope == "Friends"
 	local fetchedAt = if isFriends then friendsFetchedAt else globalFetchedAt
 	if os.clock() - fetchedAt >= STALE_AFTER then
@@ -333,23 +521,21 @@ end
 -- Construction ------------------------------------------------------------------------
 
 local function makeToggle(parent: Instance, text: string, order: number, height: number): TextButton
-	local button = Kit.Button({
+	local button = Kit.RoleButton({
 		Text = text,
-		Font = Kit.FontHeavy,
-		TextSize = 13,
+		TextSize = T.Text.Caption,
 		Size = UDim2.fromOffset(0, height),
 		AutomaticSize = Enum.AutomaticSize.X,
 		LayoutOrder = order,
 		Parent = parent,
-	})
-	local shade = Instance.new("UIGradient")
-	shade.Rotation = 90
-	shade.Color = TOGGLE_SHADE
-	shade.Parent = button
+	}, "Lagoon", height)
+	-- Side padding goes on the role button's own LipPadding (a second UIPadding is ignored).
+	local padding = button:FindFirstChild("LipPadding")
+	if padding and padding:IsA("UIPadding") then
+		padding.PaddingLeft = UDim.new(0, T.Space.M)
+		padding.PaddingRight = UDim.new(0, T.Space.M)
+	end
 	styleToggle(button, false)
-	Kit.Stroke(button, Theme.Brass, 1.3)
-	Kit.Padding(button, 12, 0)
-	Kit.HoverScale(button, 1.04)
 	return button
 end
 
@@ -365,12 +551,11 @@ local function build()
 		Name = "Backdrop",
 		Text = "",
 		AutoButtonColor = false,
-		BackgroundColor3 = Color3.new(0, 0, 0),
-		BackgroundTransparency = 0.5,
-		Size = UDim2.new(1, 0, 1, 80),
-		Position = UDim2.fromOffset(0, -40),
+		BackgroundColor3 = C.Ink,
+		BackgroundTransparency = 0.45,
 		Parent = gui,
 	})
+	Kit.CoverTopInset(backdrop)
 	backdrop.Activated:Connect(function()
 		LeaderboardController.Close()
 	end)
@@ -383,8 +568,12 @@ local function build()
 		ZIndex = 2,
 		Parent = gui,
 	})
-	Kit.Gradient(root, Color3.fromRGB(54, 66, 86), Color3.fromRGB(22, 30, 42))
-	Kit.Trim(root, Theme.Brass)
+	local rootCorner = root:FindFirstChildOfClass("UICorner")
+	if rootCorner then
+		rootCorner.CornerRadius = UDim.new(0, T.Radius.L)
+	end
+	Kit.Gradient(root, C.Abyss:Lerp(C.Shoal, 0.3), C.Abyss)
+	Kit.Trim(root, C.Brass)
 
 	local content = Kit.Frame({
 		Name = "Content",
@@ -404,24 +593,23 @@ local function build()
 		Parent = content,
 	})
 	local title = Kit.Label({
-		Text = "ALL-TIME LEADERBOARDS",
+		Text = "LEADERBOARDS",
 		Font = Kit.FontHeavy,
-		TextSize = if compact then 18 else 20,
-		TextColor3 = Theme.Gold,
+		TextSize = T.Text.Title,
+		TextColor3 = C.Foam,
 		TextWrapped = false,
 		Size = UDim2.new(1, -(controlHeight + 8), 1, 0),
 		Parent = header,
 	})
-	Kit.TextStroke(title, Theme.PanelDark, 1.6)
-	local closeButton = Kit.ActionButton({
+	Kit.TextStroke(title, C.Ink, 1.6)
+	-- The one close button (Coral, drawn cross), same as every modal.
+	local closeButton = Kit.CloseButton({
 		Name = "Close",
-		Text = "X",
-		TextSize = 18,
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
 		Size = UDim2.fromOffset(controlHeight, controlHeight),
 		Parent = header,
-	}, Theme.Danger)
+	}, controlHeight)
 	closeButton.Activated:Connect(function()
 		LeaderboardController.Close()
 	end)
@@ -435,9 +623,8 @@ local function build()
 		Parent = content,
 	})
 	Kit.List(tabs, Enum.FillDirection.Horizontal, 6)
-	for index, spec in BOARDS do
-		local key: BoardKey = spec.key
-		local button = makeToggle(tabs, spec.label, index, controlHeight)
+	local function addTab(key: TabKey, label: string, order: number)
+		local button = makeToggle(tabs, label, order, controlHeight)
 		button.Name = "Tab_" .. key
 		tabButtons[key] = button
 		button.Activated:Connect(function()
@@ -447,6 +634,10 @@ local function build()
 			end
 		end)
 	end
+	for index, spec in BOARDS do
+		addTab(spec.key, spec.label, index)
+	end
+	addTab("server", SERVER_LABEL, #BOARDS + 1)
 
 	-- Scope filter (Heaviest only) + refresh.
 	local controls = Kit.Frame({
@@ -474,42 +665,57 @@ local function build()
 			end
 		end)
 	end
-	refreshButton = Kit.ActionButton({
+	refreshButton = Kit.RoleButton({
 		Name = "Refresh",
 		Text = "REFRESH",
-		TextSize = 13,
+		TextSize = T.Text.Caption,
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
 		Size = UDim2.fromOffset(110, controlHeight),
 		Parent = controls,
-	}, Theme.Accent)
+	}, "Lagoon", controlHeight)
 	refreshButton.Activated:Connect(fetch)
+	-- This Server tab: one line saying what the board is, where the filter and refresh sit.
+	serverNote = Kit.Label({
+		Name = "ServerNote",
+		Text = "Each player's heaviest catch since this server started",
+		Font = Kit.FontBody,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Mist,
+		TextWrapped = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.fromScale(1, 1),
+		Visible = false,
+		Parent = controls,
+	})
 
 	-- Rows.
 	local footerHeight = if compact then 40 else 44
 	local listHeight = size.Y - 20 - controlHeight * 3 - 8 * 4 - footerHeight
 	list = Instance.new("ScrollingFrame")
 	list.Name = "Rows"
-	list.BackgroundColor3 = Theme.PanelDark
-	list.BackgroundTransparency = 0.2
+	list.BackgroundColor3 = C.Deep
+	list.BackgroundTransparency = 0
 	list.BorderSizePixel = 0
 	list.ScrollBarThickness = 4
+	list.ScrollBarImageColor3 = C.Mist
 	list.ScrollingDirection = Enum.ScrollingDirection.Y
 	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	list.CanvasSize = UDim2.fromOffset(0, 0)
 	list.Size = UDim2.new(1, 0, 0, listHeight)
 	list.LayoutOrder = 4
 	list.Parent = content
-	Kit.Corner(list, 6)
-	Kit.Padding(list, 4, 4)
+	Kit.Corner(list, T.Radius.S)
+	Kit.Stroke(list, C.Ink, 1)
+	Kit.Padding(list, T.Space.XS, T.Space.XS)
 	Kit.List(list, Enum.FillDirection.Vertical, 4)
 
 	statusLabel = Kit.Label({
 		Name = "Status",
 		Text = "",
 		Font = Kit.FontBody,
-		TextSize = 15,
-		TextColor3 = Theme.SubText,
+		TextSize = T.Text.Body,
+		TextColor3 = C.Mist,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Size = UDim2.new(1, 0, 0, 60),
 		LayoutOrder = 0,
@@ -529,8 +735,8 @@ local function build()
 		Name = "You",
 		Text = "",
 		Font = Kit.Font,
-		TextSize = 14,
-		TextColor3 = Theme.Gold,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Brass,
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Size = UDim2.fromScale(1, 0.55),
@@ -540,8 +746,8 @@ local function build()
 		Name = "Updated",
 		Text = "",
 		Font = Kit.FontBody,
-		TextSize = 12,
-		TextColor3 = Theme.SubText,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Mist,
 		TextWrapped = false,
 		Position = UDim2.fromScale(0, 0.55),
 		Size = UDim2.fromScale(1, 0.45),
@@ -562,7 +768,7 @@ function LeaderboardController.OnOpen(fn: () -> ())
 	table.insert(openListeners, fn)
 end
 
-function LeaderboardController.Open(board: BoardKey?)
+function LeaderboardController.Open(board: TabKey?)
 	if player:GetAttribute("FishingState") == "Biting" then
 		return
 	end
@@ -614,6 +820,18 @@ function LeaderboardController.Start()
 			render()
 		end
 	end)
+	-- This Server board (BestCatchService pushes the ranked list on every change).
+	Net.Event("BestCatches").OnClientEvent:Connect(function(catches: { BestCatch })
+		if type(catches) ~= "table" then
+			return
+		end
+		serverCatches = catches
+		serverLoaded = true
+		if isOpen and activeBoard == "server" then
+			render()
+		end
+	end)
+	fetchServer()
 	-- Keep "updated N ago" and the refresh cooldown honest while open.
 	task.spawn(function()
 		while true do

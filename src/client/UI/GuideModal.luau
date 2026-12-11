@@ -2,14 +2,19 @@
 -- Multi-page nautical "ANGLER'S HANDBOOK — LEARN THE ROPES" interactive guide modal.
 -- Features 6 illustrated cards with spinning 3D previews, clickable page dots,
 -- Prev/Next navigation, and quick "Go There" teleport shortcuts.
+--
+-- Built on the shared pop-up shell (UI/Modal.luau): Abyss body with Brass trim, a Driftwood
+-- sign header, Coral close top-right; this module adds a Deep reading well. Each chapter
+-- keeps its own accent, taken from a token or a rarity colour. PREV / NEXT / Go There are
+-- Lagoon (navigation); DONE on the last page is Kelp.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Net = require(Shared.Net)
 
 local Kit = require(script.Parent.Kit)
+local Modal = require(script.Parent.Modal)
 local ModelPreview = require(script.Parent.ModelPreview)
 
 export type Handle = {
@@ -29,21 +34,20 @@ type GuidePage = {
 	teleportLabel: string?,
 }
 
-local Theme = Kit.Theme
-local DARK = Theme.PanelDark
-local BRASS = Theme.Brass
-local WOOD_DARK = Color3.fromRGB(64, 38, 22)
-local CREAM = Color3.fromRGB(255, 240, 194)
-local BODY_INK = Color3.fromRGB(224, 234, 246)
-local OPEN_TWEEN = TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+local C = Kit.Color
+local T = Kit.Tokens
+local MODAL_ZINDEX = 45 -- same layer as before the shell (under Odds at 50)
+local NAV_BUTTON_HEIGHT = 38 -- desktop PREV / NEXT; phones rise to the touch floor
+local GO_BUTTON_HEIGHT = 46 -- desktop "Go There" (its caption may wrap to two lines)
 
+-- Chapter accents: one token (or rarity colour) per chapter, matched to its subject.
 local PAGES: { GuidePage } = {
 	{
 		tag = "CHAPTER I  •  WATERS",
 		title = "Casting & Biomes",
 		body = "The Basin has two fishing waters to start:\n• River & The Falls = Freshwater (Minnow, Koi, Axolotl, Jade River Dragon)\n• The Abyss = Saltwater (Clownfish, Goblin Shark, Angler, Leviathan)\nA third, the steaming Hot Springs (Thermal), opens later.\n\nWalk up to the shoreline and press [E] CAST (or tap CAST on mobile) to drop your line.",
 		tip = "PRO TIP: Use the right-side Teleport bar anytime to zip straight between waters.",
-		accent = Color3.fromRGB(68, 192, 248),
+		accent = C.Lagoon, -- water (was 68,192,248)
 		preview = { kind = "Creature", id = "SpottedKoi", mutation = "Normal" },
 		teleportKind = "Freshwater",
 		teleportLabel = "Go to River",
@@ -51,9 +55,9 @@ local PAGES: { GuidePage } = {
 	{
 		tag = "CHAPTER II  •  TACKLE",
 		title = "Bait Biome Rules",
-		body = "Every bait is tuned to a water type:\n• Freshwater Baits: Earthworm & Glowing Firefly only work in Freshwater.\n• Saltwater Baits: Krill Paste & Squid Ink Capsule only work in The Abyss.\n• Thermal Baits: Vent Shrimp & Mineral Geode only work in the Hot Springs.\n• Starlight Roe works in ANY water with 4x Mythic odds!\n\nYour equipped bait even dangles right on your rod tip as you fish.",
+		body = "Every bait is tuned to a water type:\n• Freshwater Baits: Earthworm & Glowing Firefly only work in Freshwater.\n• Saltwater Baits: Krill Paste & Squid Ink Capsule only work in The Abyss.\n• Thermal Baits: Vent Shrimp & Mineral Geode only work in the Hot Springs.\n• Starlight Roe works in ANY water: Mythic ×4!\n\nYour equipped bait even dangles right on your rod tip as you fish.",
 		tip = "PRO TIP: Check the Baits tab for the rotating 20% OFF Merchant Special!",
-		accent = Color3.fromRGB(246, 174, 72),
+		accent = C.Brass, -- tackle box (was 246,174,72)
 		preview = { kind = "Bait", id = "GlowingFirefly" },
 		teleportKind = "Hub",
 		teleportLabel = "Visit Bait Merchant",
@@ -63,7 +67,7 @@ local PAGES: { GuidePage } = {
 		title = "Reeling Mastery",
 		body = "When a fish bites, the tension track appears near the bottom of your screen:\n• HOLD click, tap, or Space to push your green catch zone right.\n• RELEASE to let it drift back left.\n• Keep the fish marker inside the green zone until progress hits 100% — then watch your catch leap straight out of the water into your hands!",
 		tip = "PRO TIP: Higher-rarity rods widen your green catch zone up to +55%!",
-		accent = Color3.fromRGB(58, 224, 122),
+		accent = C.Kelp, -- the green catch zone (was 58,224,122)
 		preview = { kind = "Creature", id = "AbyssalAngler", mutation = "Normal" },
 		teleportKind = "Saltwater",
 		teleportLabel = "Go to The Abyss",
@@ -73,7 +77,7 @@ local PAGES: { GuidePage } = {
 		title = "Pond Tycoon & Auras",
 		body = "Slot your heaviest and rarest fish into My Pond to earn passive Gold every second — even while offline (25% rate for up to 2 hours!).\n\nTap ⚡ EQUIP BEST in Backpack or My Pond to automatically slot your highest-earning catches. Epic, Legendary, and Mythic fish also radiate powerful Pond Auras!",
 		tip = "PRO TIP: Visit a neighbour's pond and feed it for a shared +15% Luck blessing!",
-		accent = Color3.fromRGB(255, 208, 68),
+		accent = C.Sun, -- Gold income (was 255,208,68)
 		preview = { kind = "Creature", id = "CrystalAxolotl", mutation = "Normal" },
 		teleportKind = "MyPond",
 		teleportLabel = "Go to My Pond",
@@ -83,7 +87,7 @@ local PAGES: { GuidePage } = {
 		title = "Weather & Mutations",
 		body = "Keep an eye on the sky and the top Weather Banner! Rare mutations multiply a creature's income dramatically:\n• Albino (1.5x) & Golden (2.5x) — anytime\n• Bioluminescent (4x) — Night, Squid Ink Capsule, or Abyssal Trident\n• Storm-Charged (6x) — Rain & Thunderstorms\n• Void-Touched (10x) — Starlight Roe or Chronos Sovereign Rod",
 		tip = "PRO TIP: Storms double mutation odds AND boost Rare+ catch rates!",
-		accent = Color3.fromRGB(186, 114, 255),
+		accent = Kit.RarityColor("Epic"), -- storm violet (was 186,114,255)
 		preview = { kind = "Creature", id = "ThunderheadCatfish", mutation = "StormCharged" },
 		teleportKind = nil,
 		teleportLabel = nil,
@@ -93,7 +97,8 @@ local PAGES: { GuidePage } = {
 		title = "Rods, Fusion & Fish Index",
 		body = "Spend Gold at the Rod Gacha Shrine to unlock stronger rods with higher Luck, Weight power, and wider catch bars (Epic+ guaranteed within 40 pulls).\n\nFuse shards directly in the Rods tab to ascend owned rods from ★1 up to ★5, and fill out every species in the Fish Index (seasonal ones return every other week) for permanent Luck bonuses and Gold milestones!",
 		tip = "PRO TIP: Every rod star above ★1 adds +8% Luck and +4% Weight power!",
-		accent = Color3.fromRGB(255, 110, 126),
+		-- The Mythic rod in the preview; was 255,110,126, too close to Coral (alerts only).
+		accent = Kit.RarityColor("Mythic"),
 		preview = { kind = "Rod", id = "ChronosSovereignRod" },
 		teleportKind = "Hub",
 		teleportLabel = "Go to Shrine",
@@ -102,135 +107,62 @@ local PAGES: { GuidePage } = {
 
 local GuideModal = {}
 
+-- A centred caption over a role button (kept as a child label so existing names hold).
+local function buttonCaption(button: TextButton, props: { [string]: any }): TextLabel
+	local label = Kit.Label({
+		Font = Kit.FontHeavy,
+		TextSize = 16,
+		TextColor3 = C.Foam,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = button.ZIndex + 1,
+		Parent = button,
+	})
+	for key, value in props do
+		(label :: any)[key] = value
+	end
+	Kit.TextStroke(label, C.Ink, 1.4)
+	return label
+end
+
 function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: string?) -> ())?): Handle
 	local compact = Kit.IsCompact()
 	local currentPage = 1
-	local isOpen = false
-	local popTween: Tween? = nil
 	local activePreview: ViewportFrame? = nil
 	local teleporting = false
 
-	local overlay = Kit.Frame({
-		Name = "GuideModalOverlay",
-		BackgroundColor3 = Color3.fromRGB(6, 10, 18),
-		BackgroundTransparency = 0.42,
-		Size = UDim2.fromScale(1, 1),
-		Visible = false,
-		Active = true,
-		ZIndex = 45,
-		Parent = parentGui,
+	-- The shared shell (UI/Modal) owns the scrim, sign, close button, Escape / ButtonB, focus,
+	-- the panel-in pop and one-at-a-time. The body is a fixed layout: reading well + nav bar.
+	local modal = Modal.Create(parentGui, {
+		name = "Guide",
+		title = "ANGLER'S HANDBOOK",
+		tagline = "LEARN THE ROPES",
+		titleAlign = "Center",
+		size = {
+			desktop = UDim2.fromScale(0.76, 0.74),
+			compact = UDim2.fromScale(0.88, 0.84),
+			max = Vector2.new(560, 446),
+		},
+		zIndex = MODAL_ZINDEX,
+		body = "Frame",
 	})
+	local body = modal.Body
 
-	local backdropClick = Instance.new("TextButton")
-	backdropClick.Name = "BackdropDismiss"
-	backdropClick.Text = ""
-	backdropClick.BackgroundTransparency = 1
-	backdropClick.Size = UDim2.fromScale(1, 1)
-	backdropClick.AutoButtonColor = false
-	backdropClick.ZIndex = 45
-	backdropClick.Parent = overlay
-
-	local root = Kit.Frame({
-		Name = "GuideWindow",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = if compact then UDim2.fromScale(0.88, 0.84) else UDim2.fromScale(0.76, 0.74),
-		BackgroundColor3 = Color3.fromRGB(36, 44, 56),
-		Active = true,
-		ZIndex = 46,
-		Parent = overlay,
-	})
-	local constraint = Instance.new("UISizeConstraint")
-	constraint.MaxSize = Vector2.new(560, 446)
-	constraint.Parent = root
-	Kit.Corner(root, 12)
-	Kit.Gradient(root, Color3.fromRGB(54, 66, 86), Color3.fromRGB(22, 30, 42))
-	Kit.Trim(root, BRASS)
-
-	local rootScale = Instance.new("UIScale")
-	rootScale.Scale = 1
-	rootScale.Parent = root
-
-	-- Carved wood header rail
-	local rail = Kit.Frame({
-		Name = "HeaderRail",
-		Position = UDim2.fromOffset(10, 8),
-		Size = UDim2.new(1, -20, 0, 42),
-		ZIndex = 48,
-		Parent = root,
-	})
-	Kit.Corner(rail, 8)
-	Kit.Gradient(rail, Color3.fromRGB(164, 108, 52), WOOD_DARK)
-	Kit.Stroke(rail, BRASS, 2)
-	Kit.Gloss(rail)
-
-	local headerTitle = Kit.Label({
-		Name = "Title",
-		Text = "ANGLER'S HANDBOOK",
-		Font = Kit.FontHeavy,
-		TextSize = if compact then 17 else 21,
-		TextColor3 = CREAM,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Position = UDim2.fromOffset(44, 2),
-		Size = UDim2.new(1, -88, 0, 24),
-		ZIndex = 49,
-		Parent = rail,
-	})
-	Kit.TextStroke(headerTitle, Color3.fromRGB(48, 26, 12), 1.8)
-
-	local headerSub = Kit.Label({
-		Name = "Subtitle",
-		Text = "LEARN THE ROPES",
-		Font = Kit.FontHeavy,
-		TextSize = if compact then 10 else 11,
-		TextColor3 = Theme.Gold,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Position = UDim2.fromOffset(44, 24),
-		Size = UDim2.new(1, -88, 0, 15),
-		ZIndex = 49,
-		Parent = rail,
-	})
-	Kit.TextStroke(headerSub, DARK, 1.2)
-
-	local closeBtn = Kit.Button({
-		Name = "Close",
-		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -4, 0.5, 0),
-		Size = UDim2.fromOffset(36, 36),
-		ZIndex = 50,
-		Parent = rail,
-	})
-	Kit.Corner(closeBtn, 8)
-	Kit.Gradient(closeBtn, Color3.fromRGB(238, 74, 64), Color3.fromRGB(152, 28, 24))
-	Kit.Stroke(closeBtn, BRASS, 2)
-	Kit.Gloss(closeBtn)
-	Kit.HoverScale(closeBtn, 1.07)
-	local closeLbl = Kit.Label({
-		Text = "X",
-		Font = Kit.FontHeavy,
-		TextSize = 19,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 51,
-		Parent = closeBtn,
-	})
-	Kit.TextStroke(closeLbl, Color3.fromRGB(72, 12, 12), 1.6)
-
-	-- Inner recessed parchment/navy stage
-	local navHeight = if compact then Kit.Compact.ButtonHeight + 10 else 48
+	-- Inner Deep reading well
+	-- Nav buttons render at 44 pt or more on phones (Kit.Compact.TouchFloor, decision D6).
+	local navBtnH = Modal.ActionHeight(NAV_BUTTON_HEIGHT)
+	local navHeight = if compact then navBtnH + 10 else 48
 	local contentStage = Kit.Frame({
 		Name = "ContentStage",
-		Position = UDim2.fromOffset(14, 58),
-		Size = UDim2.new(1, -28, 1, -(58 + navHeight + 12)),
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -28, 1, -(navHeight + 12)),
 		ZIndex = 47,
-		Parent = root,
+		Parent = body,
 	})
-	Kit.Corner(contentStage, 9)
-	Kit.Gradient(contentStage, Color3.fromRGB(24, 35, 52), DARK)
-	local stageStroke = Kit.Stroke(contentStage, Color3.fromRGB(96, 114, 138), 2)
+	Kit.Corner(contentStage, T.Radius.M)
+	Kit.Gradient(contentStage, C.Deep, C.Deep:Lerp(C.Ink, 0.45))
+	local stageStroke = Kit.Stroke(contentStage, C.Ink, 2)
 
 	-- Illustrated 3D medallion on left (desktop) or compact top-left
 	local artSize = if compact then 82 else 118
@@ -241,9 +173,9 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		ZIndex = 48,
 		Parent = contentStage,
 	})
-	Kit.Corner(medallion, 10)
-	local medallionGrad = Kit.Gradient(medallion, Color3.fromRGB(48, 76, 108), DARK)
-	local medallionStroke = Kit.Stroke(medallion, BRASS, 2.2)
+	Kit.Corner(medallion, T.Radius.M)
+	local medallionGrad = Kit.Gradient(medallion, C.Shoal, C.Ink)
+	local medallionStroke = Kit.Stroke(medallion, C.Brass, 2.2)
 	Kit.Gloss(medallion)
 
 	local previewMount = Kit.Frame({
@@ -259,20 +191,20 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		Name = "PageBadge",
 		Text = "1 / 6",
 		Font = Kit.FontHeavy,
-		TextSize = 11,
-		TextColor3 = CREAM,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
 		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, 8),
-		Size = UDim2.fromOffset(54, 20),
-		BackgroundColor3 = DARK,
+		Position = UDim2.new(0.5, 0, 1, 10),
+		Size = UDim2.fromOffset(60, 22),
+		BackgroundColor3 = C.Ink,
 		BackgroundTransparency = 0,
 		ZIndex = 50,
 		Parent = medallion,
 	})
-	Kit.Corner(pageNumBadge, 6)
-	Kit.Stroke(pageNumBadge, BRASS, 1.5)
-	Kit.TextStroke(pageNumBadge, DARK, 1.1)
+	Kit.Corner(pageNumBadge, T.Radius.S)
+	Kit.Stroke(pageNumBadge, C.Brass, T.Stroke.Hairline)
 
 	-- Scrollable text column on the right of the illustration
 	local textLeft = artSize + 24
@@ -284,8 +216,8 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 	textScroll.Size = UDim2.new(1, -(textLeft + 12), 1, -20)
 	textScroll.CanvasSize = UDim2.new()
 	textScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	textScroll.ScrollBarThickness = 4
-	textScroll.ScrollBarImageColor3 = BRASS
+	textScroll.ScrollBarThickness = 6 -- visible enough to say "this scrolls" at Body size
+	textScroll.ScrollBarImageColor3 = C.Brass
 	textScroll.ScrollingDirection = Enum.ScrollingDirection.Y
 	textScroll.ZIndex = 48
 	textScroll.Parent = contentStage
@@ -296,34 +228,37 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		Name = "Chapter",
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = 11,
-		TextColor3 = Theme.Gold,
-		Size = UDim2.new(1, 0, 0, 16),
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Brass,
+		Size = UDim2.new(1, 0, 0, 18),
 		LayoutOrder = 1,
 		ZIndex = 49,
 		Parent = textScroll,
 	})
+	Kit.TextStroke(chapterLabel, C.Ink, 1.1)
 
 	local pageTitle = Kit.Label({
 		Name = "PageTitle",
 		Text = "",
 		Font = Kit.FontHeavy,
 		TextSize = if compact then 19 else 23,
-		TextColor3 = Color3.new(1, 1, 1),
+		TextColor3 = C.Foam,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 2,
 		ZIndex = 49,
 		Parent = textScroll,
 	})
-	Kit.TextStroke(pageTitle, DARK, 1.6)
+	Kit.TextStroke(pageTitle, C.Ink, 1.6)
 
 	local bodyLabel = Kit.Label({
 		Name = "Body",
 		Text = "",
 		Font = Kit.FontBody,
-		TextSize = if compact then 13 else 14,
-		TextColor3 = BODY_INK,
+		-- Reading text: Body on desktop. Phones stay above the Caption floor (16 renders at
+		-- ~11.5 px at the 0.72 compact scale) and the column scrolls instead of shrinking.
+		TextSize = if compact then 16 else T.Text.Body,
+		TextColor3 = C.Foam,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 3,
@@ -333,60 +268,51 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 
 	local tipBox = Kit.Frame({
 		Name = "TipBox",
-		BackgroundColor3 = Color3.fromRGB(28, 42, 62),
+		BackgroundColor3 = C.Shoal,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 4,
 		ZIndex = 49,
 		Parent = textScroll,
 	})
-	Kit.Corner(tipBox, 7)
-	local tipStroke = Kit.Stroke(tipBox, BRASS, 1.4)
+	Kit.Corner(tipBox, T.Radius.S)
+	local tipStroke = Kit.Stroke(tipBox, C.Brass, T.Stroke.Hairline)
 	Kit.Padding(tipBox, 9, 6)
 
 	local tipLabel = Kit.Label({
 		Name = "TipText",
 		Text = "",
 		Font = Kit.Font,
-		TextSize = if compact then 12 else 13,
-		TextColor3 = CREAM,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Foam,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		ZIndex = 50,
 		Parent = tipBox,
 	})
 
-	-- Optional "Go There" button below medallion (left column) or inside textScroll on compact
-	local goButtonHeight = if compact then Kit.Compact.ButtonHeight else 36
-	local goButton = Kit.Button({
+	-- Optional "Go There" button below medallion (left column) or inside textScroll on compact.
+	-- Travel is navigation, so Lagoon. On desktop the caption may wrap to two lines.
+	local goButtonHeight = Modal.ActionHeight(GO_BUTTON_HEIGHT)
+	local goButton = Kit.RoleButton({
 		Name = "GoThereButton",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		Size = if compact then UDim2.new(1, 0, 0, goButtonHeight) else UDim2.fromOffset(artSize, goButtonHeight),
 		Position = if compact then UDim2.fromOffset(0, 0) else UDim2.fromOffset(12, artSize + 30),
 		LayoutOrder = 5,
 		Visible = false,
 		ZIndex = 50,
 		Parent = if compact then textScroll else contentStage,
-	})
-	Kit.Corner(goButton, 8)
-	Kit.Gradient(goButton, Color3.fromRGB(82, 224, 114), Color3.fromRGB(24, 134, 62))
-	Kit.Stroke(goButton, Color3.fromRGB(162, 246, 182), 1.8)
-	Kit.Gloss(goButton)
-	Kit.HoverScale(goButton, 1.04)
+	}, "Lagoon", goButtonHeight)
 
-	local goLabel = Kit.Label({
+	local goLabel = buttonCaption(goButton, {
 		Name = "Caption",
 		Text = "Go There",
-		Font = Kit.FontHeavy,
-		TextSize = if compact then 13 else 12,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 51,
-		Parent = goButton,
+		TextSize = if compact then 16 else T.Text.Caption,
+		TextWrapped = not compact,
+		Position = UDim2.fromOffset(4, 0),
+		Size = UDim2.new(1, -8, 1, 0),
 	})
-	Kit.TextStroke(goLabel, DARK, 1.3)
 
 	-- Bottom navigation bar: Prev + Page Dots + Next
 	local navBar = Kit.Frame({
@@ -396,65 +322,32 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		Position = UDim2.new(0, 14, 1, -10),
 		Size = UDim2.new(1, -28, 0, navHeight - 4),
 		ZIndex = 48,
-		Parent = root,
+		Parent = body,
 	})
 
-	local navBtnH = if compact then Kit.Compact.ButtonHeight else 38
 	local navBtnW = if compact then 96 else 112
 
-	local prevBtn = Kit.Button({
+	local prevBtn = Kit.RoleButton({
 		Name = "PrevButton",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.fromScale(0, 0.5),
 		Size = UDim2.fromOffset(navBtnW, navBtnH),
 		ZIndex = 49,
 		Parent = navBar,
-	})
-	Kit.Corner(prevBtn, 8)
-	Kit.Gradient(prevBtn, Color3.fromRGB(82, 102, 130), Color3.fromRGB(38, 48, 66))
-	Kit.Stroke(prevBtn, Color3.fromRGB(132, 150, 174), 1.8)
-	Kit.Gloss(prevBtn)
-	Kit.HoverScale(prevBtn, 1.04)
-	local prevLabel = Kit.Label({
-		Text = "◀ PREV",
-		Font = Kit.FontHeavy,
-		TextSize = if compact then 13 else 14,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 50,
-		Parent = prevBtn,
-	})
-	Kit.TextStroke(prevLabel, DARK, 1.3)
+	}, "Lagoon", navBtnH)
+	local prevLabel = buttonCaption(prevBtn, { Text = "◀ PREV" })
 
-	local nextBtn = Kit.Button({
+	local nextBtn = Kit.RoleButton({
 		Name = "NextButton",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.fromScale(1, 0.5),
 		Size = UDim2.fromOffset(navBtnW, navBtnH),
 		ZIndex = 49,
 		Parent = navBar,
-	})
-	Kit.Corner(nextBtn, 8)
-	local nextGrad = Kit.Gradient(nextBtn, Color3.fromRGB(246, 196, 78), Color3.fromRGB(178, 112, 24))
-	Kit.Stroke(nextBtn, Color3.fromRGB(255, 232, 156), 1.8)
-	Kit.Gloss(nextBtn)
-	Kit.HoverScale(nextBtn, 1.04)
-	local nextLabel = Kit.Label({
-		Text = "NEXT ▶",
-		Font = Kit.FontHeavy,
-		TextSize = if compact then 13 else 14,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 50,
-		Parent = nextBtn,
-	})
-	Kit.TextStroke(nextLabel, Color3.fromRGB(68, 36, 8), 1.4)
+	}, "Lagoon", navBtnH)
+	local nextLabel = buttonCaption(nextBtn, { Text = "NEXT ▶" })
 
 	local dotsHolder = Kit.Frame({
 		Name = "PageDots",
@@ -472,31 +365,30 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 	local dotButtons: { TextButton } = {}
 	local dotStrokes: { UIStroke } = {}
 
-	local function close()
-		if not isOpen then
-			return
-		end
-		isOpen = false
-		overlay.Visible = false
+	local close = modal.Close
+
+	-- However it closes (X, scrim, Escape, ButtonB, DONE, a bite, another pop-up opening),
+	-- the spinning preview goes with it.
+	modal.OnClose(function()
 		if activePreview then
 			activePreview:Destroy()
 			activePreview = nil
 		end
-	end
+	end)
 
 	local function renderPage(pageIdx: number)
 		currentPage = math.clamp(pageIdx, 1, #PAGES)
 		local spec = PAGES[currentPage]
 
 		chapterLabel.Text = spec.tag
-		chapterLabel.TextColor3 = spec.accent:Lerp(Color3.new(1, 1, 1), 0.25)
+		chapterLabel.TextColor3 = spec.accent:Lerp(C.Foam, 0.25)
 		pageTitle.Text = spec.title
 		bodyLabel.Text = spec.body
 		tipLabel.Text = spec.tip
-		tipStroke.Color = spec.accent:Lerp(BRASS, 0.5)
-		stageStroke.Color = spec.accent:Lerp(Color3.fromRGB(96, 114, 138), 0.55)
-		medallionGrad.Color = ColorSequence.new(spec.accent:Lerp(Color3.fromRGB(40, 56, 78), 0.55), DARK)
-		medallionStroke.Color = spec.accent:Lerp(BRASS, 0.4)
+		tipStroke.Color = spec.accent:Lerp(C.Brass, 0.5)
+		stageStroke.Color = spec.accent:Lerp(C.Ink, 0.45)
+		medallionGrad.Color = ColorSequence.new(spec.accent:Lerp(C.Deep, 0.55), C.Ink)
+		medallionStroke.Color = spec.accent:Lerp(C.Brass, 0.4)
 		pageNumBadge.Text = `{currentPage} / {#PAGES}`
 		textScroll.CanvasPosition = Vector2.zero
 
@@ -516,23 +408,24 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 			goLabel.Text = spec.teleportLabel or "Go There"
 		end
 
-		prevBtn.Interactable = currentPage > 1
-		prevBtn.BackgroundTransparency = if currentPage > 1 then 0 else 0.45
-		prevLabel.TextTransparency = if currentPage > 1 then 0 else 0.45
+		-- First page: PREV greys out (Disabled) and stops taking taps.
+		local canGoBack = currentPage > 1
+		prevBtn.Interactable = canGoBack
+		Kit.SetRole(prevBtn, if canGoBack then "Lagoon" else "Disabled")
+		prevLabel.TextColor3 = if canGoBack then C.Foam else C.Mist
 
+		-- Last page: NEXT becomes DONE, a Kelp "go" button that closes the handbook.
 		local isLast = currentPage >= #PAGES
 		nextLabel.Text = if isLast then "DONE ✓" else "NEXT ▶"
-		if isLast then
-			nextGrad.Color = ColorSequence.new(Color3.fromRGB(82, 224, 114), Color3.fromRGB(24, 134, 62))
-		else
-			nextGrad.Color = ColorSequence.new(Color3.fromRGB(246, 196, 78), Color3.fromRGB(178, 112, 24))
-		end
+		Kit.SetRole(nextBtn, if isLast then "Kelp" else "Lagoon")
 
 		for i, dot in dotButtons do
 			local active = i == currentPage
 			dot.Size = UDim2.fromOffset(if active then 22 else 11, 11)
-			dot.BackgroundColor3 = if active then Theme.Gold else Color3.fromRGB(76, 92, 116)
-			dotStrokes[i].Color = if active then Color3.fromRGB(255, 246, 186) else DARK
+			-- Navigation state is Lagoon (Brass is trim only and reads as Sun/Gold); the active
+			-- dot is also wider, so colour is not the only cue.
+			dot.BackgroundColor3 = if active then C.Lagoon else C.Shoal
+			dotStrokes[i].Color = if active then C.Lagoon:Lerp(C.Foam, 0.6) else C.Ink
 		end
 	end
 
@@ -540,14 +433,14 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		local dot = Kit.Button({
 			Name = "Dot" .. i,
 			Text = "",
-			BackgroundColor3 = Color3.fromRGB(76, 92, 116),
+			BackgroundColor3 = C.Shoal,
 			Size = UDim2.fromOffset(11, 11),
 			LayoutOrder = i,
 			ZIndex = 50,
 			Parent = dotsHolder,
 		})
 		Kit.Corner(dot, 6)
-		local stroke = Kit.Stroke(dot, DARK, 1.4)
+		local stroke = Kit.Stroke(dot, C.Ink, 1.4)
 		table.insert(dotButtons, dot)
 		table.insert(dotStrokes, stroke)
 		dot.Activated:Connect(function()
@@ -592,28 +485,13 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		end)
 	end)
 
-	closeBtn.Activated:Connect(close)
-	backdropClick.Activated:Connect(close)
-
-	local function open(page: number?)
-		renderPage(page or currentPage)
-		isOpen = true
-		overlay.Visible = true
-		if popTween then
-			popTween:Cancel()
-		end
-		rootScale.Scale = 0.93
-		local tween = TweenService:Create(rootScale, OPEN_TWEEN, { Scale = 1 })
-		popTween = tween
-		tween:Play()
-	end
-
 	return {
-		Open = open,
-		Close = close,
-		IsOpen = function(): boolean
-			return isOpen
+		Open = function(page: number?)
+			renderPage(page or currentPage)
+			modal.Open()
 		end,
+		Close = close,
+		IsOpen = modal.IsOpen,
 	}
 end
 

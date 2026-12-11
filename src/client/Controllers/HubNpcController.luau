@@ -29,6 +29,7 @@ local Performance = require(Shared.Config.Performance)
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local Lod = require(script.Parent.Parent.Visual.Lod)
+local Kit = require(script.Parent.Parent.UI.Kit)
 
 type NpcPartInfo = {
 	part: BasePart,
@@ -153,7 +154,7 @@ local VENDOR_SPECS: { [string]: VendorSpec } = {
 			"Freshwater worms won't work in the Abyss!",
 			"Squid Ink Capsule unlocks Bioluminescent catches by day.",
 			"Mineral Geodes pull Golden catches from the Hot Springs.",
-			"Starlight Roe works in any water with 4x Mythic odds!",
+			"Starlight Roe works in any water: Mythic ×4!",
 		},
 	},
 	AppraiserNpc = {
@@ -1045,7 +1046,10 @@ local function updateNpc(entry: NpcEntry, dt: number, now: number, playerPos: Ve
 	end
 
 	-- Smoothly fade speech bubble on approach.
-	local targetAlpha = if nearPlayer then 1 else 0
+	-- Phones: Wren's bubble repeats the hint the sidebar's next-step card already shows, and
+	-- at spawn framing it lands on the weather banner, so only her name tag shows there.
+	local bubbleAllowed = not (entry == pondGuideEntry and Kit.IsCompact())
+	local targetAlpha = if nearPlayer and bubbleAllowed then 1 else 0
 	if math.abs(entry.speechAlpha - targetAlpha) > 0.005 then
 		entry.speechAlpha += (targetAlpha - entry.speechAlpha) * (1 - math.exp(-step * SPEECH_FADE_SPEED))
 		if entry.speechAlpha < 0.02 and targetAlpha == 0 then

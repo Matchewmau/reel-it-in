@@ -1,7 +1,12 @@
 --!strict
--- Shared nautical management window: riveted iron frame, brass corner brackets,
--- carved wood sign header with ribbon tail wings & braided rope caps,
--- glossy close button, real caught-fish Backpack grid, and bevelled item cards.
+-- Shared management window on the "lagoon" tokens (reports/Reel It In UI redesign.md):
+-- an Abyss body with brass trim, a Driftwood sign header with ribbon wings and brass rope
+-- caps, a Coral close button, Deep wells and Shoal cards. There is no in-panel tab strip:
+-- the HUD's bottom dock is the one way to switch tabs (so players learn it), and the sign
+-- names the open tab. Rarity is the loudest signal: backpack slots, the featured card and
+-- rarity rows are painted by Kit.RarityFrame.
+-- Buttons take their colour from their job (Sun = Gold, Kelp = go, Lagoon = secondary,
+-- Coral = destructive, Robux = paid). Every colour here comes from Kit.Color (UI/Tokens).
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
@@ -15,6 +20,7 @@ local MutationIndex = require(Shared.Config.MutationIndex)
 local Seasons = require(Shared.Config.Seasons)
 
 local Kit = require(script.Parent.Kit)
+local Tokens = require(script.Parent.Tokens)
 local ModelPreview = require(script.Parent.ModelPreview)
 local PlacePreview = require(script.Parent.PlacePreview)
 local ClientState = require(script.Parent.Parent.ClientState)
@@ -22,6 +28,9 @@ local ClientState = require(script.Parent.Parent.ClientState)
 export type Action = {
 	text: string,
 	color: Color3?,
+	-- The button's job (Tokens.Role). When set it wins over `color`: Robux renders as the
+	-- inverted white face with Robux-green text, Pearl as prestige, and so on.
+	role: Tokens.Role?,
 	disabled: boolean?,
 	onClick: () -> (),
 }
@@ -66,25 +75,35 @@ export type Row = {
 	locked: boolean?,
 	contextNote: string?,
 	contextColor: Color3?,
+	-- Optional: the rarity that paints the card frame and earns a tier-name pill. When nil it
+	-- is read from a creature preview's species. Never inferred from `color`: a row whose
+	-- colour happens to match a rarity (the Rod Shrine) must not show false rarity pips.
+	rarity: Types.Rarity?,
 }
+type Rarity = Types.Rarity
 type Card = { frame: Frame, row: Row, subtitleLabel: TextLabel? }
 type FishSlot = {
 	button: TextButton,
-	gradient: UIGradient,
-	stroke: UIStroke,
 	tagLabel: TextLabel,
 	badgeLabel: TextLabel,
 	lockBadge: TextLabel,
+	tierLabel: TextLabel,
+	pips: Frame,
+	pipRarity: string,
+	selectRing: Frame?,
 	preview: ViewportFrame?,
 	previewKey: string,
 	row: Row,
 }
+-- Sort / filter chips.
 type PillButtonRef = {
 	id: string,
 	button: TextButton,
 	gradient: UIGradient,
 	stroke: UIStroke,
 	label: TextLabel,
+	-- Ink outline for Foam text on the bright Lagoon face (enabled only while active).
+	textStroke: UIStroke,
 }
 export type View = {
 	root: Frame,
@@ -92,7 +111,9 @@ export type View = {
 	popTween: Tween?,
 	title: TextLabel,
 	equipBestButton: TextButton,
-	tabPills: { PillButtonRef },
+	-- Robux Store only: the Lagoon "back to Shop" pill in the header rail.
+	storeBackButton: TextButton,
+	-- Set by SetTabHandler; the Store's back button is the panel's only tab switch.
 	onTabSelect: ((string) -> ())?,
 	list: ScrollingFrame,
 	backpackView: Frame,
@@ -106,16 +127,19 @@ export type View = {
 	capacityPillFill: Frame,
 	summaryLabel: TextLabel,
 	bulkSellButton: TextButton,
-	bulkSellGradient: UIGradient,
-	bulkSellStroke: UIStroke,
 	bulkSellLabel: TextLabel,
 	bulkConfirming: boolean,
 	bulkConfirmToken: number,
 	bulkCount: number,
 	bulkValueText: string,
-	sortCycleLabel: TextLabel,
+	sortCycleLabel: TextButton,
 	sortPills: { PillButtonRef },
 	filterPills: { PillButtonRef },
+	-- Phones: the filter chips live in a drop-down strip behind this toggle.
+	filterToggle: TextButton?,
+	filterRow: Frame,
+	-- Backpack nearly full: the rail count chip takes a Coral rim (the one count on screen).
+	countAlert: boolean,
 	sortMode: SortMode,
 	filterMode: FilterMode,
 	searchQuery: string,
@@ -138,31 +162,236 @@ export type View = {
 }
 
 local ManagementPanel = {}
-local theme = Kit.Theme
-local brass = theme.Brass
-local woodDark = Color3.fromRGB(64, 38, 22)
-local metal = Color3.fromRGB(92, 108, 128)
-local cream = Color3.fromRGB(255, 240, 194)
-local subtitleColor = Color3.fromRGB(220, 230, 242) -- #DCE6F2
-local slotTagColor = Color3.fromRGB(232, 240, 250) -- #E8F0FA
-local goldStrokeColor = Color3.fromRGB(78, 42, 8)
-local emptyWellBg = Color3.fromRGB(14, 22, 36) -- #0E1624
-local emptyWellStroke = Color3.fromRGB(42, 59, 82) -- #2A3B52
-local skyBadgeBg = Color3.fromRGB(36, 134, 232)
-local dark = theme.PanelDark
-local navy = theme.Panel
+local C = Kit.Color
+local T = Kit.Tokens
+local Motion = T.Motion
+local WHITE = Color3.new(1, 1, 1) -- lerp target for highlights; also the base under every UIGradient
 
-local POP_IN_TWEEN = TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+-- Panel palette, all derived from the tokens (one job per colour).
+local brass = C.Brass -- trim and rivets only: never a control (controls are Lagoon)
+local dark = C.Ink -- outlines, text strokes, shadows
+local navy = C.Abyss -- panel body
+local cream = C.Foam -- primary text
+local subtitleColor = C.Mist -- secondary text
+local metal = Kit.Theme.Stroke -- neutral rim (a lifted Shoal) for cards without a hue
+local wellColor = C.Deep -- inset wells, empty slots
+local cardColor = C.Shoal -- raised card base before any tint
+local woodDark = C.DriftwoodDark
+local bodyTop = C.Abyss:Lerp(C.Shoal, 0.22)
+local bodyBottom = C.Abyss:Lerp(C.Ink, 0.4)
+local wellRim = C.Deep:Lerp(C.Shoal, 0.55)
 
-local QUICK_TABS: { { id: string, label: string } } = {
-	{ id = "Backpack", label = "Backpack" },
-	{ id = "Rods", label = "Rods" },
-	{ id = "Baits", label = "Baits" },
-	{ id = "Pond", label = "Pond" },
-	{ id = "Index", label = "Index" },
-	{ id = "Shop", label = "Shop" },
-	{ id = "Tide", label = "Tide" }, -- Phase 3.1 Tide Reset (UI/TidePage)
+-- The Fish Index reads as a logbook page (report: "Fish Index: a logbook"): Foam paper with
+-- Ink text inside the Driftwood frame. Hues on paper are darkened toward Ink for contrast.
+local paper = C.Foam
+local paperRow = C.Foam:Lerp(C.Driftwood, 0.1)
+local paperWell = C.Foam:Lerp(C.Driftwood, 0.3)
+local paperRim = C.Driftwood:Lerp(C.Foam, 0.35)
+local paperText = C.Ink
+local paperSubText = C.Ink:Lerp(C.Shoal, 0.55)
+
+-- Text sizes (design px at the 820 px layout). Caption is the floor (Kit.Tokens.Text).
+local CAPTION = T.Text.Caption
+local BUTTON_TEXT_MAX = 16
+-- TextScaled floor when a label would otherwise truncate: the 14 px caption floor, never
+-- below it (labels that cannot fit at 14 get more room or shorter text, not smaller type).
+local FIT_TEXT_MIN = T.Text.Caption
+
+local function onPaper(color: Color3): Color3
+	return color:Lerp(C.Ink, 0.5)
+end
+
+-- TextScaled between FIT_TEXT_MIN and maxSize, so a long label shrinks a little instead of
+-- truncating or spilling out of its box (it renders at maxSize whenever it fits). At the
+-- floor itself there is nothing to scale: the label truncates with an ellipsis instead.
+local function fitText(label: GuiObject, maxSize: number)
+	if not (label:IsA("TextLabel") or label:IsA("TextButton")) then
+		return
+	end
+	if maxSize <= FIT_TEXT_MIN then
+		(label :: any).TextScaled = false
+		(label :: any).TextSize = FIT_TEXT_MIN;
+		(label :: any).TextTruncate = Enum.TextTruncate.AtEnd
+		return
+	end
+	(label :: any).TextScaled = true
+	local constraint = Instance.new("UITextSizeConstraint")
+	constraint.MaxTextSize = maxSize
+	constraint.MinTextSize = FIT_TEXT_MIN
+	constraint.Parent = label
+end
+
+-- "1.14Mg" reads as megagrams: write Gold amounts as "1.14M Gold". Only a number glued to a
+-- "g" (optionally after a K/M/B/T/Qa suffix) is rewritten, so weights ("1.25kg") are safe.
+local function goldText(text: string): string
+	return (string.gsub(text, "(%d[%d,%.]*)(%u?a?)g%f[^%w]", "%1%2 Gold"))
+end
+
+-- The rarity that paints a row's frame, if it has one: the row's own `rarity`, else a
+-- creature preview's species. (No colour-to-rarity guess: see Row.rarity.)
+local function rowRarity(row: Row): Rarity?
+	if row.rarity then
+		return row.rarity
+	end
+	local preview = row.preview
+	if preview and preview.kind == "Creature" then
+		local species = Creatures.ById[preview.id]
+		if species then
+			return species.rarity
+		end
+	end
+	return nil
+end
+
+-- Panel geometry in design px (820 px-tall layout). Content starts just under the carved
+-- sign: the sign and its rope posts hang to y ~44, the rail's 46 px phone buttons to y ~42.
+-- (The in-panel tab strip that used to sit here is gone; the HUD's bottom dock switches
+-- tabs.) Phones (iPhone 7: 666x374 at UIScale 0.7, a ~374 px-tall panel) get 46 px tap
+-- targets everywhere and one control row: 320 px view = featured 109 + 6 + controls 54 + 6
+-- + a 145 px grid (6 padding + a full 68 px row + 8 gap + 57 px of the second row, so the
+-- cut-off row says "scroll"). Desktop (520 px panel): a 418 px view, a 182 px grid with two
+-- full 74 px rows.
+type Layout = {
+	listTop: number, -- y of the list (every tab but the Backpack)
+	listBottom: number, -- space kept below the list (footer strip)
+	backpackTop: number,
+	backpackBottom: number, -- space kept below the backpack view
+	featuredHeight: number,
+	featuredPad: number, -- vertical padding inside the featured card
+	controlsHeight: number,
+	controlRow: number, -- height of search, bulk sell, sort and filter controls
+	chipHeight: number, -- sort / filter chips
+	cellHeight: number,
+	cellGap: number,
+	gridPad: number, -- room around the grid for the selection ring (6 px outside a slot)
+	railButton: number, -- EQUIP BEST / back-to-Shop / close button height in the rail
 }
+
+local function layoutFor(compact: boolean): Layout
+	if compact then
+		local tap = Kit.Compact.ButtonHeight
+		-- Just under the carved sign (y ~44) and the rail's 46 px buttons (y ~42). Was 99
+		-- (45 + a 50 px tab strip + 4) while the panel had its own tab strip.
+		local contentTop = 48
+		local featuredPad = 6
+		return {
+			listTop = contentTop,
+			listBottom = 46,
+			backpackTop = contentTop,
+			backpackBottom = 6,
+			-- Two 46 px action rows with a 5 px gap inside the padding.
+			featuredHeight = tap * 2 + 5 + featuredPad * 2,
+			featuredPad = featuredPad,
+			controlsHeight = tap + 8,
+			controlRow = tap,
+			chipHeight = tap,
+			cellHeight = 68,
+			cellGap = 8,
+			gridPad = 6,
+			railButton = tap,
+		}
+	end
+	-- Was list 94 / backpack 92 (under a 30 px tab strip at y 56); the sign hangs to y ~44.
+	return {
+		listTop = 52,
+		listBottom = 52,
+		backpackTop = 50,
+		backpackBottom = 52,
+		featuredHeight = 116,
+		featuredPad = 8,
+		controlsHeight = 108,
+		controlRow = 26,
+		chipHeight = 20,
+		cellHeight = 74,
+		cellGap = 8,
+		gridPad = 6,
+		railButton = 32,
+	}
+end
+
+-- Kit.RarityFrame when the row has a rarity; otherwise the same named gradient + rim in a
+-- neutral Shoal-to-Abyss card, so a later RarityFrame call reuses them.
+local function paintFrame(frame: GuiObject, rarity: Rarity?, ink: Color3, tint: number?)
+	if rarity then
+		Kit.RarityFrame(frame, rarity, { tint = tint or 0.42, pips = false })
+		return
+	end
+	frame.BackgroundColor3 = WHITE
+	local gradient = frame:FindFirstChild("RarityTint")
+	if not (gradient and gradient:IsA("UIGradient")) then
+		local created = Instance.new("UIGradient")
+		created.Name = "RarityTint"
+		created.Rotation = 90
+		created.Parent = frame
+		gradient = created
+	end
+	(gradient :: UIGradient).Color = ColorSequence.new(cardColor:Lerp(ink, 0.22), navy)
+	local rim = frame:FindFirstChild("RarityRim")
+	if not (rim and rim:IsA("UIStroke")) then
+		local created = Instance.new("UIStroke")
+		created.Name = "RarityRim"
+		created.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		created.Parent = frame
+		rim = created
+	end
+	local rimStroke = rim :: UIStroke
+	rimStroke.Thickness = T.Stroke.Rim
+	rimStroke.Color = metal:Lerp(ink, 0.6)
+	local prismatic = rimStroke:FindFirstChild("Prismatic")
+	if prismatic then
+		prismatic:Destroy()
+	end
+end
+
+-- Rarity pips on an Ink backing, without a stroke per pip (Kit.RarityPips strokes every pip,
+-- up to six strokes a slot: too many for a 30-slot grid under the ~150 UIStroke budget).
+local PIP_SIZE = 5
+local function fillPips(row: Frame, rarity: Rarity?, size: number?)
+	for _, child in row:GetChildren() do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+	row.Visible = rarity ~= nil
+	if not rarity then
+		return
+	end
+	local color = Kit.RarityColor(rarity)
+	local pipSize = size or PIP_SIZE
+	for i = 1, Kit.RarityTier(rarity) do
+		Kit.Frame({
+			Name = "Pip" .. i,
+			BackgroundColor3 = color,
+			Rotation = 45,
+			Size = UDim2.fromOffset(pipSize, pipSize),
+			LayoutOrder = i,
+			ZIndex = row.ZIndex,
+			Active = false,
+			Parent = row,
+		})
+	end
+end
+
+local function makePipRow(parent: Instance, zIndex: number, order: number?): Frame
+	local row = Kit.Frame({
+		Name = "RarityPips",
+		BackgroundColor3 = C.Ink,
+		BackgroundTransparency = 0.3,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, PIP_SIZE + 7),
+		LayoutOrder = order or 0,
+		ZIndex = zIndex,
+		Active = false,
+		Parent = parent,
+	})
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0.5, 0)
+	corner.Parent = row
+	Kit.Padding(row, 5, 0)
+	local layout = Kit.List(row, Enum.FillDirection.Horizontal, 3)
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	return row
+end
 
 local SORT_OPTIONS: { { id: SortMode, label: string } } = {
 	{ id = "Income", label = "Best $/s" },
@@ -190,16 +419,45 @@ local function sortLabelFor(mode: SortMode): string
 	return "Best $/s"
 end
 
+-- Sort / filter chips sit in the Deep well; the active chip is Lagoon with a Foam rim.
 local function styleControlPill(ref: PillButtonRef, active: boolean)
+	ref.stroke.Thickness = if active then T.Stroke.Rim else T.Stroke.Hairline
+	ref.textStroke.Enabled = active
 	if active then
-		ref.gradient.Color = ColorSequence.new(Color3.fromRGB(246, 196, 78), Color3.fromRGB(178, 112, 24))
-		ref.stroke.Color = Color3.fromRGB(255, 240, 176)
-		ref.label.TextColor3 = Color3.new(1, 1, 1)
+		ref.gradient.Color = ColorSequence.new(C.Lagoon:Lerp(WHITE, 0.12), C.LagoonDark)
+		ref.stroke.Color = cream
+		ref.label.TextColor3 = cream
 	else
-		ref.gradient.Color = ColorSequence.new(Color3.fromRGB(48, 62, 84), Color3.fromRGB(24, 34, 50))
-		ref.stroke.Color = Color3.fromRGB(78, 96, 120)
+		ref.gradient.Color = ColorSequence.new(cardColor:Lerp(wellColor, 0.35), wellColor)
+		ref.stroke.Color = wellRim
 		ref.label.TextColor3 = subtitleColor
 	end
+end
+
+local function filterLabelFor(mode: FilterMode): string
+	for _, opt in FILTER_OPTIONS do
+		if opt.id == mode then
+			return opt.label
+		end
+	end
+	return "All"
+end
+
+-- Phones only: the toggle names the current filter and which way the drop-down will move.
+local function refreshFilterToggle(view: View)
+	local toggle = view.filterToggle
+	if toggle then
+		local arrow = if view.filterRow.Visible then "▴" else "▾"
+		toggle.Text = `Filter: {filterLabelFor(view.filterMode)} {arrow}`
+	end
+end
+
+local function setFilterDropdown(view: View, open: boolean)
+	if not view.filterToggle then
+		return -- desktop: the filter row is always shown
+	end
+	view.filterRow.Visible = open
+	refreshFilterToggle(view)
 end
 
 local function edgePanel(
@@ -216,10 +474,10 @@ local function edgePanel(
 		Name = name,
 		Position = position,
 		Size = size,
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		Parent = parent,
 	})
-	Kit.Corner(frame, 8)
+	Kit.Corner(frame, T.Radius.S)
 	Kit.Gradient(frame, top, bottom)
 	Kit.Stroke(frame, rim, thickness or 2)
 	return frame
@@ -232,29 +490,39 @@ local function specKey(spec: ModelPreview.Spec?): string
 	return `{spec.kind}:{spec.id}:{spec.mutation or "Normal"}`
 end
 
+-- Paint a role onto a button whose text lives in a child label (bulk sell keeps its "Label").
+local function paintRoleWithLabel(button: TextButton, label: TextLabel, role: Tokens.Role)
+	Kit.SetRole(button, role)
+	local style = Tokens.Role(role)
+	label.TextColor3 = style.text
+	local outline = label:FindFirstChildOfClass("UIStroke")
+	if outline then
+		outline.Color = style.textStroke
+	end
+end
+
+-- Bulk sell earns Gold (Sun); the armed confirm is destructive (Coral); nothing to sell is
+-- the one Disabled style.
+-- Phones get shorter wording so the label fits its 176 px button at the 14 px floor.
 local function refreshBulkSellVisual(view: View)
+	local button, label = view.bulkSellButton, view.bulkSellLabel
+	local compact = Kit.IsCompact()
+	local value = goldText(view.bulkValueText)
 	if view.bulkCount <= 0 then
 		view.bulkConfirming = false
-		view.bulkSellButton.Interactable = false
-		view.bulkSellButton.AutoButtonColor = false
-		view.bulkSellGradient.Color = ColorSequence.new(Color3.fromRGB(54, 62, 74), Color3.fromRGB(32, 38, 48))
-		view.bulkSellStroke.Color = Color3.fromRGB(72, 82, 96)
-		view.bulkSellLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
-		view.bulkSellLabel.Text = "Sell Unlocked (0)"
+		button.Interactable = false
+		paintRoleWithLabel(button, label, "Disabled")
+		label.Text = if compact then "Nothing to sell" else "Sell Unlocked (0)"
 	elseif view.bulkConfirming then
-		view.bulkSellButton.Interactable = true
-		view.bulkSellButton.AutoButtonColor = true
-		view.bulkSellGradient.Color = ColorSequence.new(Color3.fromRGB(238, 92, 54), Color3.fromRGB(168, 38, 28))
-		view.bulkSellStroke.Color = Color3.fromRGB(255, 224, 152)
-		view.bulkSellLabel.TextColor3 = Color3.new(1, 1, 1)
-		view.bulkSellLabel.Text = `Confirm Sell {view.bulkCount} ({view.bulkValueText})?`
+		button.Interactable = true
+		paintRoleWithLabel(button, label, "Coral")
+		label.Text = if compact then `Confirm: {value}?` else `Confirm Sell {view.bulkCount} ({value})?`
 	else
-		view.bulkSellButton.Interactable = true
-		view.bulkSellButton.AutoButtonColor = true
-		view.bulkSellGradient.Color = ColorSequence.new(Color3.fromRGB(224, 152, 46), Color3.fromRGB(154, 86, 20))
-		view.bulkSellStroke.Color = brass
-		view.bulkSellLabel.TextColor3 = Color3.new(1, 1, 1)
-		view.bulkSellLabel.Text = `Sell Unlocked ({view.bulkCount} · {view.bulkValueText})`
+		button.Interactable = true
+		paintRoleWithLabel(button, label, "Sun")
+		label.Text = if compact
+			then `Sell {view.bulkCount} · {value}`
+			else `Sell Unlocked ({view.bulkCount} · {value})`
 	end
 end
 
@@ -268,15 +536,19 @@ end
 
 function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 	local compact = Kit.IsCompact()
-	local featuredHeight = if compact then 100 else 116
-	local controlsHeight = if compact then 84 else 108
+	local layout = layoutFor(compact)
+	local featuredHeight = layout.featuredHeight
+	-- Phones: one control row (search, filter toggle, sort, bulk sell; the filter chips
+	-- drop down over the grid) so the grid keeps at least one full row of fish at 46 px
+	-- tap targets; two 46 px rows would leave it a sliver on an iPhone 7.
+	local controlsHeight = layout.controlsHeight
 
 	local root = Kit.Frame({
 		Name = "Panel",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.495),
 		Size = if compact then UDim2.new(0.92, -8, 0.84, -4) else UDim2.new(0.82, -8, 0.70, -4),
-		BackgroundColor3 = Color3.fromRGB(36, 44, 56),
+		BackgroundColor3 = navy,
 		Visible = false,
 		Active = true,
 		ZIndex = 3,
@@ -288,8 +560,8 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 	local rootScale = Instance.new("UIScale")
 	rootScale.Scale = 1
 	rootScale.Parent = root
-	Kit.Corner(root, 11)
-	Kit.Gradient(root, Color3.fromRGB(56, 68, 86), Color3.fromRGB(26, 33, 44))
+	Kit.Corner(root, T.Radius.M)
+	Kit.Gradient(root, bodyTop, bodyBottom)
 	Kit.Trim(root, brass)
 
 	edgePanel(
@@ -297,21 +569,21 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		"Inset",
 		UDim2.fromOffset(11, 28),
 		UDim2.new(1, -22, 1, -40),
-		Color3.fromRGB(22, 33, 50),
-		dark,
-		metal,
+		navy:Lerp(C.Shoal, 0.08),
+		navy:Lerp(dark, 0.45),
+		dark:Lerp(cardColor, 0.45),
 		2
 	)
 
-	-- Wooden beam header rail (ZIndex 5 keeps the banner above scrolling cards)
+	-- Driftwood beam header rail (ZIndex 5 keeps the banner above scrolling cards)
 	local rail = edgePanel(
 		root,
 		"HeaderRail",
 		UDim2.fromOffset(10, 2),
 		UDim2.new(1, -20, 0, 34),
-		Color3.fromRGB(134, 86, 44),
-		woodDark,
-		Color3.fromRGB(48, 28, 16),
+		C.Driftwood:Lerp(woodDark, 0.25),
+		woodDark:Lerp(dark, 0.2),
+		woodDark:Lerp(dark, 0.55),
 		2
 	)
 	rail.ZIndex = 5
@@ -324,8 +596,8 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 			if isLeft then "LeftRibbonWing" else "RightRibbonWing",
 			UDim2.new(if isLeft then 0.26 else 0.74, sideSign * 22, 0.58, 0),
 			UDim2.fromOffset(36, 32),
-			Color3.fromRGB(162, 108, 52),
-			Color3.fromRGB(88, 50, 24),
+			C.Driftwood:Lerp(WHITE, 0.04),
+			woodDark:Lerp(C.Driftwood, 0.15),
 			brass:Lerp(woodDark, 0.35),
 			2
 		)
@@ -340,10 +612,10 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 			"RibbonStep",
 			UDim2.new(if isLeft then 0 else 1, sideSign * 8, 0.58, 0),
 			UDim2.fromOffset(18, 22),
-			Color3.fromRGB(136, 86, 40),
-			Color3.fromRGB(68, 38, 18),
-			Color3.fromRGB(52, 28, 14),
-			1.5
+			C.Driftwood:Lerp(woodDark, 0.2),
+			woodDark:Lerp(dark, 0.2),
+			woodDark:Lerp(dark, 0.45),
+			T.Stroke.Hairline
 		)
 		tailTip.AnchorPoint = Vector2.new(if isLeft then 0 else 1, 0.5)
 		tailTip.Active = false
@@ -352,7 +624,7 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		-- Subtle wood grain line + fold shadow where the wing tucks beneath CarvedSign
 		Kit.Frame({
 			Name = "WingGrain",
-			BackgroundColor3 = Color3.fromRGB(232, 182, 102),
+			BackgroundColor3 = C.Driftwood:Lerp(cream, 0.5),
 			BackgroundTransparency = 0.76,
 			Position = UDim2.fromOffset(5, 9),
 			Size = UDim2.new(1, -10, 0, 2),
@@ -362,7 +634,7 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		})
 		Kit.Frame({
 			Name = "FoldShadow",
-			BackgroundColor3 = Color3.fromRGB(28, 14, 6),
+			BackgroundColor3 = dark,
 			BackgroundTransparency = 0.45,
 			AnchorPoint = Vector2.new(if isLeft then 1 else 0, 0),
 			Position = UDim2.fromScale(if isLeft then 1 else 0, 0),
@@ -379,8 +651,8 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		"CarvedSign",
 		UDim2.fromScale(0.5, 0.44),
 		UDim2.new(0.48, 0, 0, 48),
-		Color3.fromRGB(204, 148, 70),
-		Color3.fromRGB(114, 68, 32),
+		C.Driftwood:Lerp(brass, 0.45),
+		woodDark:Lerp(C.Driftwood, 0.3),
 		brass,
 		3
 	)
@@ -394,28 +666,28 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 			name = "GrainHighlightTop",
 			pos = UDim2.fromOffset(14, 11),
 			size = UDim2.new(1, -28, 0, 2),
-			col = Color3.fromRGB(248, 206, 128),
+			col = brass:Lerp(cream, 0.5),
 			trans = 0.76,
 		},
 		{
 			name = "GrainGrooveMid",
 			pos = UDim2.fromOffset(20, 25),
 			size = UDim2.new(0.66, -20, 0, 2),
-			col = Color3.fromRGB(68, 36, 14),
+			col = woodDark:Lerp(dark, 0.3),
 			trans = 0.74,
 		},
 		{
 			name = "GrainHighlightLow",
 			pos = UDim2.new(0.34, 0, 0, 35),
 			size = UDim2.new(0.60, -14, 0, 1),
-			col = Color3.fromRGB(236, 186, 104),
+			col = brass:Lerp(cream, 0.35),
 			trans = 0.80,
 		},
 		{
 			name = "GrainShadowBottom",
 			pos = UDim2.new(0, 14, 1, -9),
 			size = UDim2.new(1, -28, 0, 2),
-			col = Color3.fromRGB(58, 30, 12),
+			col = woodDark:Lerp(dark, 0.4),
 			trans = 0.68,
 		},
 	}
@@ -443,23 +715,25 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		Parent = sign,
 	})
 	Kit.Corner(ropeInner, 5)
-	Kit.Stroke(ropeInner, Color3.fromRGB(82, 48, 22), 1.5)
+	Kit.Stroke(ropeInner, woodDark, T.Stroke.Hairline)
 
-	-- Braided gold/brass rope-post caps wrapping the left and right ends of CarvedSign
+	-- Braided brass rope-post caps wrapping the left and right ends of CarvedSign. The
+	-- strands carry no stroke of their own (the post's rim outlines the bundle).
+	local ropeEdge = woodDark:Lerp(dark, 0.4)
 	for _, isLeft in { true, false } do
 		local post = Kit.Frame({
 			Name = if isLeft then "LeftRopePost" else "RightRopePost",
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.new(if isLeft then 0 else 1, if isLeft then 4 else -4, 0.5, 0),
 			Size = UDim2.new(0, 10, 1, 6),
-			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundColor3 = WHITE,
 			Active = false,
 			ZIndex = 8,
 			Parent = sign,
 		})
-		Kit.Corner(post, 4)
-		Kit.Gradient(post, Color3.fromRGB(255, 220, 114), Color3.fromRGB(152, 96, 28))
-		Kit.Stroke(post, Color3.fromRGB(54, 30, 12), 1.5)
+		Kit.Corner(post, T.Radius.XS)
+		Kit.Gradient(post, brass:Lerp(WHITE, 0.3), C.BrassDark)
+		Kit.Stroke(post, ropeEdge, T.Stroke.Hairline)
 
 		for _, isTop in { true, false } do
 			local knot = Kit.Frame({
@@ -467,14 +741,14 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 				AnchorPoint = Vector2.new(0.5, 0.5),
 				Position = UDim2.fromScale(0.5, if isTop then 0.04 else 0.96),
 				Size = UDim2.fromOffset(13, 6),
-				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundColor3 = WHITE,
 				Active = false,
 				ZIndex = 9,
 				Parent = post,
 			})
 			Kit.Corner(knot, 3)
-			Kit.Gradient(knot, Color3.fromRGB(255, 232, 138), Color3.fromRGB(168, 106, 32))
-			Kit.Stroke(knot, Color3.fromRGB(54, 30, 12), 1)
+			Kit.Gradient(knot, brass:Lerp(WHITE, 0.4), C.BrassDark:Lerp(brass, 0.2))
+			Kit.Stroke(knot, ropeEdge, 1)
 		end
 
 		for twistIndex = 1, 4 do
@@ -484,21 +758,20 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 				Position = UDim2.fromScale(0.5, 0.14 + (twistIndex - 1) * 0.24),
 				Size = UDim2.fromOffset(11, 5),
 				Rotation = if isLeft then -22 else 22,
-				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundColor3 = WHITE,
 				Active = false,
 				ZIndex = 9,
 				Parent = post,
 			})
 			Kit.Corner(strand, 3)
-			Kit.Gradient(strand, Color3.fromRGB(255, 236, 150), Color3.fromRGB(178, 116, 36))
-			Kit.Stroke(strand, Color3.fromRGB(72, 40, 14), 1)
+			Kit.Gradient(strand, brass:Lerp(WHITE, 0.45), brass:Lerp(C.BrassDark, 0.6))
 		end
 	end
 
 	local title = Kit.Label({
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = if compact then 23 else 26,
+		TextSize = if compact then 23 else T.Text.Title,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextColor3 = cream,
 		Position = UDim2.fromOffset(14, 0),
@@ -506,43 +779,43 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		ZIndex = 9,
 		Parent = sign,
 	})
-	Kit.TextStroke(title, Color3.fromRGB(48, 26, 12), 2.2)
+	Kit.TextStroke(title, woodDark:Lerp(dark, 0.5), 2.2)
 
-	-- Glowing EQUIP BEST action button in the Backpack header rail
-	local equipBestButton = Kit.Button({
+	-- EQUIP BEST in the Backpack header rail: a "go" action (Kelp).
+	local equipBestButton = Kit.RoleButton({
 		Name = "EquipBestButton",
-		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		Text = "★ EQUIP BEST",
+		TextSize = if compact then CAPTION else CAPTION + 1,
+		TextWrapped = false,
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, 4, 0.5, -1),
-		Size = UDim2.fromOffset(if compact then 104 else 118, if compact then 34 else 32),
+		Size = UDim2.fromOffset(120, layout.railButton),
 		Visible = false,
 		ZIndex = 9,
 		Parent = rail,
-	})
-	Kit.Corner(equipBestButton, 8)
-	Kit.Gradient(equipBestButton, Color3.fromRGB(255, 214, 78), Color3.fromRGB(186, 114, 22))
-	Kit.Stroke(equipBestButton, Color3.fromRGB(255, 244, 178), 2)
-	Kit.Gloss(equipBestButton)
-	Kit.HoverScale(equipBestButton, 1.05)
-	local equipBestLbl = Kit.Label({
-		Text = "★ EQUIP BEST",
-		Font = Kit.FontHeavy,
-		TextSize = if compact then 11 else 12,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center,
+	}, "Kelp", layout.railButton)
+
+	-- Robux Store only: the way back to the Shop it opened from (navigation: Lagoon). With no
+	-- tab strip in the panel this is the Store's only in-panel way back (the dock also works).
+	local storeBackButton = Kit.RoleButton({
+		Name = "StoreBackButton",
+		Text = "◀ Shop",
+		TextSize = CAPTION + 1,
 		TextWrapped = false,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 10,
-		Parent = equipBestButton,
-	})
-	Kit.TextStroke(equipBestLbl, goldStrokeColor, 1.5)
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 4, 0.5, -1),
+		Size = UDim2.fromOffset(104, layout.railButton),
+		Visible = false,
+		ZIndex = 9,
+		Parent = rail,
+	}, "Lagoon", layout.railButton)
 
 	local count = Kit.Label({
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = 13,
+		TextSize = CAPTION + 1,
 		TextColor3 = cream,
+		TextWrapped = false,
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -48, 0.5, 0),
 		Size = UDim2.fromOffset(50, 25),
@@ -553,63 +826,31 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		Parent = rail,
 	})
 	Kit.Corner(count, 6)
-	Kit.Stroke(count, brass, 1.5)
-	Kit.TextStroke(count, dark, 1.2)
+	Kit.Stroke(count, brass, T.Stroke.Hairline)
 
-	local dismiss = Kit.Button({
+	-- One close style everywhere: Kit.CloseButton (Coral, drawn cross), top-right.
+	local closeSize = if compact then Kit.Compact.ButtonHeight else 40
+	local dismiss = Kit.CloseButton({
 		Name = "Close",
-		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, 4, 0.5, -2),
-		Size = UDim2.fromOffset(40, 40),
+		Size = UDim2.fromOffset(closeSize, closeSize),
 		ZIndex = 9,
 		Parent = rail,
-	})
-	Kit.Corner(dismiss, 9)
-	Kit.Gradient(dismiss, Color3.fromRGB(238, 74, 64), Color3.fromRGB(152, 28, 24))
-	Kit.Stroke(dismiss, brass, 2.5)
-	Kit.Gloss(dismiss)
-	Kit.HoverScale(dismiss, 1.08)
-	local dismissLabel = Kit.Label({
-		Text = "X",
-		Font = Kit.FontHeavy,
-		TextSize = 22,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 10,
-		Parent = dismiss,
-	})
-	Kit.TextStroke(dismissLabel, Color3.fromRGB(72, 12, 12), 1.8)
+	}, closeSize)
 	dismiss.Activated:Connect(close)
 
-	-- Quick Tab Switcher Strip right below the carved wood banner
-	local tabBar = Kit.Frame({
-		Name = "QuickTabBar",
-		BackgroundColor3 = Color3.fromRGB(14, 22, 34),
-		BackgroundTransparency = 0.12,
-		Position = UDim2.fromOffset(20, 56),
-		Size = UDim2.new(1, -40, 0, 30),
-		ZIndex = 5,
-		Parent = root,
-	})
-	Kit.Corner(tabBar, 7)
-	Kit.Stroke(tabBar, Color3.fromRGB(62, 78, 102), 1.4)
-	Kit.Padding(tabBar, 4, 3)
-	local tabBarLayout = Kit.List(tabBar, Enum.FillDirection.Horizontal, 5)
-	tabBarLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-
+	-- No tab strip under the sign: the content starts right below it (see layoutFor).
 	local list = Instance.new("ScrollingFrame")
 	list.Name = "List"
 	list.BackgroundTransparency = 1
 	list.BorderSizePixel = 0
-	list.Position = UDim2.fromOffset(20, 94)
-	list.Size = UDim2.new(1, -40, 1, -146)
+	list.Position = UDim2.fromOffset(20, layout.listTop)
+	list.Size = UDim2.new(1, -40, 1, -(layout.listTop + layout.listBottom))
 	list.CanvasSize = UDim2.fromOffset(0, 0)
 	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	list.ScrollBarThickness = 5
-	list.ScrollBarImageColor3 = brass
+	list.ScrollBarImageColor3 = C.Lagoon -- a scrollbar is a control: never Brass
 	list.ScrollingDirection = Enum.ScrollingDirection.Y
 	list.ZIndex = 4
 	list.Parent = root
@@ -620,8 +861,8 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 	local backpackView = Kit.Frame({
 		Name = "BackpackView",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(20, 92),
-		Size = UDim2.new(1, -40, 1, -144),
+		Position = UDim2.fromOffset(20, layout.backpackTop),
+		Size = UDim2.new(1, -40, 1, -(layout.backpackTop + layout.backpackBottom)),
 		Visible = false,
 		ZIndex = 4,
 		Parent = root,
@@ -629,49 +870,57 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 
 	local featuredCard = Kit.Frame({
 		Name = "FeaturedCard",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		Position = UDim2.fromOffset(0, 0),
 		Size = UDim2.new(1, 0, 0, featuredHeight),
 		ZIndex = 4,
 		Parent = backpackView,
 	})
-	Kit.Corner(featuredCard, 8)
+	Kit.Corner(featuredCard, T.Radius.M)
 
 	-- Search, Capacity/Summary, Bulk Sell, Sort & Filter Bar directly above the Backpack grid
 	local controlsBar = Kit.Frame({
 		Name = "SortFilterBar",
-		BackgroundColor3 = Color3.fromRGB(16, 24, 38),
-		BackgroundTransparency = 0.12,
+		BackgroundColor3 = wellColor,
+		BackgroundTransparency = 0.1,
 		Position = UDim2.fromOffset(0, featuredHeight + 6),
 		Size = UDim2.new(1, 0, 0, controlsHeight),
 		ZIndex = 4,
 		Parent = backpackView,
 	})
-	Kit.Corner(controlsBar, 7)
-	Kit.Stroke(controlsBar, Color3.fromRGB(58, 74, 98), 1.4)
+	Kit.Corner(controlsBar, T.Radius.S)
+	Kit.Stroke(controlsBar, wellRim, T.Stroke.Hairline)
 
-	-- Row 1: Live Search Input (left) + 2-Click Confirmed Bulk Sell Button (right)
-	local bulkButtonWidth = if compact then 166 else 208
+	-- Row 1: Live Search Input (left) + 2-Click Confirmed Bulk Sell Button (right). The bulk
+	-- button is wide enough for "Sell Unlocked (12 · 1.14M Gold)" at the 14 px caption floor
+	-- (phones use the shorter "Sell 12 · 1.14M Gold"). Phones also put the filter toggle and
+	-- the sort cycle on this row, every control a full 46 px tall.
+	local rowHeight = layout.controlRow
+	local bulkButtonWidth = if compact then 176 else 264
+	local compactSortWidth = if compact then 140 else 0
+	local filterToggleWidth = if compact then 150 else 0
+	local rightCluster = bulkButtonWidth + 6 + (if compact then compactSortWidth + 6 + filterToggleWidth + 6 else 0)
 	local searchRow = Kit.Frame({
 		Name = "SearchRow",
 		BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(6, 4),
-		Size = UDim2.new(1, -12, 0, 26),
+		Size = UDim2.new(1, -12, 0, rowHeight),
 		ZIndex = 5,
 		Parent = controlsBar,
 	})
 
 	local searchWell = Kit.Frame({
 		Name = "SearchWell",
-		BackgroundColor3 = Color3.fromRGB(10, 16, 28),
+		BackgroundColor3 = dark:Lerp(wellColor, 0.4),
 		Position = UDim2.fromOffset(0, 0),
-		Size = UDim2.new(1, -(bulkButtonWidth + 6), 1, 0),
+		Size = UDim2.new(1, -rightCluster, 1, 0),
 		ZIndex = 5,
 		Parent = searchRow,
 	})
 	Kit.Corner(searchWell, 6)
-	Kit.Stroke(searchWell, Color3.fromRGB(68, 86, 112), 1.3)
+	Kit.Stroke(searchWell, wellRim, T.Stroke.Hairline)
 
+	local clearWidth = if compact then 40 else 20
 	local searchBox = Instance.new("TextBox")
 	searchBox.Name = "SearchInput"
 	searchBox.BackgroundTransparency = 1
@@ -679,14 +928,14 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 	searchBox.ClearTextOnFocus = false
 	searchBox.Font = Kit.FontBody
 	searchBox.Text = ""
-	searchBox.PlaceholderText = "Search fish or mutation..."
-	searchBox.PlaceholderColor3 = Color3.fromRGB(132, 148, 170)
-	searchBox.TextColor3 = theme.Text
-	searchBox.TextSize = 12
+	searchBox.PlaceholderText = if compact then "Search..." else "Search fish or mutation..."
+	searchBox.PlaceholderColor3 = subtitleColor:Lerp(wellColor, 0.35)
+	searchBox.TextColor3 = cream
+	searchBox.TextSize = CAPTION
 	searchBox.TextXAlignment = Enum.TextXAlignment.Left
 	searchBox.TextTruncate = Enum.TextTruncate.AtEnd
 	searchBox.Position = UDim2.fromOffset(8, 0)
-	searchBox.Size = UDim2.new(1, -30, 1, 0)
+	searchBox.Size = UDim2.new(1, -(clearWidth + 10), 1, 0)
 	searchBox.ZIndex = 6
 	searchBox.Parent = searchWell
 
@@ -694,38 +943,37 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		Name = "ClearSearch",
 		Text = "×",
 		Font = Kit.FontHeavy,
-		TextSize = 15,
+		TextSize = if compact then 22 else 15,
 		TextColor3 = subtitleColor,
-		BackgroundColor3 = Color3.fromRGB(40, 52, 72),
+		BackgroundColor3 = cardColor,
+		-- Phones: the whole right end of the 46 px well is the tap target.
+		BackgroundTransparency = if compact then 1 else 0,
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -3, 0.5, 0),
-		Size = UDim2.fromOffset(20, 20),
+		Size = if compact then UDim2.new(0, clearWidth, 1, 0) else UDim2.fromOffset(clearWidth, 20),
 		Visible = false,
 		ZIndex = 7,
 		Parent = searchWell,
 	})
 	Kit.Corner(searchClearButton, 5)
 
-	local bulkSellButton = Kit.Button({
+	-- Bulk sell keeps its "Label" child; refreshBulkSellVisual repaints the role (Sun / Coral
+	-- confirm / Disabled). The role's lip padding lifts the label off the lip band.
+	local bulkSellButton = Kit.RoleButton({
 		Name = "BulkSellButton",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.fromOffset(bulkButtonWidth, 26),
+		Size = UDim2.fromOffset(bulkButtonWidth, rowHeight),
 		ZIndex = 5,
 		Parent = searchRow,
-	})
-	Kit.Corner(bulkSellButton, 6)
-	local bulkSellGradient = Kit.Gradient(bulkSellButton, Color3.fromRGB(54, 62, 74), Color3.fromRGB(32, 38, 48))
-	local bulkSellStroke = Kit.Stroke(bulkSellButton, Color3.fromRGB(72, 82, 96), 1.4)
-	Kit.HoverScale(bulkSellButton, 1.03)
+	}, "Disabled", rowHeight)
 	local bulkSellLabel = Kit.Label({
 		Name = "Label",
 		Text = "Sell Unlocked (0)",
 		Font = Kit.FontHeavy,
-		TextSize = if compact then 10 else 11,
-		TextColor3 = Color3.fromRGB(154, 164, 178),
+		TextSize = CAPTION,
+		TextColor3 = subtitleColor,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -734,71 +982,75 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		ZIndex = 6,
 		Parent = bulkSellButton,
 	})
+	fitText(bulkSellLabel, CAPTION)
 	Kit.TextStroke(bulkSellLabel, dark, 1.1)
 
-	-- Row 2: Capacity Progress Pill + Contextual Summary Strip (+ compact sort cycle button on phones)
+	-- Row 2 (desktop): Contextual Summary Strip. The backpack count lives only in the header
+	-- rail chip, so the capacity pill is kept (other code finds it) but never shown.
 	local summaryRow = Kit.Frame({
 		Name = "SummaryRow",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(6, if compact then 33 else 34),
-		Size = UDim2.new(1, -12, 0, if compact then 22 else 20),
+		Position = UDim2.fromOffset(6, 34),
+		Size = UDim2.new(1, -12, 0, 20),
+		Visible = not compact,
 		ZIndex = 5,
 		Parent = controlsBar,
 	})
 
 	local capPill = Kit.Frame({
 		Name = "CapacityPill",
-		BackgroundColor3 = Color3.fromRGB(12, 18, 30),
+		BackgroundColor3 = dark,
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.fromScale(0, 0.5),
 		Size = UDim2.fromOffset(58, 18),
 		ClipsDescendants = true,
+		Visible = false,
 		ZIndex = 5,
 		Parent = summaryRow,
 	})
-	Kit.Corner(capPill, 5)
-	Kit.Stroke(capPill, Color3.fromRGB(72, 90, 114), 1.2)
+	local capCorner = Instance.new("UICorner")
+	capCorner.CornerRadius = UDim.new(0.5, 0)
+	capCorner.Parent = capPill
 
 	local capacityPillFill = Kit.Frame({
 		Name = "Fill",
-		BackgroundColor3 = Color3.fromRGB(48, 96, 152),
+		BackgroundColor3 = C.Lagoon,
 		Size = UDim2.fromScale(0, 1),
 		Visible = false,
 		ZIndex = 5,
 		Parent = capPill,
 	})
-	Kit.Corner(capacityPillFill, 4)
 
 	local capacityPillLabel = Kit.Label({
 		Name = "Text",
 		Text = "0/30",
 		Font = Kit.FontHeavy,
-		TextSize = 10,
-		TextColor3 = Color3.new(1, 1, 1),
+		TextSize = CAPTION,
+		TextColor3 = cream,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = 6,
 		Parent = capPill,
 	})
-	Kit.TextStroke(capacityPillLabel, dark, 1.1)
 
-	local compactSortWidth = if compact then 104 else 0
 	local summaryLabel = Kit.Label({
 		Name = "SummaryLabel",
-		Text = "0 fish · 0 Locked · 0g",
+		Text = "0 Locked · 0 Gold",
 		Font = Kit.FontBody,
-		TextSize = 11,
+		TextSize = CAPTION,
 		TextColor3 = subtitleColor,
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
-		Position = UDim2.fromOffset(66, 0),
-		Size = UDim2.new(1, -(66 + if compact then compactSortWidth + 6 else 0), 1, 0),
+		Position = UDim2.fromOffset(2, 0),
+		Size = UDim2.new(1, -4, 1, 0),
+		Visible = not compact,
 		ZIndex = 5,
 		Parent = summaryRow,
 	})
 
-	-- Row 3 (desktop): Sort cycle button + quick sort pills (on compact, SortCycleButton sits on right of Row 2)
+	-- Row 3 (desktop): Sort cycle button + quick sort pills (on phones the cycle button sits
+	-- on Row 1 and the pills are not shown: the cycle covers every sort).
 	local sortRow = Kit.Frame({
 		Name = "SortRow",
 		BackgroundTransparency = 1,
@@ -809,41 +1061,29 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		Parent = controlsBar,
 	})
 
-	local sortCycleBtn = Kit.Button({
+	-- Sorting is navigation, not an economy action: a Lagoon button. Wide enough for
+	-- "SORT: Sell Price" at the 14 px floor.
+	local sortCycleWidth = if compact then compactSortWidth else 144
+	local sortCycleBtn = Kit.RoleButton({
 		Name = "SortCycleButton",
-		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		AnchorPoint = if compact then Vector2.new(1, 0.5) else Vector2.new(0, 0),
-		Position = if compact then UDim2.fromScale(1, 0.5) else UDim2.fromOffset(0, 0),
-		Size = UDim2.fromOffset(if compact then compactSortWidth else 112, 22),
-		ZIndex = 5,
-		Parent = if compact then summaryRow else sortRow,
-	})
-	Kit.Corner(sortCycleBtn, 6)
-	Kit.Gradient(sortCycleBtn, Color3.fromRGB(72, 98, 134), Color3.fromRGB(32, 46, 68))
-	Kit.Stroke(sortCycleBtn, brass, 1.4)
-	Kit.Gloss(sortCycleBtn)
-	Kit.HoverScale(sortCycleBtn, 1.03)
-	local sortCycleLabel = Kit.Label({
 		Text = "SORT: Best $/s",
-		Font = Kit.FontHeavy,
-		TextSize = 10,
-		TextColor3 = cream,
-		TextXAlignment = Enum.TextXAlignment.Center,
+		TextSize = CAPTION,
 		TextWrapped = false,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 6,
-		Parent = sortCycleBtn,
-	})
-	Kit.TextStroke(sortCycleLabel, dark, 1.1)
+		AnchorPoint = if compact then Vector2.new(1, 0) else Vector2.new(0, 0),
+		Position = if compact then UDim2.new(1, -(bulkButtonWidth + 6), 0, 0) else UDim2.fromOffset(0, 0),
+		Size = UDim2.fromOffset(sortCycleWidth, if compact then rowHeight else 22),
+		ZIndex = 5,
+		Parent = if compact then searchRow else sortRow,
+	}, "Lagoon", rowHeight)
+	fitText(sortCycleBtn, CAPTION)
+	local sortCycleLabel = sortCycleBtn
 
 	local sortScroll = Instance.new("ScrollingFrame")
 	sortScroll.Name = "SortPills"
 	sortScroll.BackgroundTransparency = 1
 	sortScroll.BorderSizePixel = 0
-	sortScroll.Position = UDim2.fromOffset(118, 0)
-	sortScroll.Size = UDim2.new(1, -118, 1, 0)
+	sortScroll.Position = UDim2.fromOffset(sortCycleWidth + 6, 0)
+	sortScroll.Size = UDim2.new(1, -(sortCycleWidth + 6), 1, 0)
 	sortScroll.CanvasSize = UDim2.fromOffset(0, 0)
 	sortScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
 	sortScroll.ScrollBarThickness = 0
@@ -853,42 +1093,71 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 	local sortLayout = Kit.List(sortScroll, Enum.FillDirection.Horizontal, 4)
 	sortLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 
-	-- Row 4 (or Row 3 on compact): Filter pills
+	-- Phones: one Lagoon "Filter" toggle on Row 1; the chips drop down over the top of the
+	-- grid (a sideways-scrolling strip of 46 px chips) and fold away once one is picked.
+	local filterToggle: TextButton? = nil
+	if compact then
+		local toggle = Kit.RoleButton({
+			Name = "FilterToggle",
+			Text = "Filter: All ▾",
+			TextSize = CAPTION,
+			TextWrapped = false,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -(bulkButtonWidth + 6 + compactSortWidth + 6), 0, 0),
+			Size = UDim2.fromOffset(filterToggleWidth, rowHeight),
+			ZIndex = 5,
+			Parent = searchRow,
+		}, "Lagoon", rowHeight)
+		fitText(toggle, CAPTION)
+		filterToggle = toggle
+	end
+
+	-- Row 4 (desktop): Filter pills. On phones the same row is the drop-down strip.
 	local filterRow = Kit.Frame({
 		Name = "FilterRow",
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(6, if compact then 58 else 83),
-		Size = UDim2.new(1, -12, 0, 22),
-		ZIndex = 5,
-		Parent = controlsBar,
+		BackgroundColor3 = wellColor,
+		BackgroundTransparency = if compact then 0.04 else 1,
+		Position = if compact
+			then UDim2.fromOffset(0, featuredHeight + 6 + controlsHeight + 2)
+			else UDim2.fromOffset(6, 83),
+		Size = if compact then UDim2.new(1, 0, 0, layout.chipHeight + 8) else UDim2.new(1, -12, 0, 22),
+		Visible = not compact,
+		ZIndex = if compact then 8 else 5,
+		Parent = if compact then backpackView else controlsBar,
 	})
+	if compact then
+		Kit.Corner(filterRow, T.Radius.S)
+		Kit.Stroke(filterRow, wellRim, T.Stroke.Rim)
+	end
 
-	local filterTag = Kit.Label({
+	local filterLabelWidth = if compact then 0 else 58
+	Kit.Label({
 		Text = "FILTER",
 		Font = Kit.FontHeavy,
-		TextSize = 10,
-		TextColor3 = Color3.fromRGB(154, 174, 200),
+		TextSize = CAPTION,
+		TextColor3 = subtitleColor,
 		TextXAlignment = Enum.TextXAlignment.Left,
+		TextWrapped = false,
 		Position = UDim2.fromOffset(2, 0),
-		Size = UDim2.fromOffset(42, 22),
+		Size = UDim2.fromOffset(54, 22),
+		Visible = not compact,
 		ZIndex = 5,
 		Parent = filterRow,
 	})
-	Kit.TextStroke(filterTag, dark, 1)
 
 	local filterScroll = Instance.new("ScrollingFrame")
 	filterScroll.Name = "FilterPills"
 	filterScroll.BackgroundTransparency = 1
 	filterScroll.BorderSizePixel = 0
-	filterScroll.Position = UDim2.fromOffset(44, 0)
-	filterScroll.Size = UDim2.new(1, -44, 1, 0)
+	filterScroll.Position = if compact then UDim2.fromOffset(4, 4) else UDim2.fromOffset(filterLabelWidth, 0)
+	filterScroll.Size = if compact then UDim2.new(1, -8, 1, -8) else UDim2.new(1, -filterLabelWidth, 1, 0)
 	filterScroll.CanvasSize = UDim2.fromOffset(0, 0)
 	filterScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
 	filterScroll.ScrollBarThickness = 0
 	filterScroll.ScrollingDirection = Enum.ScrollingDirection.X
-	filterScroll.ZIndex = 5
+	filterScroll.ZIndex = if compact then 8 else 5
 	filterScroll.Parent = filterRow
-	local filterLayout = Kit.List(filterScroll, Enum.FillDirection.Horizontal, 4)
+	local filterLayout = Kit.List(filterScroll, Enum.FillDirection.Horizontal, if compact then 6 else 4)
 	filterLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 
 	local backpackGrid = Instance.new("ScrollingFrame")
@@ -900,15 +1169,16 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 	backpackGrid.CanvasSize = UDim2.fromOffset(0, 0)
 	backpackGrid.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	backpackGrid.ScrollBarThickness = 5
-	backpackGrid.ScrollBarImageColor3 = brass
+	backpackGrid.ScrollBarImageColor3 = C.Lagoon
 	backpackGrid.ScrollingDirection = Enum.ScrollingDirection.Y
 	backpackGrid.ZIndex = 4
 	backpackGrid.Parent = backpackView
-	Kit.Padding(backpackGrid, 3, 3)
+	-- Room for the selection ring, which sits 6 px outside a slot.
+	Kit.Padding(backpackGrid, layout.gridPad, layout.gridPad)
 
 	local gridLayout = Instance.new("UIGridLayout")
-	gridLayout.CellSize = if compact then UDim2.new(1 / 5, -6, 0, 68) else UDim2.new(1 / 6, -6, 0, 74)
-	gridLayout.CellPadding = UDim2.fromOffset(6, 6)
+	gridLayout.CellSize = UDim2.new(if compact then 1 / 5 else 1 / 6, -layout.cellGap, 0, layout.cellHeight)
+	gridLayout.CellPadding = UDim2.fromOffset(layout.cellGap, layout.cellGap)
 	gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	gridLayout.Parent = backpackGrid
 
@@ -921,12 +1191,12 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		ZIndex = 4,
 		Parent = root,
 	})
-	Kit.Corner(footerBar, 5)
-	Kit.Stroke(footerBar, Color3.fromRGB(52, 66, 84), 1)
+	Kit.Corner(footerBar, T.Radius.S)
+	Kit.Stroke(footerBar, wellRim, 1)
 	local footer = Kit.Label({
 		Text = "",
 		Font = Kit.FontBody,
-		TextSize = 13,
+		TextSize = CAPTION,
 		TextColor3 = cream,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Position = UDim2.fromOffset(8, 0),
@@ -935,7 +1205,6 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		Parent = footerBar,
 	})
 
-	local tabPills: { PillButtonRef } = {}
 	local sortPills: { PillButtonRef } = {}
 	local filterPills: { PillButtonRef } = {}
 
@@ -945,7 +1214,7 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		popTween = nil,
 		title = title,
 		equipBestButton = equipBestButton,
-		tabPills = tabPills,
+		storeBackButton = storeBackButton,
 		onTabSelect = nil,
 		list = list,
 		backpackView = backpackView,
@@ -959,16 +1228,17 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		capacityPillFill = capacityPillFill,
 		summaryLabel = summaryLabel,
 		bulkSellButton = bulkSellButton,
-		bulkSellGradient = bulkSellGradient,
-		bulkSellStroke = bulkSellStroke,
 		bulkSellLabel = bulkSellLabel,
 		bulkConfirming = false,
 		bulkConfirmToken = 0,
 		bulkCount = 0,
-		bulkValueText = "0g",
+		bulkValueText = "0 Gold",
 		sortCycleLabel = sortCycleLabel,
 		sortPills = sortPills,
 		filterPills = filterPills,
+		filterToggle = filterToggle,
+		filterRow = filterRow,
+		countAlert = false,
 		sortMode = "Income",
 		filterMode = "All",
 		searchQuery = "",
@@ -989,43 +1259,6 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		indexSelected = nil,
 	}
 
-	-- Populate Quick Tab Switcher pills
-	for index, tabInfo in QUICK_TABS do
-		local tabId = tabInfo.id
-		local btn = Kit.Button({
-			Name = "TabPill_" .. tabId,
-			Text = "",
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			Size = UDim2.new(1 / #QUICK_TABS, -5 * (#QUICK_TABS - 1) / #QUICK_TABS, 1, 0),
-			LayoutOrder = index,
-			ZIndex = 6,
-			Parent = tabBar,
-		})
-		Kit.Corner(btn, 6)
-		local grad = Kit.Gradient(btn, Color3.fromRGB(48, 62, 84), Color3.fromRGB(24, 34, 50))
-		local stroke = Kit.Stroke(btn, Color3.fromRGB(78, 96, 120), 1.3)
-		local lbl = Kit.Label({
-			Text = tabInfo.label,
-			Font = Kit.FontHeavy,
-			TextSize = if compact then 11 else 12,
-			TextColor3 = subtitleColor,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			TextWrapped = false,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Size = UDim2.fromScale(1, 1),
-			ZIndex = 7,
-			Parent = btn,
-		})
-		Kit.TextStroke(lbl, dark, 1.1)
-		local ref: PillButtonRef = { id = tabId, button = btn, gradient = grad, stroke = stroke, label = lbl }
-		btn.Activated:Connect(function()
-			if view.tab ~= tabId and view.onTabSelect then
-				view.onTabSelect(tabId)
-			end
-		end)
-		table.insert(tabPills, ref)
-	end
-
 	local function makeControlPill(
 		parent: Instance,
 		id: string,
@@ -1033,34 +1266,48 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		order: number,
 		onClick: () -> ()
 	): PillButtonRef
+		-- Phones: every chip is a full 46 px tap target (Kit.Compact.ButtonHeight).
+		local chipHeight = layout.chipHeight
 		local btn = Kit.Button({
 			Name = "Pill_" .. id,
 			Text = "",
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			Size = UDim2.fromOffset(0, 20),
+			BackgroundColor3 = WHITE,
+			Size = UDim2.fromOffset(0, chipHeight),
 			AutomaticSize = Enum.AutomaticSize.X,
 			LayoutOrder = order,
 			ZIndex = 5,
 			Parent = parent,
 		})
-		Kit.Corner(btn, 6)
-		local grad = Kit.Gradient(btn, Color3.fromRGB(48, 62, 84), Color3.fromRGB(24, 34, 50))
-		local stroke = Kit.Stroke(btn, Color3.fromRGB(78, 96, 120), 1.3)
-		Kit.Padding(btn, 8, 0)
+		local corner = btn:FindFirstChildOfClass("UICorner")
+		if corner then
+			corner.CornerRadius = UDim.new(0.5, 0) -- chips are pills
+		end
+		local grad = Kit.Gradient(btn, cardColor, wellColor)
+		local stroke = Kit.Stroke(btn, wellRim, T.Stroke.Hairline)
+		Kit.Padding(btn, if compact then 14 else 9, 0)
 		local lbl = Kit.Label({
 			Text = text,
 			Font = Kit.FontHeavy,
-			TextSize = 11,
+			TextSize = CAPTION,
 			TextColor3 = subtitleColor,
 			TextWrapped = false,
-			Size = UDim2.fromOffset(0, 20),
+			Size = UDim2.fromOffset(0, chipHeight),
 			AutomaticSize = Enum.AutomaticSize.X,
-			ZIndex = 6,
+			ZIndex = btn.ZIndex + 1,
 			Parent = btn,
 		})
-		Kit.TextStroke(lbl, dark, 1)
+		-- Foam on the active chip's Lagoon face needs an Ink outline; idle chips do not.
+		local textStroke = Kit.TextStroke(lbl, dark, 1)
+		textStroke.Enabled = false
 		btn.Activated:Connect(onClick)
-		return { id = id, button = btn, gradient = grad, stroke = stroke, label = lbl }
+		return {
+			id = id,
+			button = btn,
+			gradient = grad,
+			stroke = stroke,
+			label = lbl,
+			textStroke = textStroke,
+		}
 	end
 
 	for index, opt in SORT_OPTIONS do
@@ -1103,12 +1350,15 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 	for index, opt in FILTER_OPTIONS do
 		local mode: FilterMode = opt.id
 		local pill = makeControlPill(filterScroll, mode, opt.label, index, function()
+			-- Phones: picking a chip folds the drop-down away so the grid shows the result.
+			setFilterDropdown(view, false)
 			if view.filterMode ~= mode then
 				cancelBulkConfirm(view)
 				view.filterMode = mode
 				for _, ref in view.filterPills do
 					styleControlPill(ref, ref.id == mode)
 				end
+				refreshFilterToggle(view)
 				if view.backpackHandlers then
 					view.backpackHandlers.onFilterChanged(mode)
 				end
@@ -1117,6 +1367,18 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		styleControlPill(pill, mode == view.filterMode)
 		table.insert(filterPills, pill)
 	end
+
+	if filterToggle then
+		filterToggle.Activated:Connect(function()
+			setFilterDropdown(view, not view.filterRow.Visible)
+		end)
+	end
+
+	storeBackButton.Activated:Connect(function()
+		if view.onTabSelect then
+			view.onTabSelect("Shop")
+		end
+	end)
 
 	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 		local nextQuery = searchBox.Text
@@ -1193,6 +1455,7 @@ function ManagementPanel.SetBackpackFilterState(
 	for _, ref in view.filterPills do
 		styleControlPill(ref, ref.id == filterMode)
 	end
+	refreshFilterToggle(view)
 end
 
 function ManagementPanel.SetBackpackSummary(view: View, summary: BackpackSummary)
@@ -1200,11 +1463,15 @@ function ManagementPanel.SetBackpackSummary(view: View, summary: BackpackSummary
 	view.capacityPillLabel.Text = `{summary.totalCount}/{summary.capacity}`
 	view.capacityPillFill.Visible = ratio > 0
 	view.capacityPillFill.Size = UDim2.fromScale(ratio, 1)
+	-- Coral only when nearly full (an alert); Lagoon otherwise. Not Sun: capacity is not Gold.
 	view.capacityPillFill.BackgroundColor3 = if ratio >= 0.95
-		then theme.Danger
-		elseif ratio >= 0.75 then theme.Gold
-		else Color3.fromRGB(48, 96, 152)
-	view.summaryLabel.Text = summary.summaryText
+		then C.Coral
+		elseif ratio >= 0.75 then C.Lagoon:Lerp(C.Coral, 0.35)
+		else C.Lagoon:Lerp(navy, 0.25)
+	-- The count ("4/30") is shown once, in the header rail chip, which takes the Coral alert
+	-- when the backpack is nearly full; the summary strip drops its leading "N fish".
+	view.countAlert = ratio >= 0.95
+	view.summaryLabel.Text = goldText((string.gsub(summary.summaryText, "^%d+ fish%s*·%s*", "")))
 
 	if view.bulkCount ~= summary.unlockedCount or view.bulkValueText ~= summary.unlockedValueText then
 		view.bulkConfirming = false
@@ -1272,7 +1539,12 @@ local function sameStructure(a: Row, b: Row): boolean
 		return false
 	end
 	for i, button in aa do
-		if button.text ~= ba[i].text or button.color ~= ba[i].color or button.disabled ~= ba[i].disabled then
+		if
+			button.text ~= ba[i].text
+			or button.color ~= ba[i].color
+			or button.role ~= ba[i].role
+			or button.disabled ~= ba[i].disabled
+		then
 			return false
 		end
 	end
@@ -1294,31 +1566,27 @@ local GLYPHS: { [string]: string } = {
 	Merchant = "M",
 }
 
+-- Ink or Foam, whichever reads on a solid fill of this colour.
+local function textOn(fill: Color3): Color3
+	local luminance = 0.2126 * fill.R + 0.7152 * fill.G + 0.0722 * fill.B
+	return if luminance > 0.55 then dark else cream
+end
+
+-- Item counts ride on the Kit badge (an Ink-edged pill on the art's corner). A count is
+-- inventory, not an alert, so it keeps the row builder's colour; Coral only when none is given.
 local function attachCountBadge(housing: Frame, row: Row)
 	if not row.countBadge or row.countBadge == "" then
 		return
 	end
-	local badge = Kit.Label({
-		Name = "CountBadge",
-		Text = row.countBadge,
-		Font = Kit.FontHeavy,
-		TextSize = 11,
-		TextColor3 = Color3.new(1, 1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		TextWrapped = false,
-		AnchorPoint = Vector2.new(1, 1),
-		Position = UDim2.new(1, -2, 1, -2),
-		Size = UDim2.fromOffset(0, 17),
-		AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundColor3 = row.countBadgeColor or Color3.fromRGB(28, 42, 64),
-		BackgroundTransparency = 0.04,
-		ZIndex = housing.ZIndex + 4,
-		Parent = housing,
-	})
-	Kit.Corner(badge, 5)
-	Kit.Padding(badge, 5, 0)
-	Kit.Stroke(badge, dark, 1.5)
-	Kit.TextStroke(badge, dark, 1.2)
+	local badge = Kit.Badge(housing, row.countBadge)
+	badge.Name = "CountBadge"
+	badge.AnchorPoint = Vector2.new(1, 1)
+	badge.Position = UDim2.new(1, -2, 1, -2)
+	local tint = row.countBadgeColor
+	if tint then
+		badge.BackgroundColor3 = tint
+		badge.TextColor3 = textOn(tint)
+	end
 end
 
 local function thumbnail(parent: Frame, row: Row, size: number, tint: Color3, spin: boolean?)
@@ -1328,21 +1596,20 @@ local function thumbnail(parent: Frame, row: Row, size: number, tint: Color3, sp
 			"Art",
 			UDim2.fromOffset(4, 0),
 			UDim2.fromOffset(size, size),
-			Color3.fromRGB(22, 30, 44),
-			Color3.fromRGB(10, 14, 22),
-			Color3.fromRGB(64, 78, 98),
+			wellColor,
+			dark:Lerp(wellColor, 0.4),
+			wellRim,
 			2
 		)
-		local qMark = Kit.Label({
+		Kit.Label({
 			Text = "?",
 			Font = Kit.FontHeavy,
 			TextSize = 30,
-			TextColor3 = Color3.fromRGB(118, 134, 158),
+			TextColor3 = subtitleColor:Lerp(wellColor, 0.45),
 			TextXAlignment = Enum.TextXAlignment.Center,
 			Size = UDim2.fromScale(1, 1),
 			Parent = housing,
 		})
-		Kit.TextStroke(qMark, dark, 1.6)
 		attachCountBadge(housing, row)
 		return
 	end
@@ -1352,9 +1619,9 @@ local function thumbnail(parent: Frame, row: Row, size: number, tint: Color3, sp
 		"Art",
 		UDim2.fromOffset(4, 0),
 		UDim2.fromOffset(size, size),
-		tint:Lerp(Color3.fromRGB(48, 66, 86), 0.58),
-		dark,
-		tint:Lerp(Color3.new(1, 1, 1), 0.2),
+		wellColor:Lerp(tint, 0.35),
+		dark:Lerp(wellColor, 0.3),
+		tint:Lerp(WHITE, 0.2),
 		2
 	)
 	Kit.Gloss(housing)
@@ -1366,7 +1633,7 @@ local function thumbnail(parent: Frame, row: Row, size: number, tint: Color3, sp
 		art.Position = UDim2.fromOffset(3, 3)
 		art.Size = UDim2.new(1, -6, 1, -6)
 		art.Parent = housing
-		if (spin or row.spinPreview) and row.preview and art:IsA("ViewportFrame") then
+		if (spin or row.spinPreview) and row.preview and art:IsA("ViewportFrame") and not Kit.ReducedMotion() then
 			ModelPreview.SetSpin(art, true)
 		end
 	elseif row.landmark then
@@ -1408,35 +1675,58 @@ local function line(
 end
 
 local function addSinglePill(parent: Instance, text: string, color: Color3, order: number)
-	local pill = Kit.Frame({
+	Kit.Pill({
 		Name = "Pill_" .. order,
-		BackgroundColor3 = color:Lerp(dark, 0.78),
-		Size = UDim2.fromOffset(0, 19),
-		AutomaticSize = Enum.AutomaticSize.X,
+		Text = text,
+		Size = UDim2.fromOffset(0, 20),
 		LayoutOrder = order,
 		Parent = parent,
-	})
-	Kit.Corner(pill, 5)
-	Kit.Stroke(pill, color:Lerp(Color3.new(1, 1, 1), 0.15), 1.2)
-	Kit.Padding(pill, 7, 1)
-	Kit.Label({
-		Text = text,
-		Font = Kit.Font,
-		TextSize = 11,
-		TextColor3 = color:Lerp(Color3.new(1, 1, 1), 0.28),
-		TextWrapped = false,
-		Size = UDim2.fromOffset(0, 17),
-		AutomaticSize = Enum.AutomaticSize.X,
-		Parent = pill,
-	})
+	}, color)
 end
 
-local function pillsStrip(parent: Frame, quality: string?, baseColor: Color3, extraPills: { Pill }?, order: number)
+-- Trim spaces and stray separators (" · ", " • ", " | ", " - ") from both ends.
+local function trimSeparators(text: string): string
+	local separators = { "·", "•", "|", "-" }
+	local changed = true
+	while changed do
+		changed = false
+		text = string.match(text, "^%s*(.-)%s*$") or text
+		for _, sep in separators do
+			if string.sub(text, 1, #sep) == sep then
+				text = string.sub(text, #sep + 1)
+				changed = true
+			end
+			if #text >= #sep and string.sub(text, -#sep) == sep then
+				text = string.sub(text, 1, #text - #sep)
+				changed = true
+			end
+		end
+	end
+	return text
+end
+
+-- The row's own pill without a bracketed rarity name ("[Mythic] · Storm-Charged" ->
+-- "Storm-Charged"): the rarity has its own pill now, so it is never said twice.
+local function qualityWithoutRarity(quality: string, rarity: Rarity): string
+	local plain = string.gsub(quality, "%[" .. rarity .. "%]", "")
+	return trimSeparators(plain)
+end
+
+-- Rarity first, as pips plus a separate tier-name pill in the rarity colour (rarity never
+-- rests on colour alone), then the row's own pill (mutation / Colossal) and extra pills.
+local function pillsStrip(
+	parent: Frame,
+	quality: string?,
+	baseColor: Color3,
+	extraPills: { Pill }?,
+	order: number,
+	rarity: Rarity?
+)
 	local wrap = Instance.new("ScrollingFrame")
 	wrap.Name = "PillsWrap"
 	wrap.BackgroundTransparency = 1
 	wrap.BorderSizePixel = 0
-	wrap.Size = UDim2.new(1, 0, 0, 21)
+	wrap.Size = UDim2.new(1, 0, 0, 22)
 	wrap.CanvasSize = UDim2.new()
 	wrap.AutomaticCanvasSize = Enum.AutomaticSize.X
 	wrap.ScrollBarThickness = 0
@@ -1446,10 +1736,27 @@ local function pillsStrip(parent: Frame, quality: string?, baseColor: Color3, ex
 	local layout = Kit.List(wrap, Enum.FillDirection.Horizontal, 5)
 	layout.VerticalAlignment = Enum.VerticalAlignment.Center
 
+	local tag = quality
+	if rarity then
+		fillPips(makePipRow(wrap, wrap.ZIndex, -1), rarity)
+		Kit.Pill({
+			Name = "RarityPill",
+			Text = rarity,
+			Font = Kit.FontHeavy,
+			Size = UDim2.fromOffset(0, 20),
+			LayoutOrder = 0,
+			Parent = wrap,
+		}, Kit.RarityColor(rarity))
+		if tag then
+			tag = qualityWithoutRarity(tag, rarity)
+		end
+	end
 	local nextIdx = 0
-	if quality and quality ~= "" then
+	if tag and tag ~= "" then
 		nextIdx += 1
-		addSinglePill(wrap, quality, baseColor, nextIdx)
+		-- The tag is a mutation / Colossal mark, not the rarity: a neutral Lagoon pill
+		-- unless the row has no rarity (then the row's own colour, as before).
+		addSinglePill(wrap, tag, if rarity then C.Lagoon else baseColor, nextIdx)
 	end
 	if extraPills then
 		for _, pill in extraPills do
@@ -1462,41 +1769,58 @@ end
 local function progressBar(parent: Frame, spec: Progress, fallbackColor: Color3, order: number)
 	local fillColor = spec.color or fallbackColor
 	local fraction = if spec.max > 0 then math.clamp(spec.current / spec.max, 0, 1) else 0
-	local bar = Kit.Frame({
+	local bar = Kit.ProgressBar({
 		Name = "ProgressBar",
-		BackgroundColor3 = Color3.fromRGB(12, 18, 30),
-		Size = UDim2.new(1, 0, 0, 18),
-		ClipsDescendants = true,
+		Size = UDim2.new(1, 0, 0, 20),
 		LayoutOrder = order,
 		Parent = parent,
-	})
-	Kit.Corner(bar, 5)
-	Kit.Stroke(bar, fillColor:Lerp(metal, 0.45), 1.3)
-
-	if fraction > 0 then
-		local fill = Kit.Frame({
-			Name = "Fill",
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			Size = UDim2.fromScale(fraction, 1),
-			ZIndex = 2,
-			Parent = bar,
-		})
-		Kit.Corner(fill, 4)
-		Kit.Gradient(fill, fillColor:Lerp(Color3.new(1, 1, 1), 0.2), fillColor:Lerp(dark, 0.35))
-	end
+	}, fillColor)
+	-- Cards are rebuilt when the value changes, so the bar starts at its value.
+	bar.set(fraction, true)
 
 	local label = Kit.Label({
 		Text = spec.label or `{spec.current}/{spec.max}`,
 		Font = Kit.FontHeavy,
-		TextSize = 11,
-		TextColor3 = Color3.new(1, 1, 1),
+		TextSize = CAPTION,
+		TextColor3 = cream,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		Size = UDim2.fromScale(1, 1),
-		ZIndex = 3,
-		Parent = bar,
+		ZIndex = bar.frame.ZIndex + 1,
+		Parent = bar.frame,
 	})
+	fitText(label, CAPTION)
 	Kit.TextStroke(label, dark, 1.2)
+end
+
+-- Which role paints an action. An explicit `role` wins. Otherwise it is read from the colour
+-- the row builder chose (legacy Kit.Theme colours now equal the tokens): Brass (Odds, Unlock)
+-- is secondary / info, so Lagoon. Anything else (Shoal "already done" toggles, a custom hue)
+-- is lip-painted in its own colour by Kit.ActionButton.
+local function actionRole(spec: Action): (Tokens.Role?, Color3?)
+	if spec.disabled == true then
+		return "Disabled", nil
+	end
+	if spec.role then
+		return spec.role, nil
+	end
+	local color = spec.color
+	if color == nil or color == C.Lagoon or color == C.Brass then
+		return "Lagoon", nil
+	elseif color == C.Sun then
+		return "Sun", nil
+	elseif color == C.Kelp then
+		return "Kelp", nil
+	elseif color == C.Coral then
+		return "Coral", nil
+	elseif color == C.Pearl then
+		return "Pearl", nil
+	elseif color == C.RobuxText or color == C.RobuxFace then
+		return "Robux", nil
+	elseif color == C.Driftwood then
+		return "Driftwood", nil
+	end
+	return nil, color
 end
 
 local function createActionButton(
@@ -1504,50 +1828,30 @@ local function createActionButton(
 	index: number,
 	spec: Action,
 	size: UDim2,
-	getAction: () -> Action?
+	getAction: () -> Action?,
+	compactHeight: number?
 ): TextButton
 	local isDisabled = spec.disabled == true
-	local tint = spec.color or theme.Accent
-	local isGold = (not isDisabled) and tint == theme.Gold
-	local button = Kit.Button({
+	local role: Tokens.Role?, hue: Color3? = actionRole(spec)
+	local props: { [string]: any } = {
 		Name = "Button" .. index,
 		Text = spec.text,
-		TextTransparency = 1,
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		TextSize = BUTTON_TEXT_MAX,
+		TextWrapped = false,
 		Interactable = not isDisabled,
-		AutoButtonColor = not isDisabled,
 		Size = size,
 		LayoutOrder = index,
 		Parent = parent,
-	})
-	Kit.Corner(button, 7)
-	if isDisabled then
-		Kit.Gradient(button, Color3.fromRGB(54, 62, 74), Color3.fromRGB(32, 38, 48))
-		Kit.Stroke(button, Color3.fromRGB(72, 82, 96), 1.3)
-	else
-		Kit.Gradient(
-			button,
-			tint:Lerp(Color3.new(1, 1, 1), 0.18),
-			tint:Lerp(if isGold then Color3.fromRGB(168, 96, 16) else dark, 0.48)
-		)
-		Kit.Stroke(button, if isGold then brass else tint:Lerp(Color3.new(1, 1, 1), 0.25), 1.5)
-		Kit.Gloss(button)
-		Kit.HoverScale(button, 1.04)
+	}
+	local button = if role
+		then Kit.RoleButton(props, role, compactHeight)
+		else Kit.ActionButton(props, hue, compactHeight)
+	fitText(button, BUTTON_TEXT_MAX)
+	local lipPadding = button:FindFirstChild("LipPadding")
+	if lipPadding and lipPadding:IsA("UIPadding") then
+		lipPadding.PaddingLeft = UDim.new(0, T.Space.XS)
+		lipPadding.PaddingRight = UDim.new(0, T.Space.XS)
 	end
-
-	local btnLabel = Kit.Label({
-		Text = spec.text,
-		Font = Kit.FontHeavy,
-		TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		TextColor3 = if isDisabled then Color3.fromRGB(154, 164, 178) else Color3.new(1, 1, 1),
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		TextWrapped = false,
-		Position = UDim2.fromOffset(4, 0),
-		Size = UDim2.new(1, -8, 1, 0),
-		Parent = button,
-	})
-	Kit.TextStroke(btnLabel, if isGold then goldStrokeColor else dark, 1.4)
 
 	button.Activated:Connect(function()
 		local action = getAction()
@@ -1558,7 +1862,65 @@ local function createActionButton(
 	return button
 end
 
+-- A row with nothing but a title is a section header (the Robux Store's "Membership",
+-- "Pond passes", ...).
+local function isSectionHeader(row: Row): boolean
+	local buttons = row.buttons
+	local pills = row.pills
+	return row.subtitle == nil
+		and (buttons == nil or #buttons == 0)
+		and (pills == nil or #pills == 0)
+		and row.preview == nil
+		and row.landmark == nil
+		and row.silhouette ~= true
+		and row.progress == nil
+		and row.rarity == nil
+		and (row.quality == nil or row.quality == "")
+		and (row.highlight == nil or row.highlight == "")
+		and (row.countBadge == nil or row.countBadge == "")
+end
+
+-- Section headers are flat Foam type over a thin Brass rule (trim), never a filled bar: a
+-- filled bar read as a disabled button.
+local function makeSectionHeader(view: View, row: Row, index: number): Card
+	local frame = Kit.Frame({
+		Name = "Row" .. index,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -8, 0, 32),
+		LayoutOrder = index,
+		Parent = view.list,
+	})
+	Kit.Label({
+		Name = "SectionTitle",
+		Text = row.title,
+		Font = Kit.FontHeavy,
+		TextSize = T.Text.Body,
+		TextColor3 = cream,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Bottom,
+		TextWrapped = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = UDim2.fromOffset(4, 0),
+		Size = UDim2.new(1, -8, 1, -7),
+		Parent = frame,
+	})
+	Kit.Frame({
+		Name = "Rule",
+		BackgroundColor3 = brass,
+		BackgroundTransparency = 0.25,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Size = UDim2.new(1, 0, 0, 2),
+		Active = false,
+		Parent = frame,
+	})
+	return { frame = frame, row = row, subtitleLabel = nil }
+end
+
 local function makeCard(view: View, row: Row, index: number): Card
+	if isSectionHeader(row) then
+		return makeSectionHeader(view, row, index)
+	end
 	local compact = Kit.IsCompact()
 	local side = view.tab == "Travel"
 	local sideWidth = 96
@@ -1567,56 +1929,71 @@ local function makeCard(view: View, row: Row, index: number): Card
 	local artSize = if view.tab == "Shop" then 76 else 60
 	local hasArt = row.preview ~= nil or row.landmark ~= nil or row.silhouette == true
 	local ink = row.color or metal
-	local isGoldCard = ink == theme.Gold or row.highlight ~= nil
+	local rarity: Rarity? = rowRarity(row)
+	local highlighted = row.highlight ~= nil and row.highlight ~= ""
+	-- Sun frames only rows whose own colour is Sun (Gold deals, claimables). A highlight
+	-- ("READY") speaks in the row's own accent, so prestige never borrows Gold's colour.
+	local isGoldCard = ink == C.Sun
+	local isRobux = ink == C.RobuxText
 
 	local frame = Kit.Frame({
 		Name = "Row" .. index,
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		Size = UDim2.new(1, -8, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = index,
 		Parent = view.list,
 	})
-	Kit.Corner(frame, 8)
-	Kit.Gradient(
-		frame,
-		if isGoldCard then Color3.fromRGB(64, 48, 22) else navy:Lerp(ink, 0.16),
-		if isGoldCard then Color3.fromRGB(28, 22, 14) else Color3.fromRGB(16, 22, 34)
-	)
-	Kit.Stroke(frame, if isGoldCard then theme.Gold else metal:Lerp(ink, 0.62), if isGoldCard then 2.4 else 2)
+	Kit.Corner(frame, T.Radius.M)
+	if rarity and not isGoldCard then
+		-- Rods and pond creatures: the rarity owns the frame.
+		paintFrame(frame, rarity, ink)
+	else
+		local top = if isGoldCard
+			then cardColor:Lerp(C.Sun, 0.3)
+			elseif isRobux then cardColor:Lerp(C.RobuxFace, 0.22)
+			else cardColor:Lerp(ink, 0.2)
+		local rim = if isGoldCard
+			then C.Sun
+			elseif isRobux then C.RobuxFace
+			elseif highlighted then ink:Lerp(WHITE, 0.2)
+			else metal:Lerp(ink, 0.6)
+		Kit.Gradient(frame, top, navy)
+		Kit.Stroke(frame, rim, if isGoldCard or highlighted then T.Stroke.Rim else 2)
+	end
 	Kit.Padding(frame, 12, 10)
 
-	-- Subtle rarity/accent left glow bar
+	-- Rarity / accent bar on the left edge
 	local accentBar = Kit.Frame({
 		Name = "AccentBar",
-		BackgroundColor3 = if row.highlight then theme.Gold else ink,
+		BackgroundColor3 = if isRobux then C.RobuxText else ink,
 		Position = UDim2.fromOffset(-7, 0),
 		Size = UDim2.new(0, 3, 1, 0),
 		Parent = frame,
 	})
 	Kit.Corner(accentBar, 2)
 
-	if row.highlight and row.highlight ~= "" then
+	if highlighted then
+		local ribbonColor = if ink == metal then C.Lagoon else ink
 		local ribbon = Kit.Label({
 			Name = "HighlightRibbon",
 			Text = row.highlight,
 			Font = Kit.FontHeavy,
-			TextSize = 10,
-			TextColor3 = Color3.fromRGB(48, 24, 4),
+			TextSize = CAPTION,
+			TextColor3 = textOn(ribbonColor),
 			TextXAlignment = Enum.TextXAlignment.Center,
 			TextWrapped = false,
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, 0, 0, -2),
-			Size = UDim2.fromOffset(0, 18),
+			Size = UDim2.fromOffset(0, 20),
 			AutomaticSize = Enum.AutomaticSize.X,
-			BackgroundColor3 = theme.Gold,
+			BackgroundColor3 = ribbonColor,
 			BackgroundTransparency = 0,
 			ZIndex = 6,
 			Parent = frame,
 		})
-		Kit.Corner(ribbon, 5)
-		Kit.Padding(ribbon, 7, 1)
-		Kit.Stroke(ribbon, Color3.fromRGB(255, 244, 186), 1.2)
+		Kit.Corner(ribbon, T.Radius.XS + 1)
+		Kit.Padding(ribbon, 8, 1)
 	end
 
 	local card: Card = { frame = frame, row = row, subtitleLabel = nil }
@@ -1643,15 +2020,15 @@ local function makeCard(view: View, row: Row, index: number): Card
 		Parent = content,
 	})
 	Kit.List(copy, Enum.FillDirection.Vertical, 5)
-	line(copy, row.title, ink:Lerp(Color3.new(1, 1, 1), 0.45), 17, 1, Kit.FontHeavy, 1.5)
-	if row.quality or (row.pills and #row.pills > 0) then
-		pillsStrip(copy, row.quality, ink, row.pills, 2)
+	line(copy, row.title, ink:Lerp(WHITE, 0.45), T.Text.Body, 1, Kit.FontHeavy, 1.5)
+	if rarity or row.quality or (row.pills and #row.pills > 0) then
+		pillsStrip(copy, row.quality, ink, row.pills, 2, rarity)
 	end
 	if row.progress then
 		progressBar(copy, row.progress, ink, 3)
 	end
 	if row.subtitle then
-		card.subtitleLabel = line(copy, row.subtitle, subtitleColor, 13, 4, Kit.FontBody, nil)
+		card.subtitleLabel = line(copy, row.subtitle, subtitleColor, CAPTION, 4, Kit.FontBody, nil)
 	end
 
 	if #actions > 0 then
@@ -1674,7 +2051,7 @@ local function makeCard(view: View, row: Row, index: number): Card
 			createActionButton(buttons, i, spec, btnSize, function(): Action?
 				local current = card.row.buttons
 				return if current then current[i] else nil
-			end)
+			end, height)
 		end
 	end
 	return card
@@ -1713,17 +2090,19 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 	clearFeaturedCard(card)
 
 	local compact = Kit.IsCompact()
-	local featuredHeight = if compact then 100 else 116
+	local layout = layoutFor(compact)
+	local featuredHeight = layout.featuredHeight
+	local featuredPad = layout.featuredPad
 	card.Size = UDim2.new(1, 0, 0, featuredHeight)
 
 	if not selectedRow then
-		Kit.Gradient(card, Color3.fromRGB(24, 34, 52), dark)
-		Kit.Stroke(card, metal, 2)
+		Kit.Gradient(card, wellColor, navy:Lerp(dark, 0.3))
+		Kit.Stroke(card, wellRim, 2)
 		local emptyLabel = Kit.Label({
 			Name = "EmptyLabel",
 			Text = emptyMsg,
 			Font = Kit.FontBody,
-			TextSize = 14,
+			TextSize = CAPTION,
 			TextColor3 = subtitleColor,
 			TextXAlignment = Enum.TextXAlignment.Center,
 			Position = UDim2.fromOffset(18, 0),
@@ -1734,10 +2113,13 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 		return
 	end
 
+	-- The featured card is the loudest rarity surface: tint ~45% at the top, rarity rim,
+	-- prismatic for Mythic; the pips and the rarity-name pill sit below the name.
 	local ink = selectedRow.color or metal
-	Kit.Gradient(card, navy:Lerp(ink, 0.22), Color3.fromRGB(14, 20, 32))
-	Kit.Stroke(card, metal:Lerp(ink, 0.72), 2)
-	Kit.Padding(card, 10, 8)
+	local rarity: Rarity? = rowRarity(selectedRow)
+	paintFrame(card, rarity, ink, 0.45)
+	-- Phones: a little less vertical padding so two 46 px action rows fit the card.
+	Kit.Padding(card, 10, featuredPad)
 
 	local accentBar = Kit.Frame({
 		Name = "AccentBar",
@@ -1754,9 +2136,9 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 		"Art",
 		UDim2.new(0, 2, 0.5, 0),
 		UDim2.fromOffset(artSize, artSize),
-		ink:Lerp(Color3.fromRGB(48, 66, 86), 0.52),
-		dark,
-		ink:Lerp(Color3.new(1, 1, 1), 0.25),
+		wellColor:Lerp(ink, 0.4),
+		dark:Lerp(wellColor, 0.3),
+		ink:Lerp(WHITE, 0.25),
 		2
 	)
 	housing.AnchorPoint = Vector2.new(0, 0.5)
@@ -1766,12 +2148,16 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 		art.Position = UDim2.fromOffset(3, 3)
 		art.Size = UDim2.new(1, -6, 1, -6)
 		art.Parent = housing
-		ModelPreview.SetSpin(art, true)
+		-- The one living portrait in the backpack (still under reduced motion).
+		ModelPreview.SetSpin(art, not Kit.ReducedMotion())
 	end
 
 	local actions: { Action } = selectedRow.buttons or {}
-	local useTwoCol = #actions >= 4
-	local buttonWidth = if useTwoCol then (if compact then 188 else 216) else 112
+	-- Phones: two columns from three actions up, so every button gets a full 46 px row
+	-- (three stacked rows would not fit the card).
+	local useTwoCol = #actions >= 4 or (compact and #actions >= 3)
+	-- 216 wide on phones too, so "Sell 1.14M Gold" fits a half-width button at the floor.
+	local buttonWidth = if useTwoCol then 216 else 112
 	local leftOffset = artSize + 14
 	local rightReserve = if #actions > 0 then buttonWidth + 10 else 0
 
@@ -1790,17 +2176,18 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 		Text = selectedRow.title,
 		Font = Kit.FontHeavy,
 		TextSize = if compact then 18 else 21,
-		TextColor3 = ink:Lerp(Color3.new(1, 1, 1), 0.55),
+		TextColor3 = ink:Lerp(WHITE, 0.55),
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		TextWrapped = false,
 		Size = UDim2.new(1, 0, 0, if compact then 20 else 23),
 		LayoutOrder = 1,
 		Parent = details,
 	})
+	fitText(nameLabel, if compact then 18 else 21)
 	Kit.TextStroke(nameLabel, dark, 1.6)
 
-	if selectedRow.quality or (selectedRow.pills and #selectedRow.pills > 0) then
-		pillsStrip(details, selectedRow.quality, ink, selectedRow.pills, 2)
+	if rarity or selectedRow.quality or (selectedRow.pills and #selectedRow.pills > 0) then
+		pillsStrip(details, selectedRow.quality, ink, selectedRow.pills, 2, rarity)
 	end
 
 	-- Weight + bright gold +X.X/s income line
@@ -1821,8 +2208,8 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 				Name = "WeightLabel",
 				Text = weightPart,
 				Font = Kit.Font,
-				TextSize = 14,
-				TextColor3 = slotTagColor,
+				TextSize = CAPTION,
+				TextColor3 = cream,
 				TextWrapped = false,
 				Size = UDim2.fromOffset(0, 18),
 				AutomaticSize = Enum.AutomaticSize.X,
@@ -1833,8 +2220,8 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 				Name = "IncomeLabel",
 				Text = ratePart,
 				Font = Kit.Font,
-				TextSize = 14,
-				TextColor3 = theme.Gold,
+				TextSize = CAPTION,
+				TextColor3 = C.Sun, -- Gold income: Sun's one job
 				TextWrapped = false,
 				Size = UDim2.fromOffset(0, 18),
 				AutomaticSize = Enum.AutomaticSize.X,
@@ -1843,7 +2230,7 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 			})
 			Kit.TextStroke(incomeLabel, dark, 1.2)
 		else
-			line(details, selectedRow.subtitle, subtitleColor, 14, 3, Kit.Font, nil)
+			line(details, selectedRow.subtitle, subtitleColor, CAPTION, 3, Kit.Font, nil)
 		end
 	end
 
@@ -1853,22 +2240,26 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 			Name = "ContextNote",
 			Text = selectedRow.contextNote,
 			Font = Kit.Font,
-			TextSize = 12,
-			TextColor3 = selectedRow.contextColor or theme.Good,
+			TextSize = CAPTION,
+			TextColor3 = selectedRow.contextColor or C.Kelp,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 			TextWrapped = false,
-			Size = UDim2.new(1, 0, 0, 16),
+			Size = UDim2.new(1, 0, 0, 17),
 			LayoutOrder = 4,
 			Parent = details,
 		})
+		fitText(ctxLabel, CAPTION)
 		Kit.TextStroke(ctxLabel, dark, 1.1)
 	end
 
 	if #actions > 0 then
 		local gap = 5
+		local innerHeight = featuredHeight - featuredPad * 2
+		-- Never under the 46 px phone floor (the card is sized for two such rows).
+		local minHeight = if compact then Kit.Compact.ButtonHeight else 0
 		if useTwoCol then
 			local rowCount = math.ceil(#actions / 2)
-			local btnHeight = math.floor((featuredHeight - 16 - gap * (rowCount - 1)) / rowCount)
+			local btnHeight = math.max(minHeight, math.floor((innerHeight - gap * (rowCount - 1)) / rowCount))
 			local colWidth = math.floor((buttonWidth - gap) / 2)
 			local buttons = Kit.Frame({
 				Name = "Buttons",
@@ -1889,10 +2280,10 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 					local current = view.featuredRow
 					local currentButtons = if current then current.buttons else nil
 					return if currentButtons then currentButtons[i] else nil
-				end)
+				end, btnHeight)
 			end
 		else
-			local btnHeight = math.floor((featuredHeight - 16 - gap * (#actions - 1)) / #actions)
+			local btnHeight = math.max(minHeight, math.floor((innerHeight - gap * (#actions - 1)) / #actions))
 			local buttons = Kit.Frame({
 				Name = "Buttons",
 				BackgroundTransparency = 1,
@@ -1908,16 +2299,56 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 					local current = view.featuredRow
 					local currentButtons = if current then current.buttons else nil
 					return if currentButtons then currentButtons[i] else nil
-				end)
+				end, btnHeight)
 			end
 		end
 	end
 end
 
+-- Selection is a 3 px Foam ring outside the slot's rarity rim plus a 2 px Ink line just
+-- inside the slot, so the rarity rim (Mythic's prismatic one included) stays visible between
+-- them and selection never reads as another rarity or as Gold. Built lazily: only slots that
+-- were ever selected own one. The grid's 6 px padding and 8 px gaps leave room for it.
+local SELECT_RIM_GAP = T.Stroke.Rim + 0.5 -- the thickest rarity rim (tier 5+)
 local function updateSlotSelectionVisual(slot: FishSlot, selected: boolean)
-	local ink = slot.row.color or metal
-	slot.stroke.Color = if selected then theme.Gold else ink
-	slot.stroke.Thickness = if selected then 3 else 1.8
+	local ring = slot.selectRing
+	if not selected then
+		if ring then
+			ring.Visible = false
+		end
+		return
+	end
+	if not ring then
+		local created = Kit.Frame({
+			Name = "SelectRing",
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.new(1, SELECT_RIM_GAP * 2, 1, SELECT_RIM_GAP * 2),
+			ZIndex = slot.button.ZIndex + 5,
+			Active = false,
+			Parent = slot.button,
+		})
+		Kit.Corner(created, T.Radius.S + SELECT_RIM_GAP)
+		local outer = Kit.Stroke(created, cream, 3)
+		outer.BorderStrokePosition = Enum.BorderStrokePosition.Outer
+		local innerLine = Kit.Frame({
+			Name = "InnerLine",
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.new(1, -SELECT_RIM_GAP * 2, 1, -SELECT_RIM_GAP * 2),
+			ZIndex = created.ZIndex,
+			Active = false,
+			Parent = created,
+		})
+		Kit.Corner(innerLine, T.Radius.S)
+		local inner = Kit.Stroke(innerLine, dark, 2)
+		inner.BorderStrokePosition = Enum.BorderStrokePosition.Inner
+		slot.selectRing = created
+		ring = created
+	end
+	(ring :: Frame).Visible = true
 end
 
 local function buildBackpackSignature(rows: { Row }, selectedUid: string?, totalSlots: number, compact: boolean): string
@@ -1932,88 +2363,139 @@ local function buildBackpackSignature(rows: { Row }, selectedUid: string?, total
 	return table.concat(parts, ";")
 end
 
+-- A grid slot is a square rarity card: tinted top, rarity rim, a tier-initial chip top-left
+-- with the pips under it, badge (HELD / Colossal star) top-right with the lock below it,
+-- weight along the bottom. Only rims and the selection ring are stroked: a 30-slot grid must
+-- not spend the HUD's UIStroke budget. Pips are big enough to count (7 px, 8 on phones), and
+-- sit on their own line so six Mythic pips never run under a HELD badge.
+local SLOT_PIP_SIZE = 7
+local SLOT_PIP_SIZE_COMPACT = 8
+local SLOT_MARK_TOP = 3
+local SLOT_TIER_HEIGHT = 18
+-- Second line of top-corner marks (the lock moves here under a HELD / Colossal badge).
+local SLOT_SECOND_LINE = SLOT_MARK_TOP + SLOT_TIER_HEIGHT + 2
+-- Pips sit centred at the bottom, just above the weight tag, so the middle of the slot
+-- stays clear for the creature model (under the tier chip they covered its head).
+local SLOT_PIPS_BOTTOM = 2 + 16 + 1
+
+local function slotPipSize(): number
+	return if Kit.IsCompact() then SLOT_PIP_SIZE_COMPACT else SLOT_PIP_SIZE
+end
+
 local function makeFishSlot(view: View, index: number, row: Row): FishSlot
-	local ink = row.color or metal
 	local slotBtn = Kit.Button({
 		Name = "Slot" .. index,
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		AutoButtonColor = false,
 		LayoutOrder = index,
 		Parent = view.backpackGrid,
 	})
-	Kit.Corner(slotBtn, 7)
-	local gradient = Kit.Gradient(slotBtn, navy:Lerp(ink, 0.22), dark)
-	local stroke = Kit.Stroke(slotBtn, ink, 1.8)
 	Kit.HoverScale(slotBtn, 1.05)
 
 	local tagLabel = Kit.Label({
 		Name = "WeightTag",
 		Text = row.tag or "",
-		Font = Kit.Font,
-		TextSize = 11,
-		TextColor3 = slotTagColor,
+		Font = Kit.FontHeavy,
+		TextSize = CAPTION,
+		TextColor3 = cream,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		TextTruncate = Enum.TextTruncate.AtEnd,
 		TextWrapped = false,
 		AnchorPoint = Vector2.new(0.5, 1),
 		Position = UDim2.new(0.5, 0, 1, -2),
-		Size = UDim2.new(1, -6, 0, 15),
+		Size = UDim2.new(1, -6, 0, 16),
 		ZIndex = slotBtn.ZIndex + 2,
 		Parent = slotBtn,
 	})
-	Kit.TextStroke(tagLabel, dark, 1.1)
+	fitText(tagLabel, CAPTION)
+
+	-- Tier initial (C / U / R / E / L / M) on a small Ink chip, so rarity reads by name too.
+	local tierLabel = Kit.Label({
+		Name = "TierInitial",
+		Text = "",
+		Font = Kit.FontHeavy,
+		TextSize = CAPTION,
+		TextColor3 = cream,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
+		Position = UDim2.fromOffset(3, SLOT_MARK_TOP),
+		Size = UDim2.fromOffset(SLOT_TIER_HEIGHT, SLOT_TIER_HEIGHT),
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundColor3 = C.Ink,
+		BackgroundTransparency = 0.15,
+		Visible = false,
+		ZIndex = slotBtn.ZIndex + 3,
+		Parent = slotBtn,
+	})
+	local tierCorner = Instance.new("UICorner")
+	tierCorner.CornerRadius = UDim.new(0, T.Radius.XS + 1)
+	tierCorner.Parent = tierLabel
+	Kit.Padding(tierLabel, 4, 0)
+
+	local pipSize = slotPipSize()
+	local pips = makePipRow(slotBtn, slotBtn.ZIndex + 3)
+	pips.AnchorPoint = Vector2.new(0.5, 1)
+	pips.Position = UDim2.new(0.5, 0, 1, -SLOT_PIPS_BOTTOM)
+	pips.Size = UDim2.fromOffset(0, pipSize + 7)
+	local pipPadding = pips:FindFirstChildOfClass("UIPadding")
+	if pipPadding then
+		pipPadding.PaddingLeft = UDim.new(0, 4)
+		pipPadding.PaddingRight = UDim.new(0, 4)
+	end
 
 	local badgeLabel = Kit.Label({
 		Name = "Badge",
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = 10,
-		TextColor3 = Color3.new(1, 1, 1),
+		TextSize = CAPTION,
+		TextColor3 = cream,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.new(1, -3, 0, 3),
-		Size = UDim2.fromOffset(0, 14),
+		Size = UDim2.fromOffset(0, 18),
 		AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundTransparency = 0.1,
+		BackgroundTransparency = 0,
 		Visible = false,
 		ZIndex = slotBtn.ZIndex + 3,
 		Parent = slotBtn,
 	})
-	Kit.Corner(badgeLabel, 4)
-	Kit.Padding(badgeLabel, 4, 0)
-	Kit.TextStroke(badgeLabel, dark, 1.1)
+	local badgeCorner = Instance.new("UICorner")
+	badgeCorner.CornerRadius = UDim.new(0.5, 0)
+	badgeCorner.Parent = badgeLabel
+	Kit.Padding(badgeLabel, 5, 0)
 
+	-- A lock icon, not the word: the emoji stands in until the icon sheet (Config/UiAssets) lands.
 	local lockBadge = Kit.Label({
 		Name = "LockBadge",
-		Text = "LOCK",
+		Text = "🔒",
 		Font = Kit.FontHeavy,
-		TextSize = 9,
-		TextColor3 = theme.Gold,
+		TextSize = CAPTION,
+		TextColor3 = cream,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
-		Position = UDim2.fromOffset(3, 3),
-		Size = UDim2.fromOffset(0, 14),
-		AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundColor3 = Color3.fromRGB(68, 46, 10),
-		BackgroundTransparency = 0.08,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -3, 0, 3),
+		Size = UDim2.fromOffset(18, 18),
+		BackgroundColor3 = dark,
+		BackgroundTransparency = 0.2,
 		Visible = false,
 		ZIndex = slotBtn.ZIndex + 3,
 		Parent = slotBtn,
 	})
-	Kit.Corner(lockBadge, 4)
-	Kit.Padding(lockBadge, 4, 0)
-	Kit.Stroke(lockBadge, theme.Gold, 1)
-	Kit.TextStroke(lockBadge, dark, 1)
+	local lockCorner = Instance.new("UICorner")
+	lockCorner.CornerRadius = UDim.new(0.5, 0)
+	lockCorner.Parent = lockBadge
 
 	local slot: FishSlot = {
 		button = slotBtn,
-		gradient = gradient,
-		stroke = stroke,
 		tagLabel = tagLabel,
 		badgeLabel = badgeLabel,
 		lockBadge = lockBadge,
+		tierLabel = tierLabel,
+		pips = pips,
+		pipRarity = "",
+		selectRing = nil,
 		preview = nil,
 		previewKey = "",
 		row = row,
@@ -2036,12 +2518,21 @@ end
 local function updateFishSlot(slot: FishSlot, index: number, row: Row, selectedUid: string?)
 	slot.row = row
 	slot.button.LayoutOrder = index
-	local ink = row.color or metal
-	slot.gradient.Color = ColorSequence.new(navy:Lerp(ink, 0.22), dark)
+	local rarity: Rarity? = rowRarity(row)
+	paintFrame(slot.button, rarity, row.color or metal, 0.4)
+	local rarityKey = rarity or ""
+	if slot.pipRarity ~= rarityKey then
+		slot.pipRarity = rarityKey
+		fillPips(slot.pips, rarity, slotPipSize())
+		slot.tierLabel.Visible = rarity ~= nil
+		if rarity then
+			slot.tierLabel.Text = string.sub(rarity, 1, 1)
+			slot.tierLabel.TextColor3 = Kit.RarityColor(rarity):Lerp(WHITE, 0.2)
+		end
+	end
 	updateSlotSelectionVisual(slot, row.uid ~= nil and row.uid == selectedUid)
 
 	slot.tagLabel.Text = row.tag or ""
-	slot.lockBadge.Visible = row.locked == true
 
 	local key = specKey(row.preview)
 	if slot.previewKey ~= key then
@@ -2060,39 +2551,38 @@ local function updateFishSlot(slot: FishSlot, index: number, row: Row, selectedU
 	end
 
 	local badge = row.badge
-	if badge and badge ~= "" then
+	local hasBadge = badge ~= nil and badge ~= ""
+	if badge and hasBadge then
 		slot.badgeLabel.Visible = true
 		slot.badgeLabel.Text = badge
-		if badge == "HELD" then
-			slot.badgeLabel.BackgroundTransparency = 0.08
-			slot.badgeLabel.BackgroundColor3 = skyBadgeBg
-			slot.badgeLabel.TextColor3 = Color3.new(1, 1, 1)
-		else
-			slot.badgeLabel.BackgroundTransparency = 0.15
-			slot.badgeLabel.BackgroundColor3 = Color3.fromRGB(58, 42, 12)
-			slot.badgeLabel.TextColor3 = theme.Gold
-		end
+		-- HELD is a state (Lagoon); the Colossal star takes the Index's Colossal colour
+		-- (Sun means Gold and nothing else).
+		local fill = if badge == "HELD" then C.Lagoon else MutationIndex.ColossalColor
+		slot.badgeLabel.BackgroundColor3 = fill
+		slot.badgeLabel.TextColor3 = textOn(fill)
 	else
 		slot.badgeLabel.Visible = false
 	end
+	slot.lockBadge.Visible = row.locked == true
+	slot.lockBadge.Position = UDim2.new(1, -3, 0, if hasBadge then SLOT_SECOND_LINE else SLOT_MARK_TOP)
 end
 
 local function makeEmptySlot(parent: Instance, slotNumber: number): Frame
+	-- Empty wells are Deep with no stroke (they outnumber the fish early on).
 	local well = Kit.Frame({
 		Name = "EmptySlot" .. slotNumber,
-		BackgroundColor3 = emptyWellBg,
+		BackgroundColor3 = wellColor,
 		LayoutOrder = slotNumber,
 		Parent = parent,
 	})
-	Kit.Corner(well, 7)
-	Kit.Stroke(well, emptyWellStroke, 1)
+	Kit.Corner(well, T.Radius.S)
 
 	Kit.Label({
 		Name = "SlotIndex",
 		Text = tostring(slotNumber),
 		Font = Kit.Font,
-		TextSize = 11,
-		TextColor3 = Color3.fromRGB(52, 70, 94),
+		TextSize = CAPTION,
+		TextColor3 = wellColor:Lerp(subtitleColor, 0.3),
 		TextXAlignment = Enum.TextXAlignment.Center,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
@@ -2104,17 +2594,27 @@ end
 
 local function renderBackpack(view: View, rows: { Row }, capacity: number?)
 	local compact = Kit.IsCompact()
-	local featuredHeight = if compact then 100 else 116
-	local controlsHeight = if compact then 84 else 108
+	local layout = layoutFor(compact)
+	local featuredHeight = layout.featuredHeight
+	-- Phones: one 54 px control row (46 px controls; the filter chips drop down over the
+	-- grid) so the grid keeps a full row of fish on an iPhone 7 (see layoutFor).
+	local controlsHeight = layout.controlsHeight
 	view.featuredCard.Size = UDim2.new(1, 0, 0, featuredHeight)
+	-- Phones: the backpack takes the footer strip (hidden in Render) for more grid.
+	view.backpackView.Position = UDim2.fromOffset(20, layout.backpackTop)
+	view.backpackView.Size = UDim2.new(1, -40, 1, -(layout.backpackTop + layout.backpackBottom))
 	local bar = view.backpackView:FindFirstChild("SortFilterBar")
 	if bar and bar:IsA("Frame") then
 		bar.Position = UDim2.fromOffset(0, featuredHeight + 6)
 		bar.Size = UDim2.new(1, 0, 0, controlsHeight)
 	end
+	if view.filterToggle then
+		view.filterRow.Position = UDim2.fromOffset(0, featuredHeight + 6 + controlsHeight + 2)
+	end
 	view.backpackGrid.Position = UDim2.fromOffset(0, featuredHeight + controlsHeight + 12)
 	view.backpackGrid.Size = UDim2.new(1, 0, 1, -(featuredHeight + controlsHeight + 12))
-	view.gridLayout.CellSize = if compact then UDim2.new(1 / 5, -6, 0, 68) else UDim2.new(1 / 6, -6, 0, 74)
+	view.gridLayout.CellSize = UDim2.new(if compact then 1 / 5 else 1 / 6, -layout.cellGap, 0, layout.cellHeight)
+	view.gridLayout.CellPadding = UDim2.fromOffset(layout.cellGap, layout.cellGap)
 
 	local fishRows: { Row } = {}
 	for _, row in rows do
@@ -2222,15 +2722,16 @@ type IndexData = {
 
 local INDEX_SECTION_ORDER = 2 -- right below the HUD's Fish Index header card
 local GRID_ROW_HEIGHT = 34
-local GRID_CHIP_WIDTH = 40
+local GRID_CHIP_WIDTH = 38 -- "VOID" at the 14 px caption floor
 local GRID_NAME_WIDTH = 128
 local GRID_GAP = 4
-local PICKER_BUTTON_WIDTH = 108
+local PICKER_BUTTON_WIDTH = 140 -- two lines of a long species name at the 14 px floor
 -- The phone picker stacks species in this many rows and scrolls sideways, so a 24-30
 -- species roster stays about 12-15 buttons wide instead of 24-30.
 local PICKER_ROWS = 2
-local SEASON_COLOR = Color3.fromRGB(150, 236, 190)
-local OFF_SEASON_COLOR = Color3.fromRGB(150, 160, 178)
+-- Seasonal countdown colours, dark enough to read on the logbook paper.
+local SEASON_COLOR = C.KelpDark
+local OFF_SEASON_COLOR = paperSubText
 
 -- Server clock (UTC epoch seconds): the same time base Creatures.RollSpecies uses.
 local function serverNow(): number
@@ -2297,9 +2798,10 @@ local function indexSignature(data: IndexData, compact: boolean, selected: strin
 	return table.concat(parts, "|")
 end
 
-local function tierColor(rank: number): Color3
+-- A tier's colour as ink on the logbook paper (paper rim when the species has no tier yet).
+local function tierInk(rank: number): Color3
 	local tier = MutationIndex.GetTier(rank)
-	return if tier then tier.color else metal
+	return if tier then onPaper(tier.color) else paperRim
 end
 
 local function speciesLabel(entry: IndexEntry): string
@@ -2310,18 +2812,19 @@ end
 local function indexChip(parent: Instance, text: string, color: Color3, filled: boolean, size: UDim2, order: number)
 	local chip = Kit.Frame({
 		Name = "Chip_" .. order,
-		BackgroundColor3 = if filled then color else emptyWellBg,
+		BackgroundColor3 = if filled then color else paperWell,
 		Size = size,
 		LayoutOrder = order,
 		Parent = parent,
 	})
-	Kit.Corner(chip, 5)
-	Kit.Stroke(chip, if filled then color:Lerp(Color3.new(1, 1, 1), 0.4) else emptyWellStroke, 1.2)
+	-- No stroke: up to 30 rows x 7 chips would blow the UIStroke budget, and a filled chip
+	-- (its mutation colour) already stands off the paper.
+	Kit.Corner(chip, T.Radius.XS + 1)
 	Kit.Label({
 		Text = if filled then text else "?",
 		Font = Kit.FontHeavy,
-		TextSize = 11,
-		TextColor3 = if filled then dark else emptyWellStroke:Lerp(Color3.new(1, 1, 1), 0.35),
+		TextSize = CAPTION,
+		TextColor3 = if filled then textOn(color) else paperWell:Lerp(paperText, 0.45),
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		Size = UDim2.fromScale(1, 1),
@@ -2335,18 +2838,17 @@ local function medal(parent: Instance, rank: number, size: number, order: number
 		Name = "Tier",
 		Text = if tier then string.sub(tier.name, 1, 1) else "-",
 		Font = Kit.FontHeavy,
-		TextSize = 13,
-		TextColor3 = if tier then dark else subtitleColor,
+		TextSize = CAPTION,
+		TextColor3 = if tier then textOn(tier.color) else paperSubText,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		BackgroundTransparency = 0,
-		BackgroundColor3 = if tier then tier.color else emptyWellBg,
+		BackgroundColor3 = if tier then tier.color else paperWell,
 		Size = UDim2.fromOffset(size, size),
 		LayoutOrder = order,
 		Parent = parent,
 	})
 	Kit.Corner(badge, size // 2)
-	Kit.Stroke(badge, if tier then tier.color:Lerp(Color3.new(1, 1, 1), 0.4) else emptyWellStroke, 1.2)
 end
 
 local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean, order: number)
@@ -2356,43 +2858,35 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 	end
 	local card = Kit.Frame({
 		Name = "Detail_" .. entry.id,
-		BackgroundColor3 = Color3.fromRGB(14, 21, 33),
+		BackgroundColor3 = paperRow,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = order,
 		Parent = parent,
 	})
-	Kit.Corner(card, 7)
-	Kit.Stroke(card, tierColor(entry.tier), 1.6)
+	Kit.Corner(card, T.Radius.S)
+	Kit.Stroke(card, tierInk(entry.tier), 1.6)
 	Kit.Padding(card, 10, 8)
 	Kit.List(card, Enum.FillDirection.Vertical, 5)
 
 	local tier = MutationIndex.GetTier(entry.tier)
 	local rarityColor = Rarities.Get(species.rarity).color
 	local tierText = if tier then tier.name .. " tier" else "No tier yet"
-	line(
-		card,
-		`{speciesLabel(entry)}  [{species.rarity}]  {tierText}`,
-		rarityColor:Lerp(Color3.new(1, 1, 1), 0.45),
-		15,
-		1,
-		Kit.FontHeavy,
-		1.2
-	)
+	line(card, `{speciesLabel(entry)}  [{species.rarity}]  {tierText}`, onPaper(rarityColor), 16, 1, Kit.FontHeavy, nil)
 	local stats = "Not discovered yet. The conditions below show where to look."
 	if entry.discovered then
 		local best = if entry.best > 0 then Format.Weight(entry.best) else "-"
 		local colossalText = if entry.colossal then " · Colossal" else ""
 		stats = `Caught {entry.count} · Best {best} · {entry.cells}/{MutationIndex.CellCount} variants{colossalText}`
 	end
-	line(card, stats, subtitleColor, 13, 2, Kit.FontBody, nil)
+	line(card, stats, paperSubText, CAPTION, 2, Kit.FontBody, nil)
 	local season = Seasons.GetStatus(entry.id, serverNow())
 	if season then
 		line(
 			card,
 			`Seasonal · {seasonText(entry.id)}`,
 			if season.inSeason then SEASON_COLOR else OFF_SEASON_COLOR,
-			13,
+			CAPTION,
 			3,
 			Kit.Font,
 			nil
@@ -2405,14 +2899,14 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 		line(
 			card,
 			`Next: {nextTier.name} at {nextTier.cells} variants (+{Format.Percent(gained)} permanent Luck)`,
-			nextTier.color,
-			13,
+			onPaper(nextTier.color),
+			CAPTION,
 			4,
 			Kit.Font,
 			nil
 		)
 	else
-		line(card, "Row complete!", theme.Gold, 13, 4, Kit.Font, nil)
+		line(card, "Row complete!", C.KelpDark, CAPTION, 4, Kit.Font, nil)
 	end
 
 	if compact then
@@ -2436,19 +2930,19 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 		indexChip(chips, "COLOSSAL", MutationIndex.ColossalColor, entry.colossal, UDim2.new(), #MutationIndex.Cells + 1)
 	end
 
-	line(card, "HOW TO CATCH", brass, 12, 6, Kit.FontHeavy, nil)
+	line(card, "HOW TO CATCH", woodDark, CAPTION, 6, Kit.FontHeavy, nil)
 	for i, condition in MutationIndex.GetConditions(entry.id, serverNow()) do
-		line(card, `{condition.label}: {condition.text}`, subtitleColor, 12, 6 + i, Kit.FontBody, nil)
+		line(card, `{condition.label}: {condition.text}`, paperSubText, CAPTION, 6 + i, Kit.FontBody, nil)
 	end
-	line(card, "VARIANTS", brass, 12, 20, Kit.FontHeavy, nil)
+	line(card, "VARIANTS", woodDark, CAPTION, 20, Kit.FontHeavy, nil)
 	for i, cell in MutationIndex.Cells do
 		local have = entry.mutations[cell.id] == true
 		local mark = if have then "✓" else "·"
 		line(
 			card,
 			`{mark} {Mutations.Get(cell.id).name}: {MutationIndex.GetCellHint(entry.id, cell.id)}`,
-			if have then cell.color else subtitleColor,
-			12,
+			if have then onPaper(cell.color) else paperSubText,
+			CAPTION,
 			20 + i,
 			Kit.FontBody,
 			nil
@@ -2457,8 +2951,8 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 	line(
 		card,
 		`{if entry.colossal then "✓" else "·"} Colossal: any catch can roll one (counts toward titles)`,
-		if entry.colossal then MutationIndex.ColossalColor else subtitleColor,
-		12,
+		if entry.colossal then onPaper(MutationIndex.ColossalColor) else paperSubText,
+		CAPTION,
 		40,
 		Kit.FontBody,
 		nil
@@ -2483,12 +2977,17 @@ local function gridRow(view: View, parent: Instance, entry: IndexEntry, order: n
 	local button = Kit.Button({
 		Name = "Species_" .. entry.id,
 		Text = "",
-		BackgroundColor3 = if selected then navy:Lerp(brass, 0.22) else Color3.fromRGB(18, 27, 41),
+		BackgroundColor3 = if selected then C.Lagoon:Lerp(paper, 0.7) else paperRow,
 		Size = UDim2.new(1, 0, 0, GRID_ROW_HEIGHT),
 		LayoutOrder = order,
 		Parent = parent,
 	})
-	Kit.Stroke(button, if selected then brass else metal:Lerp(tierColor(entry.tier), 0.5), if selected then 2 else 1)
+	-- Selection is navigation (Lagoon); Brass stays trim only.
+	Kit.Stroke(
+		button,
+		if selected then C.LagoonDark else paperRim:Lerp(tierInk(entry.tier), 0.4),
+		if selected then 2 else 1
+	)
 	Kit.Padding(button, 6, 4)
 	local layout = Kit.List(button, Enum.FillDirection.Horizontal, GRID_GAP)
 	layout.VerticalAlignment = Enum.VerticalAlignment.Center
@@ -2498,8 +2997,8 @@ local function gridRow(view: View, parent: Instance, entry: IndexEntry, order: n
 		Name = "Name",
 		Text = speciesLabel(entry),
 		Font = Kit.Font,
-		TextSize = 13,
-		TextColor3 = Rarities.Get(species.rarity).color:Lerp(Color3.new(1, 1, 1), 0.4),
+		TextSize = CAPTION,
+		TextColor3 = onPaper(Rarities.Get(species.rarity).color),
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Size = UDim2.new(0, GRID_NAME_WIDTH, 1, 0),
@@ -2523,8 +3022,8 @@ local function gridRow(view: View, parent: Instance, entry: IndexEntry, order: n
 		Name = "Best",
 		Text = bestText,
 		Font = Kit.FontBody,
-		TextSize = 12,
-		TextColor3 = if season then (if season.inSeason then SEASON_COLOR else OFF_SEASON_COLOR) else subtitleColor,
+		TextSize = CAPTION,
+		TextColor3 = if season then (if season.inSeason then SEASON_COLOR else OFF_SEASON_COLOR) else paperSubText,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		TextWrapped = false,
 		Size = UDim2.new(1, -fixedWidth, 1, 0),
@@ -2549,15 +3048,16 @@ local function pickerButton(view: View, parent: Instance, entry: IndexEntry, ord
 		Name = "Pick_" .. entry.id,
 		Text = `{speciesLabel(entry)}\n{progress}`,
 		Font = Kit.Font,
-		TextSize = 12,
+		TextSize = CAPTION,
 		TextWrapped = true,
-		TextColor3 = if selected then cream elseif season and season.inSeason then SEASON_COLOR else subtitleColor,
-		BackgroundColor3 = if selected then navy:Lerp(brass, 0.3) else Color3.fromRGB(18, 27, 41),
+		TextColor3 = if season and season.inSeason and not selected then SEASON_COLOR else paperText,
+		BackgroundColor3 = if selected then C.Lagoon:Lerp(paper, 0.7) else paperRow,
 		Size = UDim2.fromOffset(PICKER_BUTTON_WIDTH, Kit.Compact.ButtonHeight),
 		LayoutOrder = order,
 		Parent = parent,
 	})
-	Kit.Stroke(button, if selected then brass else tierColor(entry.tier), if selected then 2 else 1.2)
+	fitText(button, CAPTION)
+	Kit.Stroke(button, if selected then C.LagoonDark else tierInk(entry.tier), if selected then 2 else 1.2)
 	button.Activated:Connect(function()
 		selectIndexSpecies(view, entry.id)
 	end)
@@ -2598,39 +3098,40 @@ renderMutationIndex = function(view: View, data: IndexData, force: boolean)
 	local grid = data.grid
 	local section = Kit.Frame({
 		Name = "MutationIndex",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		Size = UDim2.new(1, -8, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = INDEX_SECTION_ORDER,
 		Parent = view.list,
 	})
 	view.indexSection = section
-	Kit.Corner(section, 8)
-	Kit.Gradient(section, navy:Lerp(brass, 0.12), Color3.fromRGB(16, 22, 34))
-	Kit.Stroke(section, brass, 2)
+	-- A logbook page in a Driftwood frame: Foam paper, Ink text, every blank a goal.
+	Kit.Corner(section, T.Radius.M)
+	Kit.Gradient(section, paper, paper:Lerp(C.Driftwood, 0.14))
+	Kit.Stroke(section, C.Driftwood, T.Stroke.Rim)
 	Kit.Padding(section, 12, 10)
 	Kit.List(section, Enum.FillDirection.Vertical, 6)
 
-	line(section, "MUTATION INDEX", brass:Lerp(Color3.new(1, 1, 1), 0.35), 17, 1, Kit.FontHeavy, 1.5)
+	line(section, "MUTATION INDEX", woodDark, T.Text.Body, 1, Kit.FontHeavy, nil)
 	local counts = `Gold {grid.gold} · Silver {grid.silver} · Bronze {grid.bronze}`
 	line(
 		section,
 		`{grid.cells}/{grid.totalCells} variants · {counts} · Colossal {grid.colossal}/{#data.entries}`,
-		subtitleColor,
-		13,
+		paperSubText,
+		CAPTION,
 		2,
 		Kit.FontBody,
 		nil
 	)
 	local total = math.min(grid.gridLuck + grid.milestoneLuck, grid.luckCap)
 	local luckParts = `tiers +{Format.Percent(grid.gridLuck)}, milestones +{Format.Percent(grid.milestoneLuck)}`
-	line(section, `Permanent Luck +{Format.Percent(total)} ({luckParts})`, theme.Good, 13, 3, Kit.Font, nil)
+	line(section, `Permanent Luck +{Format.Percent(total)} ({luckParts})`, C.KelpDark, CAPTION, 3, Kit.Font, nil)
 	local titleText = `Title: {grid.title or "none yet"}`
 	if grid.nextTitle then
 		local goalText = `{grid.nextTitleDescription or ""}, {grid.nextTitleProgress}/{grid.nextTitleGoal}`
 		titleText ..= ` · Next: {grid.nextTitle} ({goalText})`
 	end
-	line(section, titleText, cream, 13, 4, Kit.Font, nil)
+	line(section, titleText, paperText, CAPTION, 4, Kit.Font, nil)
 
 	local tierParts: { string } = {}
 	for _, tier in MutationIndex.Tiers do
@@ -2640,8 +3141,8 @@ renderMutationIndex = function(view: View, data: IndexData, force: boolean)
 	line(
 		section,
 		`Per species: {table.concat(tierParts, " · ")} Luck. {hint}`,
-		subtitleColor,
-		12,
+		paperSubText,
+		CAPTION,
 		5,
 		Kit.FontBody,
 		nil
@@ -2659,7 +3160,7 @@ renderMutationIndex = function(view: View, data: IndexData, force: boolean)
 		picker.CanvasSize = UDim2.new()
 		picker.AutomaticCanvasSize = Enum.AutomaticSize.X
 		picker.ScrollBarThickness = 3
-		picker.ScrollBarImageColor3 = brass
+		picker.ScrollBarImageColor3 = C.LagoonDark
 		picker.ScrollingDirection = Enum.ScrollingDirection.X
 		picker.LayoutOrder = 6
 		picker.Parent = section
@@ -2727,6 +3228,7 @@ end
 
 function ManagementPanel.Clear(view: View)
 	cancelBulkConfirm(view)
+	setFilterDropdown(view, false)
 	clearMutationIndex(view)
 	for _, card in view.cards do
 		card.frame:Destroy()
@@ -2750,13 +3252,20 @@ function ManagementPanel.Render(
 			view.backpackGrid.CanvasPosition = Vector2.zero
 		end
 	end
-	view.tab, view.title.Text, view.footer.Text = tab, title, footer
+	local isBackpack = tab == "Backpack"
+	-- The backpack count ("4/30") is shown once, in the rail chip: drop the footer's copy.
+	local footerText = if isBackpack then (string.gsub(footer, "^%d+/%d+ creatures%s*·%s*", "")) else footer
+	view.tab, view.title.Text, view.footer.Text = tab, title, goldText(footerText)
 	view.count.Visible = count ~= nil
 	view.count.Text = count or ""
-
-	for _, ref in view.tabPills do
-		styleControlPill(ref, ref.id == tab)
+	local countRim = view.count:FindFirstChildOfClass("UIStroke")
+	if countRim then
+		countRim.Color = if isBackpack and view.countAlert then C.Coral else brass
+		countRim.Thickness = if isBackpack and view.countAlert then T.Stroke.Rim else T.Stroke.Hairline
 	end
+
+	-- The Robux Store opens from the Shop, so the rail offers the way back to it.
+	view.storeBackButton.Visible = tab == "Store"
 
 	-- Index tab: the Mutation Index grid stands in for the HUD's per-species cards.
 	local indexData = if tab == "Index" then readIndexData() else nil
@@ -2770,8 +3279,11 @@ function ManagementPanel.Render(
 		rows = kept
 	end
 
-	local isBackpack = tab == "Backpack"
 	view.backpackView.Visible = isBackpack
+	local footerBar = view.footer.Parent
+	if footerBar and footerBar:IsA("GuiObject") then
+		footerBar.Visible = not (isBackpack and Kit.IsCompact())
+	end
 	view.equipBestButton.Visible = isBackpack
 	view.list.Visible = not isBackpack
 
@@ -2813,11 +3325,16 @@ function ManagementPanel.Render(
 	if not wasVisible then
 		if view.popTween then
 			view.popTween:Cancel()
+			view.popTween = nil
 		end
-		view.scale.Scale = 0.93
-		local tween = TweenService:Create(view.scale, POP_IN_TWEEN, { Scale = 1 })
-		view.popTween = tween
-		tween:Play()
+		if Kit.ReducedMotion() then
+			view.scale.Scale = 1
+		else
+			view.scale.Scale = Motion.PanelInFrom
+			local tween = TweenService:Create(view.scale, Motion.PanelIn, { Scale = 1 })
+			view.popTween = tween
+			tween:Play()
+		end
 	end
 end
 

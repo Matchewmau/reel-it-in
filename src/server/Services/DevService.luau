@@ -1,9 +1,14 @@
 --!strict
--- Studio-only QA commands (spawn a specific creature, grant gold, force weather).
+-- QA commands (spawn a specific creature, grant gold, force weather).
 --
--- Safety: the DevCommand remote is only created, and this handler only
--- registered, when RunService:IsStudio() is true on the SERVER. That check
--- cannot be spoofed by a client, so none of this exists in a live game.
+-- Two entry points share the handlers in DevService.Run:
+--   * The DevCommand remote (any command). It is only created, and its handler only
+--     registered, when RunService:IsStudio() is true on the SERVER. That check cannot be
+--     spoofed by a client, so the remote does not exist in a live game.
+--   * AdminService's owner-only chat commands (`/admin ...`), which work in live servers.
+--     They call Run with live = true: only Admin.LiveCommands are accepted (no faked Robux
+--     purchases, passes or policy answers), and granted Gold does not count as earned
+--     (no Gold Earned leaderboard, no Tide Pearls).
 --
 -- Used by playtests driven through Studio MCP, e.g. from the client datamodel:
 --   Net.Invoke("DevCommand", "GrantCreature", { speciesId = "AbyssalAngler", ratio = 1.5, mutation = "VoidTouched", slot = 2 })
@@ -22,6 +27,7 @@ local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Shared
 local Types = require(Shared.Types)
+local Admin = require(Shared.Config.Admin)
 local Net = require(Shared.Net)
 local Creatures = require(Shared.Config.Creatures)
 local PondConfig = require(Shared.Config.PondConfig)
@@ -31,6 +37,7 @@ local PondService = require(script.Parent.PondService)
 local WeatherService = require(script.Parent.WeatherService)
 local PrestigeService = require(script.Parent.PrestigeService)
 local MonetizationService = require(script.Parent.MonetizationService)
+local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
 type MutationId = Types.MutationId
 type WeatherId = Types.WeatherId
@@ -71,13 +78,19 @@ local function toWeather(value: any): WeatherId?
 	return nil
 end
 
-local function handle(player: Player, command: any, args: any): { [string]: any }
+-- Runs one command on `player`'s save. `live` = called from an admin chat command, which
+-- may run on a published server: see the header for what that restricts. `adminId` is the
+-- UserId of whoever issued it, for the AdminGrant event (nil = the player themself).
+function DevService.Run(player: Player, command: any, args: any, live: boolean, adminId: number?): { [string]: any }
 	local profile = DataService.Get(player)
 	if not profile then
 		return fail("Profile not loaded.")
 	end
 	if type(command) ~= "string" then
 		return fail("Invalid command.")
+	end
+	if live and not Admin.LiveCommands[command] then
+		return fail("That command only works in Studio.")
 	end
 	local options: { [string]: any } = if type(args) == "table" then args else {}
 
@@ -120,9 +133,18 @@ local function handle(player: Player, command: any, args: any): { [string]: any 
 		if type(amount) ~= "number" or amount <= 0 or amount > 1e12 then
 			return fail("amount must be a positive number.")
 		end
-		DataService.AddGold(player, amount)
+		-- Live grants are not earned Gold: they stay off the Gold Earned board and out of the
+		-- Tide Pearl payout. Studio keeps counting them, so QA can reach a Tide Reset quickly.
+		DataService.AddGold(player, amount, not live)
 		DataService.MarkDirty(player)
-		return { ok = true }
+		-- Every Gold source fires an event that carries its Gold (AnalyticsBridgeService).
+		GameEvents.Fire(
+			player,
+			"AdminGrant",
+			1,
+			{ gold = amount, command = command, adminId = adminId or player.UserId }
+		)
+		return { ok = true, gold = profile.gold }
 	elseif command == "SetSlots" then
 		local slots = options.slots
 		if type(slots) ~= "number" or slots ~= math.floor(slots) then
@@ -197,7 +219,9 @@ end
 
 function DevService.Init()
 	if RunService:IsStudio() then
-		Net.Handle(Net.StudioFunction, handle)
+		Net.Handle(Net.StudioFunction, function(player: Player, command: any, args: any): { [string]: any }
+			return DevService.Run(player, command, args, false)
+		end)
 	end
 end
 

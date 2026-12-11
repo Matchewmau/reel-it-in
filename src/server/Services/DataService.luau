@@ -550,15 +550,19 @@ function DataService.MarkDirty(player: Player)
 	end
 end
 
-function DataService.AddGold(player: Player, amount: number)
+-- `countsAsEarned` (default true): false for Gold that was not earned by playing (live admin
+-- grants), which then stays off the Gold Earned board and out of the Tide Pearl payout.
+function DataService.AddGold(player: Player, amount: number, countsAsEarned: boolean?)
 	local session = sessions[player]
 	if not session or amount <= 0 then
 		return
 	end
 	local profile = session.profile
 	profile.gold += amount
-	profile.stats.goldEarned += amount
-	profile.prestige.lifetimeSinceReset += amount -- Phase 3.1: prices the next Tide Reset
+	if countsAsEarned ~= false then
+		profile.stats.goldEarned += amount
+		profile.prestige.lifetimeSinceReset += amount -- Phase 3.1: prices the next Tide Reset
+	end
 	-- Gold replicates as an attribute so the HUD ticks without a full StateSync.
 	player:SetAttribute("Gold", math.floor(profile.gold))
 end

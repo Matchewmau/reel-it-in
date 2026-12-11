@@ -24,6 +24,7 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
+local Types = require(Shared.Types)
 local Baits = require(Shared.Config.Baits)
 local Monetization = require(Shared.Config.Monetization)
 local CastPose = require(Shared.Config.CastPose)
@@ -33,6 +34,7 @@ local Rods = require(Shared.Config.Rods)
 
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local Lod = require(script.Parent.Parent.Visual.Lod)
+local Kit = require(script.Parent.Parent.UI.Kit)
 local AudioController = require(script.Parent.AudioController)
 
 type Visual = {
@@ -49,6 +51,11 @@ type Visual = {
 	bobberRoot: BasePart,
 	line: Beam,
 	alert: BillboardGui,
+	alertMark: TextLabel,
+	alertGlow: TextLabel, -- the larger "!" behind the mark, in the rarity colour
+	alertGlowStroke: UIStroke,
+	alertGlowPrismatic: UIGradient, -- enabled for Mythic only
+	alertRarity: string, -- rarity the glow is painted for; "" = neutral
 	baitId: string?,
 	baitModel: Model?,
 	baitLine: Beam?,
@@ -100,8 +107,22 @@ local BAIT_FALLBACK_COLORS: { [string]: Color3 } = {
 	StarlightRoe = Color3.fromRGB(255, 224, 118),
 }
 
+-- The bite "!" (UI redesign: "Rarity should also arrive earlier"). The "!" itself is always
+-- Foam with an Ink outline: it is the most urgent call to action in the game, so it never
+-- fades to a Common grey. Rarity rides in a larger, translucent "!" glow behind it. Rarity is
+-- only ever known for the local player (the server sends it in their own Bite payload);
+-- everyone else's glow stays neutral Coral ("look here"), so no rarity is ever guessed.
+local BITE_MARK_FILL = Kit.Color.Foam
+local BITE_MARK_STROKE = 2.5 -- px; Ink outline so the mark reads over bright water
+local BITE_MARK_STUDS = 2.4 -- the "!" itself, in studs (unchanged from the single-label mark)
+local BITE_GLOW_NEUTRAL = Kit.Color.Coral
+local BITE_GLOW_STUDS = 3.4 -- the glow "!" behind it; the billboard is sized to hold it
+local BITE_GLOW_TRANSPARENCY = 0.3
+local BITE_GLOW_STROKE = 6 -- px; widens the glow glyph into a halo around the mark
+
 local FishingVisualController = {}
 
+local localBiteRarity: Types.Rarity? = nil
 local visuals: { [Player]: Visual } = {}
 local recentCasts: { [Player]: { point: Vector3, at: number } } = {}
 local container: Folder
@@ -444,22 +465,51 @@ local function build(player: Player, rodId: string, skinId: string): Visual
 
 	-- "!" over the bobber when a fish is on the line.
 	local alert = Instance.new("BillboardGui")
-	alert.Size = UDim2.fromScale(2.4, 2.4)
+	alert.Size = UDim2.fromScale(BITE_GLOW_STUDS, BITE_GLOW_STUDS)
 	alert.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
 	alert.AlwaysOnTop = true
 	alert.MaxDistance = 140
 	alert.Enabled = false
 	alert.Adornee = bobberRoot
 	alert.Parent = bobberRoot
+	-- Glow first and below: the same glyph, larger, in the rarity colour.
+	local glow = Instance.new("TextLabel")
+	glow.Name = "Glow"
+	glow.AnchorPoint = Vector2.new(0.5, 0.5)
+	glow.Position = UDim2.fromScale(0.5, 0.5)
+	glow.Size = UDim2.fromScale(1, 1)
+	glow.BackgroundTransparency = 1
+	glow.Font = Kit.FontHeavy
+	glow.Text = "!"
+	glow.TextScaled = true
+	glow.TextColor3 = BITE_GLOW_NEUTRAL
+	glow.TextTransparency = BITE_GLOW_TRANSPARENCY
+	glow.ZIndex = 1
+	glow.Parent = alert
+	local glowStroke = Kit.TextStroke(glow, BITE_GLOW_NEUTRAL, BITE_GLOW_STROKE)
+	glowStroke.Transparency = BITE_GLOW_TRANSPARENCY
+	-- The glow carries no readable text, so a coloured gradient on it is fine (Mythic only).
+	local glowPrismatic = Instance.new("UIGradient")
+	glowPrismatic.Name = "Prismatic"
+	glowPrismatic.Color = Kit.Prismatic
+	glowPrismatic.Rotation = 90
+	glowPrismatic.Enabled = false
+	glowPrismatic.Parent = glow
+
+	local markShare = BITE_MARK_STUDS / BITE_GLOW_STUDS
 	local mark = Instance.new("TextLabel")
-	mark.Size = UDim2.fromScale(1, 1)
+	mark.Name = "Mark"
+	mark.AnchorPoint = Vector2.new(0.5, 0.5)
+	mark.Position = UDim2.fromScale(0.5, 0.5)
+	mark.Size = UDim2.fromScale(markShare, markShare)
 	mark.BackgroundTransparency = 1
-	mark.Font = Enum.Font.GothamBlack
+	mark.Font = Kit.FontHeavy
 	mark.Text = "!"
 	mark.TextScaled = true
-	mark.TextColor3 = Color3.fromRGB(255, 220, 60)
-	mark.TextStrokeTransparency = 0
+	mark.TextColor3 = BITE_MARK_FILL
+	mark.ZIndex = 2
 	mark.Parent = alert
+	Kit.TextStroke(mark, Kit.Color.Ink, BITE_MARK_STROKE)
 
 	return {
 		rodId = rodId,
@@ -475,6 +525,11 @@ local function build(player: Player, rodId: string, skinId: string): Visual
 		bobberRoot = bobberRoot,
 		line = line,
 		alert = alert,
+		alertMark = mark,
+		alertGlow = glow,
+		alertGlowStroke = glowStroke,
+		alertGlowPrismatic = glowPrismatic,
+		alertRarity = "",
 		baitId = nil,
 		baitModel = nil,
 		baitLine = nil,
@@ -584,6 +639,22 @@ local function followState(player: Player, visual: Visual, now: number)
 	visual.landed = true
 end
 
+-- Tint the glow behind the bite "!" for the hooked fish's rarity (local player only), else
+-- neutral Coral. The "!" itself stays Foam + Ink for every bite.
+local function paintAlert(visual: Visual, rarity: Types.Rarity?)
+	local key = rarity or ""
+	if visual.alertRarity == key then
+		return
+	end
+	visual.alertRarity = key
+	local glowColor = if rarity then Kit.RarityColor(rarity) else BITE_GLOW_NEUTRAL
+	local prismatic = rarity == "Mythic"
+	-- Mythic: a white glyph under the prismatic gradient (the gradient multiplies the colour).
+	visual.alertGlow.TextColor3 = if prismatic then Color3.new(1, 1, 1) else glowColor
+	visual.alertGlowStroke.Color = glowColor
+	visual.alertGlowPrismatic.Enabled = prismatic
+end
+
 local function update(player: Player, visual: Visual, now: number, dt: number)
 	-- Lod.CharacterRoot is nil while the character is streamed out.
 	local root = Lod.CharacterRoot(player)
@@ -612,6 +683,10 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 		local previous = visual.state
 		visual.state = state
 		visual.stateAt = now
+		if isLocal and state ~= "Biting" then
+			-- A new cast or the line coming in: last bite's rarity no longer applies.
+			localBiteRarity = nil
+		end
 		if state == "Waiting" then
 			-- A new cast: the bobber flies from the rod tip to the water.
 			local tip = visual.line.Attachment0
@@ -733,7 +808,18 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 	visual.bobberRoot.CFrame = CFrame.new(castPoint + Vector3.new(0, bob, 0))
 	visual.line.CurveSize0 = 0
 	visual.line.CurveSize1 = 0
-	visual.alert.Enabled = state == "Biting"
+	local biting = state == "Biting"
+	if biting then
+		paintAlert(visual, if isLocal then localBiteRarity else nil)
+	end
+	visual.alert.Enabled = biting
+end
+
+-- Set by ReelController when this client's Bite arrives (nil when the reel ends). The
+-- Bite event and the "Biting" attribute can land in either order; the "!" is repainted
+-- each frame it shows, so whichever comes second still wins.
+function FishingVisualController.SetLocalBiteRarity(rarity: Types.Rarity?)
+	localBiteRarity = rarity
 end
 
 -- Where this player's line was in the water, if their cast ended within `maxAge`

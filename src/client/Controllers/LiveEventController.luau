@@ -8,6 +8,7 @@
 -- each countdown is the real schedule. It never links to a shop or a Robux offer.
 
 local Players = game:GetService("Players")
+local TextService = game:GetService("TextService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
@@ -18,7 +19,10 @@ local Baits = require(Shared.Config.Baits)
 
 local Kit = require(script.Parent.Parent.UI.Kit)
 
-local Theme = Kit.Theme
+-- Lagoon tokens: an Abyss chip for the quiet "next" countdown, a Lagoon chip with Brass trim for
+-- a running event or boost (information, so never Sun, which is kept for Gold itself).
+local C = Kit.Color
+local T = Kit.Tokens
 
 local LiveEventController = {}
 
@@ -29,6 +33,11 @@ local GAP_BELOW_FORECAST = 86
 local SINGLE_HEIGHT = 22
 local DOUBLE_HEIGHT = 36
 local REFRESH_SECONDS = 1
+local TEXT_PAD = 16 -- design px of chip beyond the wider of its two lines
+-- The chip grows to fit its text instead of truncating, up to this width. It stays clear of
+-- the sidebar column (ends at x ~310) and the Gold card on the smallest landscape phone.
+local MAX_WIDTH_DESKTOP = 420
+local MAX_WIDTH_COMPACT = 300
 
 local ATTRIBUTES = {
 	"LiveEvent",
@@ -45,6 +54,7 @@ local ATTRIBUTES = {
 
 local chip: Frame
 local chipWidth = 0
+local maxChipWidth = 0
 local gradient: UIGradient
 local stroke: UIStroke
 local titleLabel: TextLabel
@@ -97,14 +107,20 @@ end
 
 local function setStyle(active: boolean)
 	if active then
-		gradient.Color = ColorSequence.new(Color3.fromRGB(196, 132, 34), Color3.fromRGB(92, 52, 18))
-		stroke.Color = Theme.Gold
-		titleLabel.TextColor3 = Color3.fromRGB(255, 246, 214)
+		gradient.Color = ColorSequence.new(C.Lagoon, C.LagoonDark)
+		stroke.Color = C.Brass
+		titleLabel.TextColor3 = C.Foam
+		detailLabel.TextColor3 = C.Foam
 	else
-		gradient.Color = ColorSequence.new(Theme.Panel, Theme.PanelDark)
-		stroke.Color = Color3.fromRGB(96, 114, 138)
-		titleLabel.TextColor3 = Color3.fromRGB(232, 240, 250)
+		gradient.Color = ColorSequence.new(C.Abyss, C.Ink)
+		stroke.Color = C.Shoal
+		titleLabel.TextColor3 = C.Foam
+		detailLabel.TextColor3 = C.Mist
 	end
+end
+
+local function textWidth(label: TextLabel, text: string): number
+	return TextService:GetTextSize(text, label.TextSize, label.Font, Vector2.new(10_000, 100)).X
 end
 
 local function show(title: string, detail: string?, active: boolean)
@@ -112,7 +128,14 @@ local function show(title: string, detail: string?, active: boolean)
 	titleLabel.Text = title
 	detailLabel.Text = detail or ""
 	detailLabel.Visible = detail ~= nil
-	chip.Size = UDim2.fromOffset(chipWidth, if detail then DOUBLE_HEIGHT else SINGLE_HEIGHT)
+	-- Widen to the longer line (never below the stack width, never past the cap; past the
+	-- cap the label still truncates rather than overflowing).
+	local needed = textWidth(titleLabel, title)
+	if detail then
+		needed = math.max(needed, textWidth(detailLabel, detail))
+	end
+	local width = math.clamp(math.ceil(needed) + TEXT_PAD, chipWidth, math.max(chipWidth, maxChipWidth))
+	chip.Size = UDim2.fromOffset(width, if detail then DOUBLE_HEIGHT else SINGLE_HEIGHT)
 	titleLabel.Size = UDim2.new(1, -12, 0, if detail then 18 else SINGLE_HEIGHT)
 	chip.Visible = true
 end
@@ -169,14 +192,18 @@ local function layout()
 	local topMargin = if compact then 10 else 16 -- HUDController's topMargin
 	local centerWidth = if compact then 224 else 300 -- HUDController's weather banner width
 	chipWidth = centerWidth - 24
+	maxChipWidth = if compact then MAX_WIDTH_COMPACT else MAX_WIDTH_DESKTOP
 	chip.Position = UDim2.new(0.5, 0, 0, topMargin + GAP_BELOW_FORECAST)
-	chip.Size = UDim2.fromOffset(chipWidth, chip.Size.Y.Offset)
-	titleLabel.TextSize = if compact then 12 else 13
-	detailLabel.TextSize = if compact then 11 else 12
+	chip.Size = UDim2.fromOffset(math.max(chipWidth, chip.Size.X.Offset), chip.Size.Y.Offset)
+	-- The Caption floor on both layouts (it renders at ~10 px at the 0.72 compact scale).
+	titleLabel.TextSize = T.Text.Caption
+	detailLabel.TextSize = T.Text.Caption
 end
 
 local function build()
-	local gui = Kit.ScreenGui("LiveEvent", 10)
+	-- Under the HUD (10): at an equal DisplayOrder the chip drew over the management panel's
+	-- title, the phone tab bar and every modal dimmer.
+	local gui = Kit.ScreenGui("LiveEvent", 9)
 	Kit.AutoScale(gui)
 
 	chip = Kit.Frame({
@@ -189,15 +216,16 @@ local function build()
 		Visible = false,
 		Parent = gui,
 	})
-	Kit.Corner(chip, 6)
-	gradient = Kit.Gradient(chip, Theme.Panel, Theme.PanelDark)
-	stroke = Kit.Stroke(chip, Color3.fromRGB(96, 114, 138), 1)
+	Kit.Corner(chip, T.Radius.XS + 2)
+	gradient = Kit.Gradient(chip, C.Abyss, C.Ink)
+	stroke = Kit.Stroke(chip, C.Shoal, T.Stroke.Hairline)
 
 	titleLabel = Kit.Label({
 		Name = "Title",
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = 13,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -205,14 +233,14 @@ local function build()
 		Size = UDim2.new(1, -12, 0, SINGLE_HEIGHT),
 		Parent = chip,
 	})
-	Kit.TextStroke(titleLabel, Theme.PanelDark, 1.2)
+	Kit.TextStroke(titleLabel, C.Ink, 1.2)
 
 	detailLabel = Kit.Label({
 		Name = "Detail",
 		Text = "",
 		Font = Kit.Font,
-		TextSize = 12,
-		TextColor3 = Theme.Gold,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -221,7 +249,7 @@ local function build()
 		Visible = false,
 		Parent = chip,
 	})
-	Kit.TextStroke(detailLabel, Theme.PanelDark, 1)
+	Kit.TextStroke(detailLabel, C.Ink, 1)
 	layout()
 	local camera = Workspace.CurrentCamera
 	if camera then

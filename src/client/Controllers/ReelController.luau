@@ -18,6 +18,7 @@ local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
@@ -42,6 +43,7 @@ local CameraController = require(script.Parent.CameraController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
 local HUDController = require(script.Parent.HUDController)
 local Kit = require(script.Parent.Parent.UI.Kit)
+local Tokens = require(script.Parent.Parent.UI.Tokens)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local Lod = require(script.Parent.Parent.Visual.Lod)
@@ -57,16 +59,26 @@ type BitePayload = {
 	assisted: boolean?, -- the reel assist setting shaped this reel
 }
 
-local Theme = Kit.Theme
+-- Design tokens (UI/Tokens.luau, "Give every colour a job"): Abyss body, Deep wells,
+-- Driftwood + Brass header, Kelp catch zone, Coral for danger and loss, Sun only for
+-- Gold and the earned Perfect, Foam / Mist text, Ink outlines.
+local C = Kit.Color
+local T = Tokens
+local WHITE = Color3.new(1, 1, 1) -- neutral base under a UIGradient (the gradient carries the colour)
 local player = Players.LocalPlayer
 
 local ZONE_ACCEL = 2.6 -- bar-lengths / s^2
 local ZONE_MAX_SPEED = 1.3
-local BITE_GRACE = 0.6 -- seconds before progress can drain
+local BITE_GRACE = 0.6 -- seconds before progress can drain (counted from the end of the settle)
+-- Settle cue (ReelMastery.Settle): the centred zone's border breathes once from its resting
+-- 2.5 px to this, and the bar label reads READY. Reduced Motion holds it at the midpoint.
+local SETTLE_EDGE_THICKNESS = 3.6
+local SETTLE_EDGE_REST = 2.5
+local SETTLE_LABEL = "READY"
 local CLIENT_REEL_TIMEOUT = 60
 -- Unattended catches are kept after ReelMastery.Reveal(...).hold seconds. Casting again keeps one immediately.
 local CATCH_CARD_DELAY = 0.80 -- Lets the 0.75s parabolic fish leap into raised hands finish cleanly.
-local CARD_SLIDE_TWEEN = TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+local CARD_SLIDE_TWEEN = T.Motion.CardSlide
 local SINK_ACTION = "ReelItInReelSink"
 local CAST_HELP_TIME = 8 -- seconds a blocked-cast fix-it prompt stays up
 local CAST_RETRY_GAP = 0.85 -- FishingService rate-limits Cast to one per 0.75 s; plus latency slack
@@ -77,6 +89,13 @@ local REVEAL_BURST_STAGGER = 0.12 -- seconds between the reveal's voxel bursts
 local REVEAL_BURST_RADIUS = 3 -- studs around the player the bursts ring out at
 local GLOW_IDLE_TRANSPARENCY = 0.72 -- rarity glow behind the specimen at rest
 local GLOW_PULSE_TRANSPARENCY = 0.4 -- ...and at the top of an Epic+ pulse
+-- Catch card: PLACE NOW is a full-width primary row above Keep / Sell. The card grows by
+-- that row, and on phones it sits a little higher so its bottom-right corner stays above
+-- the jump button (iPhone 7 landscape, HUD scale 0.72).
+local CARD_ROW_GAP = 6 -- px between the PLACE NOW row and the Keep / Sell row
+local CARD_BUTTON_INSET = 10 -- px from the card's bottom edge to the Keep / Sell row
+local CARD_Y_COMPACT = 0.45
+local CARD_Y = 0.50
 
 local HOLD_KEYS: { [Enum.KeyCode]: boolean } = {
 	[Enum.KeyCode.Space] = true,
@@ -85,34 +104,46 @@ local HOLD_KEYS: { [Enum.KeyCode]: boolean } = {
 	[Enum.KeyCode.ButtonR2] = true,
 }
 
+-- Catch progress is information (Lagoon); under 25% it turns Coral (about to lose the fish).
 local PROGRESS_HEALTHY_GRADIENT = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(238, 253, 255)),
-	ColorSequenceKeypoint.new(0.45, Color3.fromRGB(132, 232, 250)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(58, 178, 224)),
+	ColorSequenceKeypoint.new(0, C.Lagoon:Lerp(C.Foam, 0.75)),
+	ColorSequenceKeypoint.new(0.45, C.Lagoon:Lerp(C.Foam, 0.3)),
+	ColorSequenceKeypoint.new(1, C.Lagoon),
 })
 
 local PROGRESS_LOW_GRADIENT = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 168, 136)),
-	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(242, 86, 72)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(178, 36, 36)),
+	ColorSequenceKeypoint.new(0, C.Coral:Lerp(C.Foam, 0.4)),
+	ColorSequenceKeypoint.new(0.5, C.Coral),
+	ColorSequenceKeypoint.new(1, C.CoralDark),
 })
 
+-- A Deep well whose ends warm toward Coral: the edges are where fish escape.
+local TRACK_DANGER = C.Deep:Lerp(C.CoralDark, 0.45)
 local TENSION_TRACK_GRADIENT = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromHex("#2E141A")),
-	ColorSequenceKeypoint.new(0.2, Color3.fromHex("#0D1420")),
-	ColorSequenceKeypoint.new(0.8, Color3.fromHex("#0D1420")),
-	ColorSequenceKeypoint.new(1, Color3.fromHex("#2E141A")),
+	ColorSequenceKeypoint.new(0, TRACK_DANGER),
+	ColorSequenceKeypoint.new(0.2, C.Deep),
+	ColorSequenceKeypoint.new(0.8, C.Deep),
+	ColorSequenceKeypoint.new(1, TRACK_DANGER),
 })
 
-local ZONE_INSIDE_GRADIENT = ColorSequence.new(Color3.fromHex("#52FF88"), Color3.fromHex("#1ED65A"))
-local ZONE_OUTSIDE_GRADIENT = ColorSequence.new(Color3.fromHex("#26D45C"), Color3.fromHex("#138A38"))
-local ZONE_EDGE_OUTSIDE = Color3.fromHex("#B8FFD0")
-local ZONE_EDGE_INSIDE = Color3.fromHex("#FFFFFF")
-local FISH_OUTSIDE_STROKE = Color3.fromHex("#0A101A")
-local FISH_INSIDE_STROKE = Color3.fromHex("#FFFFFF")
-local TEXT_INK = Color3.fromRGB(14, 19, 28)
+-- The catch zone is a "go" surface (Kelp); it brightens while the fish is inside.
+local ZONE_INSIDE_GRADIENT = ColorSequence.new(C.Kelp:Lerp(C.Foam, 0.3), C.Kelp)
+local ZONE_OUTSIDE_GRADIENT = ColorSequence.new(C.Kelp, C.KelpDark)
+local ZONE_EDGE_OUTSIDE = C.Kelp:Lerp(C.Foam, 0.6)
+local ZONE_EDGE_INSIDE = C.Foam
+local FISH_OUTSIDE_STROKE = C.Ink
+local FISH_INSIDE_STROKE = C.Foam
+-- The fish needle goes Coral while the fish is outside the zone (progress is draining).
+local NEEDLE_OUTSIDE = C.Coral
+local NEEDLE_INSIDE = C.Foam
 
-local HOVER_TWEEN = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local HOVER_TWEEN = T.Motion.Fade
+-- Meter frame tint toward the hooked rarity: a little under Kit.RarityFrame's card default
+-- (0.4), because text and the track sit directly on this surface.
+local REEL_FRAME_TINT = 0.3
+local RARITY_CHIP_PIP_GAP = 2 -- Kit.RarityPips spaces its diamonds 2 px apart
+local RARITY_CHIP_INSET = 4 -- chip gap to the header plate's edge
+local RARITY_CHIP_SLACK = 4 -- rotated pips poke ~1 px past their layout box at each end
 
 local ReelController = {}
 
@@ -131,6 +162,10 @@ local statusLabel: TextLabel
 local reelFrame: Frame
 local reelTitle: TextLabel
 local reelBannerAccent: UIStroke
+local reelRarityChip: Frame -- tier name + pips in the header plate (rarity foreshadowing)
+local reelRarityChipStroke: UIStroke
+local reelRarityName: TextLabel
+local reelChipPipSize = 6
 local progressLabel: TextLabel
 local comboLabel: TextLabel
 local flawlessLabel: TextLabel
@@ -164,6 +199,10 @@ local cardIncome: TextLabel
 local cardPreview: Frame
 local keepButton: TextButton
 local sellButton: TextButton
+local placeButton: TextButton
+local placeCaption: TextLabel
+local cardBaseHeight = 0 -- catch card height without the PLACE NOW row (set in build)
+local cardPlaceRowHeight = 0 -- extra height the PLACE NOW row adds (set in build)
 local saleLabel: TextLabel
 local keepCaption: TextLabel
 
@@ -191,6 +230,7 @@ local cardSlideTween: Tween? = nil
 local cardScaleTween: Tween? = nil
 local glowTween: Tween? = nil
 local selling = false
+local placing = false -- a PLACE NOW request is in flight
 local previousSelection: GuiObject? = nil
 
 type SavedMovement = {
@@ -254,7 +294,7 @@ end
 -- Catch reveal ------------------------------------------------------------------------
 
 local function dismissCatch()
-	if selling or not catchUid then
+	if selling or placing or not catchUid then
 		return
 	end
 	catchRevealSeq += 1
@@ -271,7 +311,8 @@ local function dismissCatch()
 		glowTween = nil
 	end
 	previewGlow.BackgroundTransparency = GLOW_IDLE_TRANSPARENCY
-	if GuiService.SelectedObject == keepButton or GuiService.SelectedObject == sellButton then
+	local selected = GuiService.SelectedObject
+	if selected == keepButton or selected == sellButton or selected == placeButton then
 		GuiService.SelectedObject = if previousSelection and previousSelection.Parent then previousSelection else nil
 	end
 	previousSelection = nil
@@ -284,7 +325,7 @@ end
 
 local function sellCatch()
 	local uid = catchUid
-	if selling or not uid then
+	if selling or placing or not uid then
 		return
 	end
 	if catchAutoSold then
@@ -308,13 +349,67 @@ local function sellCatch()
 	end
 end
 
+-- True when the pond has an unlocked slot with nothing in it (ClientState mirror).
+local function pondHasFreeSlot(): boolean
+	local snapshot = ClientState.Snapshot
+	if not snapshot then
+		return false
+	end
+	for slot = 1, snapshot.maxSlots do
+		if snapshot.pond[tostring(slot)] == nil then
+			return true
+		end
+	end
+	return false
+end
+
+-- PLACE NOW when a slot is free; POND FULL (Coral, an alert) when not. Pressing either
+-- goes through HUDController.PlaceCreature, which opens the upgrade pop-up when full.
+local function refreshPlaceButton()
+	if not placeButton or placing then
+		return
+	end
+	local free = pondHasFreeSlot()
+	local role: Tokens.Role = if free then "Kelp" else "Coral"
+	placeCaption.Text = if free then "PLACE NOW" else "POND FULL"
+	Kit.SetRole(placeButton, role)
+	-- Same paint as roleCaption (defined with the builders below).
+	local style = T.Role(role)
+	placeCaption.TextColor3 = style.text
+	local stroke = placeCaption:FindFirstChildOfClass("UIStroke")
+	if stroke then
+		stroke.Color = style.textStroke
+	end
+end
+
+local function placeCatch()
+	local uid = catchUid
+	if selling or placing or not uid or catchAutoSold then
+		return
+	end
+	placing = true
+	local shown = placeCaption.Text
+	placeCaption.Text = "PLACING…"
+	local placed = HUDController.PlaceCreature(uid)
+	placing = false
+	placeCaption.Text = shown
+	if catchUid ~= uid then
+		return
+	end
+	if placed or HUDController.IsPanelOpen() then
+		dismissCatch()
+	else
+		refreshPlaceButton()
+	end
+end
+
 local function celebrateCatch(rarityColor: Color3, count: number)
 	local colors = {
-		Theme.Gold,
+		C.Sun,
 		rarityColor,
-		Color3.fromRGB(85, 224, 212),
-		Color3.fromRGB(255, 134, 152),
-		Color3.fromRGB(255, 244, 168),
+		C.Lagoon,
+		C.Kelp,
+		C.Foam,
 	}
 	for i = 1, count do
 		local side = if i % 2 == 0 then -1 else 1
@@ -355,11 +450,15 @@ local function playPerfectStamp(combo: number, bonus: number)
 	perfectLabel.Visible = true
 	perfectLabel.TextTransparency = 0
 	perfectCombo.TextTransparency = 0
-	perfectLabel.Rotation = rng:NextNumber(-6, 6)
-	perfectScale.Scale = 0.5
-	TweenService:Create(perfectScale, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-		Scale = 1.08,
-	}):Play()
+	-- Stamp motion token (slams in from 1.25); Reduced Motion: no tilt, no pop, just the fade.
+	if Kit.ReducedMotion() then
+		perfectLabel.Rotation = 0
+		perfectScale.Scale = 1
+	else
+		perfectLabel.Rotation = rng:NextNumber(-6, 6)
+		perfectScale.Scale = T.Motion.StampFrom
+		TweenService:Create(perfectScale, T.Motion.Stamp, { Scale = 1 }):Play()
+	end
 	AudioController.Play(cfg.Sound, 1 + math.max(combo - 1, 0) * cfg.ComboPitchStep, cfg.Volume)
 
 	local fadeInfo =
@@ -445,14 +544,17 @@ local function showCatch(response: { [string]: any })
 	catchAutoSold = type(autoSold) == "table" and autoSold.uid == creature.uid
 	keepCaption.Text = if catchAutoSold then "NICE!" else "KEEP"
 	sellButton.Interactable = not catchAutoSold
-	sellButton.AutoButtonColor = not catchAutoSold
+	-- PLACE NOW row: hidden (and the card shorter) when this fish was auto-sold.
+	placeButton.Visible = not catchAutoSold
+	card.Size = UDim2.fromOffset(card.Size.X.Offset, cardBaseHeight + (if catchAutoSold then 0 else cardPlaceRowHeight))
+	refreshPlaceButton()
 	previewGlow.BackgroundColor3 = info.color
-	previewOuterStroke.Color = if creature.colossal then Theme.Gold else info.color
-	previewStroke.Color = info.color:Lerp(Color3.new(1, 1, 1), 0.45)
+	previewOuterStroke.Color = if creature.colossal then C.Sun else info.color
+	previewStroke.Color = info.color:Lerp(WHITE, 0.45)
 	previewMountGradient.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, info.color:Lerp(Color3.fromRGB(64, 74, 94), 0.55)),
-		ColorSequenceKeypoint.new(0.55, Color3.fromRGB(48, 56, 72)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 30, 42)),
+		ColorSequenceKeypoint.new(0, info.color:Lerp(C.Shoal, 0.55)),
+		ColorSequenceKeypoint.new(0.55, C.Deep),
+		ColorSequenceKeypoint.new(1, C.Abyss:Lerp(C.Ink, 0.5)),
 	})
 	if catchAutoSold then
 		saleLabel.Text = `AUTO-SOLD +{Format.Number(autoSold.gold :: number)}g`
@@ -477,7 +579,7 @@ local function showCatch(response: { [string]: any })
 	local beat = ReelMastery.Reveal(species.rarity, creature.colossal)
 	local settings = ClientSettings.Get()
 	local accent = if creature.colossal and not Rarities.IsAtLeast(species.rarity, "Legendary")
-		then Theme.Gold
+		then C.Sun
 		else info.color
 	AudioController.PlayCatchRarity(species.rarity)
 	if beat.buildup then
@@ -511,7 +613,7 @@ local function showCatch(response: { [string]: any })
 		playRevealBursts(accent, beat, settings.lowVfx or Lod.LowVfx())
 
 		local compact = Kit.IsCompact()
-		local targetY = if compact then 0.48 else 0.50
+		local targetY = if compact then CARD_Y_COMPACT else CARD_Y
 		local targetOffsetX = if compact then -12 else -22
 		card.Position = UDim2.new(1, 40, targetY, 0)
 		cardScale.Scale = 0.92
@@ -545,7 +647,7 @@ local function showCatch(response: { [string]: any })
 			glowTween = nil
 		end
 		previewGlow.BackgroundTransparency = GLOW_IDLE_TRANSPARENCY
-		if beat.glowPulse and not settings.reducedMotion then
+		if beat.glowPulse and not Kit.ReducedMotion() then
 			local pulse = TweenService:Create(
 				previewGlow,
 				TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
@@ -557,7 +659,7 @@ local function showCatch(response: { [string]: any })
 
 		if string.find(UserInputService:GetLastInputType().Name, "Gamepad") then
 			previousSelection = GuiService.SelectedObject
-			GuiService.SelectedObject = keepButton
+			GuiService.SelectedObject = if placeButton.Visible then placeButton else keepButton
 		end
 
 		-- Unattended catches stay in the backpack. Leave the choice open for gamepad focus.
@@ -567,6 +669,8 @@ local function showCatch(response: { [string]: any })
 				and catchUid == creature.uid
 				and GuiService.SelectedObject ~= keepButton
 				and GuiService.SelectedObject ~= sellButton
+				and GuiService.SelectedObject ~= placeButton
+				and not placing
 			then
 				dismissCatch()
 			end
@@ -592,11 +696,15 @@ local function playLineSnap()
 
 	snapLabel.Visible = true
 	snapLabel.TextTransparency = 0
-	snapLabel.Rotation = rng:NextNumber(-8, 8)
-	snapScale.Scale = 0.6
-	TweenService:Create(snapScale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-		Scale = 1.1,
-	}):Play()
+	-- Stamp motion token; Reduced Motion keeps only the fade (CameraController drops the jolt).
+	if Kit.ReducedMotion() then
+		snapLabel.Rotation = 0
+		snapScale.Scale = 1
+	else
+		snapLabel.Rotation = rng:NextNumber(-8, 8)
+		snapScale.Scale = T.Motion.StampFrom
+		TweenService:Create(snapScale, T.Motion.Stamp, { Scale = 1 }):Play()
+	end
 	local fade = TweenService:Create(
 		snapLabel,
 		TweenInfo.new(
@@ -654,6 +762,26 @@ local function finishReel(success: boolean, perfect: boolean)
 	end
 end
 
+-- The header's tier chip: "EPIC" plus one pip per tier on a rarity-tinted pill. The species
+-- title shrinks (and truncates) to leave the chip room, so nothing overflows the plate.
+local function setRarityChip(rarity: Types.Rarity, color: Color3)
+	local name = string.upper(rarity)
+	reelRarityName.Text = name
+	reelRarityChip.BackgroundColor3 = color:Lerp(C.Ink, 0.55)
+	reelRarityChipStroke.Color = color
+	local pips = Kit.RarityPips(reelRarityChip, rarity, reelChipPipSize)
+	pips.LayoutOrder = 2
+
+	local tier = Kit.RarityTier(rarity)
+	local textWidth =
+		TextService:GetTextSize(name, reelRarityName.TextSize, reelRarityName.Font, Vector2.new(1000, 100)).X
+	local pipsWidth = tier * reelChipPipSize + (tier - 1) * RARITY_CHIP_PIP_GAP
+	local chipWidth = math.ceil(textWidth + pipsWidth + T.Space.XS + T.Space.S * 2 + RARITY_CHIP_SLACK)
+	reelRarityChip.Size = UDim2.new(0, chipWidth, 1, -RARITY_CHIP_INSET * 2)
+	-- Title spans from 10 px in to a 6 px gap before the chip.
+	reelTitle.Size = UDim2.new(1, -(10 + RARITY_CHIP_INSET + 6 + chipWidth), 1, 0)
+end
+
 local function startReel(payload: BitePayload)
 	local species = Creatures.Get(payload.speciesId)
 	local info = Rarities.Get(payload.rarity)
@@ -678,9 +806,15 @@ local function startReel(payload: BitePayload)
 		Enum.KeyCode.ButtonR2
 	)
 	setStatus(nil)
-	reelTitle.Text =
-		`REELING: {string.upper(if species then species.name else "Unknown")} ({string.upper(payload.rarity)})`
+	-- Rarity foreshadowing (true information: the server put it in the Bite payload). The
+	-- frame rim, the header's inner rim and the tier chip take the rarity colour, and the chip
+	-- also spells the tier and shows its pips, so rarity never rides on colour alone.
+	local rarity: Types.Rarity = payload.rarity
+	local speciesName = string.upper(if species then species.name else "Unknown")
+	reelTitle.Text = if Kit.IsCompact() then speciesName else `REELING: {speciesName}`
+	setRarityChip(rarity, info.color)
 	reelBannerAccent.Color = info.color
+	Kit.RarityFrame(reelFrame, rarity, { tint = REEL_FRAME_TINT, pips = false })
 	-- Movement personality (server-built, Config/ReelProfiles). Neutral when absent.
 	local motion = payload.motion
 	local motionName = if motion then motion.name else "STEADY"
@@ -695,7 +829,9 @@ local function startReel(payload: BitePayload)
 	local streak = if type(payload.combo) == "number" then payload.combo else 0
 	local comboBits = {}
 	if streak > 0 then
-		table.insert(comboBits, `COMBO x{streak}`)
+		-- Short form when the assist tag shares the compact meter's narrow side slot.
+		local short = Kit.IsCompact() and payload.assisted == true
+		table.insert(comboBits, if short then `x{streak}` else `COMBO x{streak}`)
 	end
 	if payload.assisted == true then
 		table.insert(comboBits, "ASSIST")
@@ -711,7 +847,7 @@ local function startReel(payload: BitePayload)
 	zoneLeftEdge.BackgroundColor3 = ZONE_EDGE_OUTSIDE
 	zoneRightEdge.BackgroundColor3 = ZONE_EDGE_OUTSIDE
 	fishMarkerStroke.Color = FISH_OUTSIDE_STROKE
-	fishNeedle.BackgroundColor3 = Color3.fromHex("#FFD45C")
+	fishNeedle.BackgroundColor3 = NEEDLE_OUTSIDE
 	progressGradient.Color = PROGRESS_HEALTHY_GRADIENT
 	zoneGradient.Color = ZONE_OUTSIDE_GRADIENT
 	fishMarkerScale.Scale = 1
@@ -726,13 +862,19 @@ local function startReel(payload: BitePayload)
 	local zonePos = 0.5
 	local zoneVel = 0
 	local progress = reel.startProgress
-	local startedAt = os.clock()
+	-- Settle (ReelMastery.Settle): zone and fish start pinned to the centre with the bar
+	-- frozen; the reel proper (fish motion, BITE_GRACE, gain/drain) starts at `startedAt`.
+	local settleSeconds = ReelMastery.Settle.Seconds
+	local settleStart = os.clock()
+	local startedAt = settleStart + settleSeconds
 	local half = reel.zoneSize / 2
 	local wasInside = false
 	local wasLow = false
 	local markerScale = 1
 	local flawless = true -- the fish has not left the zone yet (a Perfect so far)
-	local lastTick = startedAt
+	local lastTick = startedAt -- progress integrates from the end of the settle only
+	-- Reduced Motion: no marker pop and no pulsing zone border (colours still change).
+	local reducedMotion = Kit.ReducedMotion()
 
 	-- Next spot the fish heads for, shaped by its personality: divers favour the
 	-- ends of the bar, zigzaggers cross to the other half, the rest wander.
@@ -752,6 +894,28 @@ local function startReel(payload: BitePayload)
 		debug.profilebegin(Performance.ProfilerTags.ReelMinigame)
 		local now = os.clock()
 		local elapsed = now - startedAt
+
+		-- Settle: fish and zone held at the centre, no input, no gain or drain. The
+		-- zone border breathes once and the bar reads READY.
+		if elapsed < 0 then
+			local settleT = math.clamp((now - settleStart) / settleSeconds, 0, 1)
+			local breath = if reducedMotion then 0.5 else math.sin(settleT * math.pi)
+			zoneVel = 0
+			zoneFrame.Position = UDim2.fromScale(zonePos, 0.5)
+			fishNeedle.Position = UDim2.fromScale(fishPos, 0.5)
+			fishMarker.Position = UDim2.fromScale(fishPos, 0.5)
+			zoneStroke.Color = ZONE_EDGE_INSIDE
+			zoneStroke.Thickness = SETTLE_EDGE_REST + (SETTLE_EDGE_THICKNESS - SETTLE_EDGE_REST) * breath
+			local shownProgress = math.clamp(progress, 0, 1)
+			progressFill.Size = UDim2.fromScale(shownProgress, 1)
+			AudioController.SetLoopPitch("reel", 0.85 + shownProgress * 0.58)
+			progressLabel.Text = `{motionName}  •  {SETTLE_LABEL}`
+			debug.profileend()
+			return
+		end
+		-- The frame that ends the settle moves things only for the time since it ended.
+		dt = math.min(dt, elapsed)
+
 		-- Progress integrates wall-clock time, not dt, so a reel can never finish
 		-- sooner than its real duration (the server's Perfect check relies on it).
 		local step = math.max(now - lastTick, 0)
@@ -812,17 +976,17 @@ local function startReel(payload: BitePayload)
 			zoneLeftEdge.BackgroundColor3 = edgeColor
 			zoneRightEdge.BackgroundColor3 = edgeColor
 			fishMarkerStroke.Color = if inside then FISH_INSIDE_STROKE else FISH_OUTSIDE_STROKE
-			fishNeedle.BackgroundColor3 = if inside then FISH_INSIDE_STROKE else Color3.fromHex("#FFD45C")
-			if inside then
+			fishNeedle.BackgroundColor3 = if inside then NEEDLE_INSIDE else NEEDLE_OUTSIDE
+			if inside and not reducedMotion then
 				markerScale = 1.15
 			end
 		end
-		local targetScale = if inside then 1.05 else 1.0
+		local targetScale = if inside and not reducedMotion then 1.05 else 1.0
 		markerScale += (targetScale - markerScale) * math.min(1, dt * 14)
 		fishMarkerScale.Scale = markerScale
 
 		if inside then
-			local pulse = 0.5 + 0.5 * math.sin(elapsed * 12)
+			local pulse = if reducedMotion then 0.5 else 0.5 + 0.5 * math.sin(elapsed * 12)
 			zoneStroke.Color = ZONE_EDGE_INSIDE
 			zoneStroke.Thickness = 3.0 + pulse * 0.6
 		else
@@ -894,9 +1058,13 @@ local function showCastHelp(message: string, buttonText: string, action: () -> (
 	castHelpText.Text = message
 	castHelpCaption.Text = buttonText
 	castHelpAction = action
-	castHelpScale.Scale = 0.9
 	castHelp.Visible = true
-	TweenService:Create(castHelpScale, HOVER_TWEEN, { Scale = 1 }):Play()
+	if Kit.ReducedMotion() then
+		castHelpScale.Scale = 1
+	else
+		castHelpScale.Scale = T.Motion.PanelInFrom
+		TweenService:Create(castHelpScale, T.Motion.PanelIn, { Scale = 1 }):Play()
+	end
 	if string.find(UserInputService:GetLastInputType().Name, "Gamepad") then
 		GuiService.SelectedObject = castHelpButton
 	end
@@ -961,7 +1129,7 @@ tryCast = function()
 		cancelCast()
 		return
 	end
-	if catchUid and not selling then
+	if catchUid and not selling and not placing then
 		dismissCatch()
 	end
 	if state ~= "Idle" then
@@ -1031,9 +1199,19 @@ local function centeredText(
 		Parent = parent,
 	})
 	if strokeThickness and strokeThickness > 0 then
-		Kit.TextStroke(label, TEXT_INK, strokeThickness)
+		Kit.TextStroke(label, C.Ink, strokeThickness)
 	end
 	return label
+end
+
+-- Colour a caption that sits on a role button the way Kit paints that role's own text.
+local function roleCaption(label: TextLabel, role: Tokens.Role)
+	local style = T.Role(role)
+	label.TextColor3 = style.text
+	local stroke = label:FindFirstChildOfClass("UIStroke")
+	if stroke then
+		stroke.Color = style.textStroke
+	end
 end
 
 -- Small drawn fish silhouette used both on the progress bar and inside FishMarker.
@@ -1083,8 +1261,7 @@ local function ribbonBanner(
 	fontSize: number,
 	withRibbonTails: boolean,
 	strokeThickness: number
-): (TextLabel, UIStroke)
-	local woodDark = Color3.fromRGB(76, 46, 20)
+): (TextLabel, UIStroke, Frame)
 	if withRibbonTails then
 		for _, side in { -1, 1 } do
 			local tail = Kit.Frame({
@@ -1096,24 +1273,26 @@ local function ribbonBanner(
 				ZIndex = 2,
 				Parent = parent,
 			})
-			Kit.Corner(tail, 4)
-			Kit.Gradient(tail, Color3.fromRGB(196, 134, 52), Color3.fromRGB(118, 68, 22))
-			Kit.Stroke(tail, woodDark, 2)
+			Kit.Corner(tail, T.Radius.XS)
+			Kit.Gradient(tail, C.Driftwood, C.DriftwoodDark)
+			Kit.Stroke(tail, C.Ink, 2)
 		end
 	end
 
+	-- A driftwood sign with a brass inner rim (the rim takes the rarity colour on the meter).
+	-- The instance keeps its old "BrassPlaque" name.
 	local plate = Kit.Frame({
 		Name = "BrassPlaque",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0),
 		Size = UDim2.fromOffset(width, height),
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		ZIndex = 4,
 		Parent = parent,
 	})
-	Kit.Corner(plate, 8)
-	Kit.Stroke(plate, woodDark, 3)
-	Kit.Gradient(plate, Color3.fromRGB(252, 212, 118), Color3.fromRGB(154, 92, 32))
+	Kit.Corner(plate, T.Radius.S)
+	Kit.Stroke(plate, C.Ink, T.Stroke.Rim)
+	Kit.Gradient(plate, C.Driftwood:Lerp(C.Brass, 0.25), C.DriftwoodDark)
 
 	local innerRim = Kit.Frame({
 		Name = "AccentRim",
@@ -1124,38 +1303,17 @@ local function ribbonBanner(
 		ZIndex = 5,
 		Parent = plate,
 	})
-	Kit.Corner(innerRim, 5)
-	local accentStroke = Kit.Stroke(innerRim, Color3.fromRGB(255, 232, 152), 1.8)
+	Kit.Corner(innerRim, T.Radius.XS + 1)
+	local accentStroke = Kit.Stroke(innerRim, C.Brass, 2)
 
 	local heading =
 		centeredText(plate, "Heading", "", UDim2.fromOffset(10, 0), UDim2.new(1, -20, 1, 0), fontSize, strokeThickness)
+	heading.TextColor3 = C.Foam
 	heading.ZIndex = 6
-	return heading, accentStroke
+	return heading, accentStroke, plate
 end
 
-local function attachHoverScale(button: TextButton)
-	local scale = Instance.new("UIScale")
-	scale.Scale = 1
-	scale.Parent = button
-	local hovered = false
-
-	button.MouseEnter:Connect(function()
-		hovered = true
-		TweenService:Create(scale, HOVER_TWEEN, { Scale = 1.04 }):Play()
-	end)
-	button.MouseLeave:Connect(function()
-		hovered = false
-		TweenService:Create(scale, HOVER_TWEEN, { Scale = 1 }):Play()
-	end)
-	button.MouseButton1Down:Connect(function()
-		TweenService:Create(scale, HOVER_TWEEN, { Scale = 0.97 }):Play()
-	end)
-	button.MouseButton1Up:Connect(function()
-		TweenService:Create(scale, HOVER_TWEEN, { Scale = if hovered then 1.04 else 1 }):Play()
-	end)
-end
-
-local function addBrassCornerBrackets(parent: Frame, brass: Color3, darkWood: Color3)
+local function addBrassCornerBrackets(parent: Frame)
 	for _, corner in
 		{
 			{ x = 0, y = 0, dx = -3, dy = -3 },
@@ -1172,9 +1330,9 @@ local function addBrassCornerBrackets(parent: Frame, brass: Color3, darkWood: Co
 			ZIndex = 3,
 			Parent = parent,
 		})
-		Kit.Corner(bracket, 4)
-		Kit.Gradient(bracket, Color3.fromRGB(246, 206, 118), brass)
-		Kit.Stroke(bracket, darkWood, 1.5)
+		Kit.Corner(bracket, T.Radius.XS)
+		Kit.Gradient(bracket, C.Brass:Lerp(WHITE, 0.3), C.BrassDark)
+		Kit.Stroke(bracket, C.Ink, T.Stroke.Hairline)
 	end
 end
 
@@ -1182,10 +1340,6 @@ local function build()
 	gui = Kit.ScreenGui("Reel", 20)
 	Kit.AutoScale(gui)
 	local compact = Kit.IsCompact()
-	local brass = Color3.fromRGB(205, 158, 80)
-	local darkWood = Color3.fromRGB(72, 44, 18)
-	local steel = Color3.fromRGB(118, 134, 152)
-	local dark = Color3.fromRGB(19, 25, 37)
 	local bottom = if compact then 78 else 112
 
 	statusLabel = centeredText(
@@ -1199,35 +1353,87 @@ local function build()
 	)
 	statusLabel.AnchorPoint = Vector2.new(0.5, 1)
 	statusLabel.BackgroundTransparency = 0.08
-	statusLabel.BackgroundColor3 = dark
+	statusLabel.BackgroundColor3 = C.Abyss
 	statusLabel.Visible = false
-	Kit.Corner(statusLabel, 12)
-	Kit.Stroke(statusLabel, brass, 1.5)
+	Kit.Corner(statusLabel, T.Radius.M)
+	Kit.Stroke(statusLabel, C.Brass, T.Stroke.Hairline)
 
 	-- Reeling Minigame Meter (sleek bottom-center placement leaving water & avatar unobstructed)
 	local reelWidth = if compact then 356 else 520
 	local reelHeight = if compact then 118 else 144
+	-- Sit above HUDController's dock tray (bottom inset 18 + height 92 on desktop, 12 + 68
+	-- compact) with a small gap. The old 78%-height centre put the meter's lower edge on the tray.
+	local reelBottom = if compact then 12 + 68 + 8 else 18 + 92 + 10
 	reelFrame = Kit.Frame({
 		Name = "ReelMeter",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.78),
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -reelBottom),
 		Size = UDim2.fromOffset(reelWidth, reelHeight),
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		Visible = false,
 		Parent = gui,
 	})
-	Kit.Corner(reelFrame, 12)
-	Kit.Gradient(reelFrame, Color3.fromRGB(48, 60, 78), Color3.fromRGB(17, 23, 35))
-	Kit.Trim(reelFrame, steel)
-	reelTitle, reelBannerAccent = ribbonBanner(
+	Kit.Corner(reelFrame, T.Radius.M)
+	-- Brass corner plates; Trim's edge stroke becomes the outer Ink outline, and the rarity
+	-- rim (Kit.RarityFrame, repainted on every bite) sits just inside it.
+	Kit.Trim(reelFrame, C.Brass)
+	local outerEdge = reelFrame:FindFirstChildOfClass("UIStroke")
+	if outerEdge then
+		outerEdge.Color = C.Ink
+		outerEdge.Thickness = 2
+		outerEdge.BorderStrokePosition = Enum.BorderStrokePosition.Outer
+	end
+	Kit.RarityFrame(reelFrame, "Common", { tint = REEL_FRAME_TINT, pips = false })
+	local rarityRim = reelFrame:FindFirstChild("RarityRim")
+	if rarityRim and rarityRim:IsA("UIStroke") then
+		rarityRim.BorderStrokePosition = Enum.BorderStrokePosition.Inner
+	end
+	local plateHeight = if compact then 28 else 30
+	local reelPlate
+	reelTitle, reelBannerAccent, reelPlate = ribbonBanner(
 		reelFrame,
 		reelWidth - (if compact then 28 else 64),
-		if compact then 26 else 30,
-		if compact then 13 else 15,
+		plateHeight,
+		if compact then T.Text.Caption else 16,
 		false,
 		1.4
 	)
-	reelTitle.TextColor3 = Color3.fromRGB(255, 245, 206)
+
+	-- Tier chip at the plate's right end: name + pips on a rarity-tinted pill (setRarityChip).
+	reelChipPipSize = if compact then 6 else 7
+	reelRarityChip = Kit.Frame({
+		Name = "RarityChip",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -RARITY_CHIP_INSET, 0.5, 0),
+		Size = UDim2.new(0, 0, 1, -RARITY_CHIP_INSET * 2),
+		BackgroundColor3 = C.Ink,
+		ZIndex = 6,
+		Parent = reelPlate,
+	})
+	local chipCorner = Kit.Corner(reelRarityChip, 0)
+	chipCorner.CornerRadius = UDim.new(0.5, 0)
+	reelRarityChipStroke = Kit.Stroke(reelRarityChip, C.Mist, T.Stroke.Hairline)
+	Kit.Padding(reelRarityChip, T.Space.S, 0)
+	local chipLayout = Kit.List(reelRarityChip, Enum.FillDirection.Horizontal, T.Space.XS)
+	chipLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	chipLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	reelRarityName = Kit.Label({
+		Name = "TierName",
+		Text = "",
+		Font = Kit.FontHeavy,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Foam,
+		TextWrapped = false,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromScale(0, 1),
+		LayoutOrder = 1,
+		ZIndex = 7,
+		Parent = reelRarityChip,
+	})
+	Kit.TextStroke(reelRarityName, C.Ink, 1.2)
+	reelTitle.TextTruncate = Enum.TextTruncate.AtEnd
+	setRarityChip("Common", Kit.RarityColor("Common"))
 
 	local inset = if compact then 16 else 22
 	local iconSlot = if compact then 22 else 26
@@ -1242,10 +1448,10 @@ local function build()
 		Size = UDim2.fromOffset(iconSlot, progressH + 4),
 		Parent = reelFrame,
 	})
-	addFishIcon(leftIcon, Color3.fromRGB(224, 234, 242), dark, if compact then 0.95 else 1.15)
+	addFishIcon(leftIcon, C.Mist, C.Ink, if compact then 0.95 else 1.15)
 
 	-- Right hook icon flanking the progress bar (procedural J-hook so every font renders it cleanly)
-	local hookColor = Color3.fromRGB(224, 234, 242)
+	local hookColor = C.Mist
 	local rightHook = Kit.Frame({
 		Name = "ProgressHookIcon",
 		BackgroundTransparency = 1,
@@ -1305,17 +1511,17 @@ local function build()
 	local barInset = inset + iconSlot + 6
 	local progressBack = Kit.Frame({
 		Name = "Progress",
-		BackgroundColor3 = Color3.fromRGB(14, 20, 30),
+		BackgroundColor3 = C.Deep,
 		Position = UDim2.fromOffset(barInset, progressY),
 		Size = UDim2.new(1, -2 * barInset, 0, progressH),
 		ClipsDescendants = true,
 		Parent = reelFrame,
 	})
-	Kit.Corner(progressBack, 8)
-	Kit.Stroke(progressBack, steel, 2)
+	Kit.Corner(progressBack, T.Radius.S)
+	Kit.Stroke(progressBack, C.Ink, 2)
 	progressFill = Kit.Frame({
 		Name = "ProgressFill",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		Size = UDim2.fromScale(0.35, 1),
 		Parent = progressBack,
 	})
@@ -1331,14 +1537,14 @@ local function build()
 		"",
 		UDim2.fromOffset(0, if compact then 35 else 46),
 		UDim2.new(1, 0, 0, if compact then 16 else 20),
-		if compact then 12 else 14,
+		T.Text.Caption,
 		1.4
 	)
-	progressLabel.TextColor3 = Color3.fromRGB(255, 224, 128)
+	progressLabel.TextColor3 = C.Foam
 
 	-- Mastery row (plan 2.2): the Perfect streak / assist on the left, and a "PERFECT"
 	-- pip on the right that stays lit while the fish has never left the zone.
-	local sideWidth = if compact then 96 else 130
+	local sideWidth = if compact then 98 else 130
 	local rowY = if compact then 35 else 46
 	local rowH = if compact then 16 else 20
 	comboLabel = centeredText(
@@ -1347,11 +1553,11 @@ local function build()
 		"",
 		UDim2.fromOffset(inset, rowY),
 		UDim2.fromOffset(sideWidth, rowH),
-		if compact then 11 else 13,
+		T.Text.Caption,
 		1.2
 	)
 	comboLabel.TextXAlignment = Enum.TextXAlignment.Left
-	comboLabel.TextColor3 = Color3.fromRGB(150, 232, 255)
+	comboLabel.TextColor3 = C.Lagoon:Lerp(C.Foam, 0.45)
 	comboLabel.Visible = false
 	flawlessLabel = centeredText(
 		reelFrame,
@@ -1359,11 +1565,12 @@ local function build()
 		"★ PERFECT",
 		UDim2.new(1, -(inset + sideWidth), 0, rowY),
 		UDim2.fromOffset(sideWidth, rowH),
-		if compact then 11 else 13,
+		T.Text.Caption,
 		1.2
 	)
 	flawlessLabel.TextXAlignment = Enum.TextXAlignment.Right
-	flawlessLabel.TextColor3 = Theme.Gold
+	-- Sun is earned-reward yellow; a Perfect is earned, never bought.
+	flawlessLabel.TextColor3 = C.Sun
 	flawlessLabel.Visible = false
 
 	-- Catch / Tension Track
@@ -1371,13 +1578,13 @@ local function build()
 	local trackH = if compact then 28 else 36
 	track = Kit.Frame({
 		Name = "TensionTrack",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		Position = UDim2.fromOffset(inset, trackY),
 		Size = UDim2.new(1, -2 * inset, 0, trackH),
 		Parent = reelFrame,
 	})
-	Kit.Corner(track, 9)
-	Kit.Stroke(track, steel, 2)
+	Kit.Corner(track, T.Radius.S + 1)
+	Kit.Stroke(track, C.Ink, 2)
 	local trackGradient = Instance.new("UIGradient")
 	trackGradient.Rotation = 0
 	trackGradient.Color = TENSION_TRACK_GRADIENT
@@ -1392,8 +1599,9 @@ local function build()
 		BackgroundTransparency = 1,
 		Parent = track,
 	})
-	Kit.Corner(trackRecess, 8)
-	Kit.Stroke(trackRecess, Color3.fromHex("#060A11"), 1.5)
+	Kit.Corner(trackRecess, T.Radius.S)
+	local recessStroke = Kit.Stroke(trackRecess, C.Ink, T.Stroke.Hairline)
+	recessStroke.Transparency = 0.3
 
 	-- Unclipped track container: zonePos is clamped to [half, 1 - half] so CatchZone
 	-- never overflows horizontally, and leaving ClipsDescendants false keeps all 4
@@ -1404,22 +1612,22 @@ local function build()
 		Size = UDim2.fromScale(1, 1),
 		Parent = track,
 	})
-	Kit.Corner(trackClip, 8)
+	Kit.Corner(trackClip, T.Radius.S)
 
 	for tick = 1, 15 do
 		Kit.Frame({
 			Name = "Tick",
 			Position = UDim2.fromScale(tick / 16, 0.16),
 			Size = UDim2.new(0, 1, 0.68, 0),
-			BackgroundColor3 = Color3.fromHex("#26354A"),
-			BackgroundTransparency = 0.25,
+			BackgroundColor3 = C.Shoal,
+			BackgroundTransparency = 0.35,
 			Parent = trackClip,
 		})
 	end
 
 	zoneFrame = Kit.Frame({
 		Name = "CatchZone",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		BackgroundTransparency = 0.03,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
@@ -1436,7 +1644,7 @@ local function build()
 
 	local zoneGloss = Kit.Frame({
 		Name = "Gloss",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		BackgroundTransparency = 0.78,
 		Position = UDim2.fromOffset(3, 2),
 		Size = UDim2.new(1, -6, 0.42, 0),
@@ -1475,7 +1683,7 @@ local function build()
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.new(0, 2, 1, 8),
-		BackgroundColor3 = Color3.fromHex("#FFD45C"),
+		BackgroundColor3 = NEEDLE_OUTSIDE,
 		ZIndex = 3,
 		Active = false,
 		Parent = track,
@@ -1485,20 +1693,21 @@ local function build()
 
 	fishMarker = Kit.Frame({
 		Name = "FishMarker",
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(if compact then 28 else 34, if compact then 34 else 44),
 		ZIndex = 4,
 		Parent = track,
 	})
-	Kit.Corner(fishMarker, 11)
-	fishMarkerStroke = Kit.Stroke(fishMarker, FISH_OUTSIDE_STROKE, 2.5)
-	Kit.Gradient(fishMarker, Color3.fromHex("#FFFDF0"), Color3.fromHex("#FFD45C"))
+	Kit.Corner(fishMarker, T.Radius.M - 1)
+	fishMarkerStroke = Kit.Stroke(fishMarker, FISH_OUTSIDE_STROKE, T.Stroke.Rim)
+	-- A Foam float with an Ink fish: reads on the Deep track and on the Kelp zone alike.
+	Kit.Gradient(fishMarker, C.Foam, C.Mist)
 	fishMarkerScale = Instance.new("UIScale")
 	fishMarkerScale.Scale = 1
 	fishMarkerScale.Parent = fishMarker
-	addFishIcon(fishMarker, Color3.fromHex("#101A28"), Color3.fromHex("#FFFDF0"), if compact then 0.98 else 1.16)
+	addFishIcon(fishMarker, C.Ink, C.Foam, if compact then 0.98 else 1.16)
 
 	local hint = centeredText(
 		reelFrame,
@@ -1508,40 +1717,49 @@ local function build()
 			else "HOLD to pull right  •  RELEASE to drift left  •  keep the fish in the green zone",
 		UDim2.fromOffset(8, if compact then 89 else 113),
 		UDim2.new(1, -16, 0, 22),
-		if compact then 12 else 13,
+		T.Text.Caption,
 		0,
 		Kit.Font
 	)
-	hint.TextColor3 = Color3.fromHex("#F4F7FC")
+	hint.TextColor3 = C.Mist
 
 	-- Caught Fish Celebration Card (docked right so center avatar + hoisted fish stay 100% visible)
 	local width = if compact then 278 else 356
 	local height = if compact then 246 else 348
+	-- The PLACE NOW row adds one button row; the scale-laid-out content keeps the
+	-- original height inside `cardBody`, so it does not stretch.
+	cardBaseHeight = height
+	cardPlaceRowHeight = Kit.Compact.ButtonHeight + CARD_ROW_GAP
 	card = Kit.Frame({
 		Name = "CatchCard",
 		AnchorPoint = Vector2.new(1, 0.5),
-		Position = if compact then UDim2.new(1, -12, 0.48, 0) else UDim2.new(1, -22, 0.50, 0),
-		Size = UDim2.fromOffset(width, height),
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		Position = if compact then UDim2.new(1, -12, CARD_Y_COMPACT, 0) else UDim2.new(1, -22, CARD_Y, 0),
+		Size = UDim2.fromOffset(width, height + cardPlaceRowHeight),
+		BackgroundColor3 = WHITE,
 		Visible = false,
 		Parent = gui,
 	})
-	Kit.Corner(card, 14)
-	Kit.Gradient(card, Color3.fromRGB(46, 54, 70), Color3.fromRGB(17, 22, 34))
-	Kit.Trim(card, brass)
-	addBrassCornerBrackets(card, brass, darkWood)
+	Kit.Corner(card, T.Radius.M + 2)
+	Kit.Gradient(card, C.Abyss:Lerp(C.Shoal, 0.4), C.Abyss:Lerp(C.Ink, 0.5))
+	Kit.Trim(card, C.Brass)
+	addBrassCornerBrackets(card)
 	cardScale = Instance.new("UIScale")
 	cardScale.Parent = card
+	local cardBody = Kit.Frame({
+		Name = "Body",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(width, height),
+		Parent = card,
+	})
 
 	cardBanner = ribbonBanner(
 		card,
 		width - (if compact then 20 else 28),
 		if compact then 34 else 44,
-		if compact then 13 else 17,
+		if compact then T.Text.Caption else 17,
 		true,
 		2
 	)
-	cardBanner.TextColor3 = Color3.fromRGB(255, 244, 196)
 
 	-- Soft rarity glow halo behind the SpecimenMount
 	previewGlow = Kit.Frame({
@@ -1549,10 +1767,10 @@ local function build()
 		AnchorPoint = Vector2.new(0.5, 0),
 		Position = UDim2.fromScale(0.5, 0.115),
 		Size = UDim2.fromScale(0.67, 0.365),
-		BackgroundColor3 = Theme.Gold,
+		BackgroundColor3 = C.Sun,
 		BackgroundTransparency = 0.72,
 		ZIndex = 1,
-		Parent = card,
+		Parent = cardBody,
 	})
 	Kit.Corner(previewGlow, 15)
 
@@ -1561,15 +1779,15 @@ local function build()
 		AnchorPoint = Vector2.new(0.5, 0),
 		Position = UDim2.fromScale(0.5, 0.125),
 		Size = UDim2.fromScale(0.63, 0.345),
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = WHITE,
 		ZIndex = 2,
-		Parent = card,
+		Parent = cardBody,
 	})
-	Kit.Corner(mount, 12)
-	previewOuterStroke = Kit.Stroke(mount, brass, 3)
+	Kit.Corner(mount, T.Radius.M)
+	previewOuterStroke = Kit.Stroke(mount, C.Brass, 3)
 	previewMountGradient = Instance.new("UIGradient")
 	previewMountGradient.Rotation = 90
-	previewMountGradient.Color = ColorSequence.new(Color3.fromRGB(92, 102, 120), Color3.fromRGB(32, 38, 52))
+	previewMountGradient.Color = ColorSequence.new(C.Shoal, C.Abyss)
 	previewMountGradient.Parent = mount
 
 	-- Crisp inner metallic border (double-border look)
@@ -1583,7 +1801,7 @@ local function build()
 		Parent = mount,
 	})
 	Kit.Corner(innerBorder, 9)
-	previewStroke = Kit.Stroke(innerBorder, Color3.fromRGB(218, 228, 240), 1.5)
+	previewStroke = Kit.Stroke(innerBorder, C.Mist, T.Stroke.Hairline)
 
 	cardPreview = Kit.Frame({
 		Name = "Specimen",
@@ -1600,15 +1818,15 @@ local function build()
 		"",
 		UDim2.fromScale(0.5, 1),
 		UDim2.fromOffset(if compact then 110 else 128, if compact then 22 else 26),
-		if compact then 12 else 14,
+		T.Text.Caption,
 		1.4
 	)
 	cardTag.AnchorPoint = Vector2.new(0.5, 0.5)
 	cardTag.BackgroundTransparency = 0
-	cardTag.BackgroundColor3 = Color3.fromRGB(20, 26, 38)
+	cardTag.BackgroundColor3 = C.Ink
 	cardTag.ZIndex = 6
-	Kit.Corner(cardTag, 8)
-	cardTagStroke = Kit.Stroke(cardTag, steel, 2)
+	Kit.Corner(cardTag, T.Radius.S)
+	cardTagStroke = Kit.Stroke(cardTag, C.Shoal, 2)
 
 	-- Bright gold Colossal pill badge at the top-right of the preview frame
 	colossalBadge = centeredText(
@@ -1616,21 +1834,22 @@ local function build()
 		"ColossalBadge",
 		"★ COLOSSAL ★",
 		UDim2.new(1, 6, 0, -4),
-		UDim2.fromOffset(if compact then 104 else 120, if compact then 22 else 25),
-		if compact then 11 else 13,
+		UDim2.fromOffset(if compact then 118 else 128, if compact then 22 else 25),
+		T.Text.Caption,
 		0
 	)
 	colossalBadge.AnchorPoint = Vector2.new(0.85, 0.25)
 	colossalBadge.BackgroundTransparency = 0
-	colossalBadge.TextColor3 = Color3.fromRGB(48, 26, 6)
+	colossalBadge.TextColor3 = C.Ink
 	colossalBadge.Visible = false
 	colossalBadge.ZIndex = 7
-	Kit.Corner(colossalBadge, 8)
-	Kit.Gradient(colossalBadge, Color3.fromRGB(255, 232, 112), Color3.fromRGB(222, 148, 28))
-	Kit.Stroke(colossalBadge, darkWood, 2)
+	Kit.Corner(colossalBadge, T.Radius.S)
+	-- Colossal owns gold display type (report: "Rarity, mutation and size are three axes").
+	Kit.Gradient(colossalBadge, C.Sun:Lerp(WHITE, 0.35), C.SunDark)
+	Kit.Stroke(colossalBadge, C.Ink, 2)
 
 	cardName = centeredText(
-		card,
+		cardBody,
 		"Species",
 		"",
 		UDim2.fromScale(0.04, 0.51),
@@ -1638,72 +1857,74 @@ local function build()
 		if compact then 20 else 26,
 		2
 	)
-	cardName.TextColor3 = Color3.fromRGB(255, 214, 86)
+	cardName.TextColor3 = C.Foam
 	cardName.TextTruncate = Enum.TextTruncate.AtEnd
 
 	cardDetail = centeredText(
-		card,
+		cardBody,
 		"CatchDetails",
 		"",
 		UDim2.fromScale(0.04, 0.615),
 		UDim2.fromScale(0.92, 0.072),
-		if compact then 12 else 15,
+		if compact then T.Text.Caption else 15,
 		0,
 		Kit.Font
 	)
-	cardDetail.TextColor3 = Color3.fromRGB(234, 238, 244)
+	cardDetail.TextColor3 = C.Mist
 	cardDetail.TextTruncate = Enum.TextTruncate.AtEnd
 
 	cardIncome = centeredText(
-		card,
+		cardBody,
 		"PondIncome",
 		"",
 		UDim2.fromScale(0.10, 0.70),
 		UDim2.fromScale(0.80, 0.095),
-		if compact then 13 else 17,
+		if compact then T.Text.Caption else 17,
 		1.4
 	)
 	cardIncome.BackgroundTransparency = 0
-	cardIncome.BackgroundColor3 = Color3.fromRGB(16, 22, 34)
-	cardIncome.TextColor3 = Theme.Gold
-	Kit.Corner(cardIncome, 10)
-	Kit.Stroke(cardIncome, brass, 1.8)
+	cardIncome.BackgroundColor3 = C.Ink
+	cardIncome.TextColor3 = C.Sun
+	Kit.Corner(cardIncome, T.Radius.S + 2)
+	Kit.Stroke(cardIncome, C.Brass, 1.8)
 
-	local function action(name: string, x: number, top: Color3, base: Color3, borderColor: Color3): TextButton
-		local button = Kit.Button({
+	-- Tactile role buttons (Kit lip paint + Kit.HoverScale, which respects Reduced Motion):
+	-- PLACE NOW is the primary "go" action (Kelp, full width); Keep is the quiet default
+	-- (Lagoon: it just stows the fish); Sell earns Gold (Sun).
+	local function action(name: string, x: number, role: Tokens.Role): TextButton
+		return Kit.RoleButton({
 			Name = name,
 			Text = "",
 			AnchorPoint = Vector2.new(0.5, 1),
-			Position = UDim2.new(x, 0, 1, -10),
+			Position = UDim2.new(x, 0, 1, -CARD_BUTTON_INSET),
 			Size = UDim2.new(0.43, 0, 0, Kit.Compact.ButtonHeight),
-			BackgroundColor3 = Color3.new(1, 1, 1),
 			ZIndex = 4,
 			Parent = card,
-		})
-		Kit.Corner(button, 10)
-		Kit.Gradient(button, top, base)
-		Kit.Stroke(button, borderColor, 2.2)
-
-		-- Subtle glossy top highlight strip
-		local gloss = Kit.Frame({
-			Name = "Gloss",
-			AnchorPoint = Vector2.new(0.5, 0),
-			Position = UDim2.new(0.5, 0, 0, 3),
-			Size = UDim2.new(1, -10, 0.38, 0),
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			BackgroundTransparency = 0.76,
-			ZIndex = 5,
-			Parent = button,
-		})
-		Kit.Corner(gloss, 6)
-
-		attachHoverScale(button)
-		return button
+		}, role)
 	end
 
-	keepButton =
-		action("Keep", 0.27, Color3.fromRGB(98, 214, 88), Color3.fromRGB(30, 118, 52), Color3.fromRGB(34, 72, 34))
-	sellButton = action("Sell", 0.73, Color3.fromRGB(255, 200, 78), Color3.fromRGB(172, 98, 24), darkWood)
+	keepButton = action("Keep", 0.27, "Lagoon")
+	sellButton = action("Sell", 0.73, "Sun")
+	placeButton = Kit.RoleButton({
+		Name = "PlaceNow",
+		Text = "",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -(CARD_BUTTON_INSET + Kit.Compact.ButtonHeight + CARD_ROW_GAP)),
+		Size = UDim2.new(0.89, 0, 0, Kit.Compact.ButtonHeight),
+		ZIndex = 4,
+		Parent = card,
+	}, "Kelp")
+	placeCaption = centeredText(
+		placeButton,
+		"Caption",
+		"PLACE NOW",
+		UDim2.fromOffset(0, 0),
+		UDim2.fromScale(1, 1),
+		if compact then T.Text.Body else 20,
+		1.4
+	)
+	roleCaption(placeCaption, "Kelp")
+	placeCaption.ZIndex = 6
 
 	keepCaption = centeredText(
 		keepButton,
@@ -1711,9 +1932,10 @@ local function build()
 		"KEEP",
 		UDim2.fromOffset(0, 0),
 		UDim2.fromScale(1, 1),
-		if compact then 14 else 18,
+		if compact then T.Text.Caption else 18,
 		1.4
 	)
+	roleCaption(keepCaption, "Lagoon")
 	keepCaption.ZIndex = 6
 	saleLabel = centeredText(
 		sellButton,
@@ -1721,15 +1943,20 @@ local function build()
 		"",
 		UDim2.fromOffset(0, 0),
 		UDim2.fromScale(1, 1),
-		if compact then 13 else 16,
+		if compact then T.Text.Caption else 16,
 		1.4
 	)
+	roleCaption(saleLabel, "Sun")
 	saleLabel.ZIndex = 6
 
 	keepButton.NextSelectionRight = sellButton
 	sellButton.NextSelectionLeft = keepButton
+	placeButton.NextSelectionDown = keepButton
+	keepButton.NextSelectionUp = placeButton
+	sellButton.NextSelectionUp = placeButton
 	keepButton.Activated:Connect(dismissCatch)
 	sellButton.Activated:Connect(sellCatch)
+	placeButton.Activated:Connect(placeCatch)
 
 	-- "SNAP!" stamp for a lost fish (above the reel meter's spot, clear of the avatar).
 	snapLabel = centeredText(
@@ -1742,7 +1969,7 @@ local function build()
 		2.5
 	)
 	snapLabel.AnchorPoint = Vector2.new(0.5, 0.5)
-	snapLabel.TextColor3 = Color3.fromRGB(255, 186, 104)
+	snapLabel.TextColor3 = C.Coral -- a lost fish is the one loss on this screen
 	snapLabel.Visible = false
 	snapLabel.ZIndex = 8
 	snapScale = Instance.new("UIScale")
@@ -1759,7 +1986,7 @@ local function build()
 		2.5
 	)
 	perfectLabel.AnchorPoint = Vector2.new(0.5, 0.5)
-	perfectLabel.TextColor3 = Theme.Gold
+	perfectLabel.TextColor3 = C.Sun -- earned reward
 	perfectLabel.Visible = false
 	perfectLabel.ZIndex = 8
 	perfectScale = Instance.new("UIScale")
@@ -1773,7 +2000,7 @@ local function build()
 		if compact then 14 else 17,
 		1.6
 	)
-	perfectCombo.TextColor3 = Color3.fromRGB(255, 244, 196)
+	perfectCombo.TextColor3 = C.Foam
 	perfectCombo.ZIndex = 8
 
 	-- Blocked-cast fix-it prompt: bottom-centre (where the line status sits), so it
@@ -1784,16 +2011,16 @@ local function build()
 		Position = UDim2.new(0.5, 0, 1, -bottom),
 		Size = UDim2.fromOffset(if compact then 332 else 400, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = dark,
+		BackgroundColor3 = C.Abyss,
 		BackgroundTransparency = 0.04,
 		Visible = false,
 		ZIndex = 6,
 		Parent = gui,
 	})
-	Kit.Corner(castHelp, 12)
-	Kit.Stroke(castHelp, Color3.fromRGB(235, 162, 42), 2)
-	Kit.Padding(castHelp, 12, 10)
-	local helpLayout = Kit.List(castHelp, Enum.FillDirection.Vertical, 8)
+	Kit.Corner(castHelp, T.Radius.M)
+	Kit.Stroke(castHelp, C.Coral, 2) -- a refused cast is an alert
+	Kit.Padding(castHelp, T.Space.M, 10)
+	local helpLayout = Kit.List(castHelp, Enum.FillDirection.Vertical, T.Space.S)
 	helpLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	castHelpScale = Instance.new("UIScale")
 	castHelpScale.Parent = castHelp
@@ -1803,7 +2030,7 @@ local function build()
 		Text = "",
 		TextSize = if compact then 14 else 16,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		TextColor3 = Color3.fromRGB(255, 232, 186),
+		TextColor3 = C.Foam,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 1,
@@ -1811,19 +2038,14 @@ local function build()
 		Parent = castHelp,
 	})
 
-	castHelpButton = Kit.Button({
+	castHelpButton = Kit.RoleButton({
 		Name = "Fix",
 		Text = "",
-		BackgroundColor3 = Color3.new(1, 1, 1),
 		Size = UDim2.new(1, 0, 0, Kit.Compact.ButtonHeight),
 		LayoutOrder = 2,
 		ZIndex = 7,
 		Parent = castHelp,
-	})
-	Kit.Corner(castHelpButton, 10)
-	Kit.Gradient(castHelpButton, Color3.fromRGB(98, 214, 88), Color3.fromRGB(30, 118, 52))
-	Kit.Stroke(castHelpButton, Color3.fromRGB(34, 72, 34), 2)
-	attachHoverScale(castHelpButton)
+	}, "Kelp")
 	-- Caption is a child label: the button's gradient would tint its own text.
 	castHelpCaption = centeredText(
 		castHelpButton,
@@ -1834,6 +2056,7 @@ local function build()
 		if compact then 17 else 19,
 		1.4
 	)
+	roleCaption(castHelpCaption, "Kelp")
 	castHelpCaption.ZIndex = 8
 	castHelpButton.Activated:Connect(function()
 		local fix = castHelpAction
@@ -1855,6 +2078,12 @@ function ReelController.Init()
 end
 
 function ReelController.Start()
+	-- Keep PLACE NOW / POND FULL true while the card is up (a slot bought or freed).
+	ClientState.OnState(function()
+		if catchUid and not catchAutoSold then
+			refreshPlaceButton()
+		end
+	end)
 	player.CharacterAdded:Connect(function()
 		setMovementLocked(false)
 		if state == "Reeling" then
@@ -1871,6 +2100,8 @@ function ReelController.Start()
 	end)
 	Net.Event("Bite").OnClientEvent:Connect(function(payload: BitePayload)
 		if state == "Waiting" and payload.castId == castId then
+			-- Only this client learns the rarity (FireClient), so only its own "!" is tinted.
+			FishingVisualController.SetLocalBiteRarity(payload.rarity)
 			AudioController.Play("BiteAlert")
 			CameraController.AddTrauma(0.24)
 			startReel(payload)

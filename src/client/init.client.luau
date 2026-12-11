@@ -69,12 +69,27 @@ HubNpcController.OnPondGuideRequested(function(action)
 	end
 end)
 
--- Guide / goal buttons in the sidebar, and the leaderboards panel.
+-- Guide / goal buttons in the sidebar, and the leaderboards panel (its This Server tab is the
+-- Server Best Catches board, which left the quest list).
 SidebarController.SetHandlers({
 	runAction = HUDController.RunAction,
 	openLeaderboard = LeaderboardController.Toggle,
 })
-LeaderboardController.OnOpen(HUDController.ClosePanel)
+-- The HUD's Daily-claim + "?" guide row lives in the sidebar column, above the pinned card.
+SidebarController.MountUtility(HUDController.GetUtilityRow())
+-- One pop-up at a time: the Quests pop-up and the leaderboards close each other and HUD panels.
+SidebarController.OnOpen(function()
+	HUDController.ClosePanel()
+	LeaderboardController.Close()
+end)
+LeaderboardController.OnOpen(function()
+	HUDController.ClosePanel()
+	SidebarController.Close()
+end)
+HUDController.OnPanelOpen(function()
+	SidebarController.Close()
+	LeaderboardController.Close()
+end)
 
 -- Wire live player settings to visual/world controllers.
 ClientSettings.OnChanged(function(settings)

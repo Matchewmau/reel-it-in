@@ -524,6 +524,76 @@ function Creatures.RollRarity(rng: Random, ctx: RarityRollContext): Rarity
 	return Rarities.Order[Weighted.PickIndex(rng, ordered)]
 end
 
+-- Catch odds (HUD plan step 4) -----------------------------------------------------
+-- The factors the server reads for one cast, already resolved to numbers. Keeping the
+-- composition here (pure, no Player) lets the cast, the GetCatchOdds disclosure and
+-- tools/sim/economy.luau build the context the same way, so the sheet cannot drift
+-- from the roll.
+export type RollFactors = {
+	rodLuck: number, -- Rods.GetStats(...).luck
+	pondLuckBonus: number, -- PondService.GetFishingBonuses: aura + Blessing (additive)
+	indexLuckBonus: number, -- IndexService.GetPermanentLuckBonus (additive)
+	baitLuck: number, -- the bait's luck, or Baits.NoBaitLuck on a bare hook
+	rarityMultipliers: { [Rarity]: number }?, -- the bait's per-tier multipliers
+	socialLuck: number, -- SocialBonusService.GetLuckMultiplier
+	liveLuck: number, -- LiveConfigService.GetLuckMultiplier
+	pondRarePlusBonus: number, -- pond aura Rare+ bonus (additive)
+	weatherRarePlusBonus: number, -- WeatherService.GetRarePlusBonus (additive)
+}
+
+-- The rarity roll context for one cast. The multiplication order is the one the
+-- cast has always used (FishingService), so the floats are identical.
+function Creatures.ComposeRollContext(factors: RollFactors): RarityRollContext
+	return {
+		luck = factors.rodLuck
+			* (1 + factors.pondLuckBonus + factors.indexLuckBonus)
+			* factors.baitLuck
+			* factors.socialLuck
+			* factors.liveLuck,
+		rarityMultipliers = factors.rarityMultipliers,
+		rarePlusBonus = factors.pondRarePlusBonus + factors.weatherRarePlusBonus,
+	}
+end
+
+-- The table with no modifiers at all (Luck x1, no bait, no weather): the "Base" column.
+Creatures.BaseRollContext = { luck = 1 } :: RarityRollContext
+
+export type CatchOddsReport = {
+	odds: { [Rarity]: number }, -- percent, from GetRarityOdds(ctx): what the roll uses
+	baseOdds: { [Rarity]: number }, -- percent, from GetRarityOdds(BaseRollContext)
+	species: { [Rarity]: { string } }, -- in-season species ids per tier (equal split)
+}
+
+local function toPercent(odds: { [Rarity]: number }): { [Rarity]: number }
+	local pct: { [Rarity]: number } = {}
+	for _, rarity: Rarity in Rarities.Order do
+		pct[rarity] = odds[rarity] * 100
+	end
+	return pct
+end
+
+-- What GetCatchOdds discloses for `ctx` in `biome` at `now` (UTC epoch seconds).
+-- `odds` comes from the same GetRarityOdds -> GetRarityWeights path RollRarity uses,
+-- and `species` from the same in-season pools RollSpecies picks from uniformly.
+-- Every biome has a resident species at every tier (tools/sim/economy.luau checks it;
+-- rotating species always share a tier with one), so RollSpecies never steps a tier
+-- down and the tier odds are the catch odds.
+function Creatures.GetCatchOddsReport(ctx: RarityRollContext, biome: Biome, now: number): CatchOddsReport
+	local species: { [Rarity]: { string } } = {}
+	for _, rarity: Rarity in Rarities.Order do
+		local ids: { string } = {}
+		for _, def in Creatures.GetAvailablePool(biome, rarity, now) do
+			table.insert(ids, def.id)
+		end
+		species[rarity] = ids
+	end
+	return {
+		odds = toPercent(Creatures.GetRarityOdds(ctx)),
+		baseOdds = toPercent(Creatures.GetRarityOdds(Creatures.BaseRollContext)),
+		species = species,
+	}
+end
+
 -- Picks a species of the rolled rarity, uniformly among those in season at `now`
 -- (UTC epoch seconds; defaults to the server clock). If the biome has none at that
 -- tier, steps down a tier at a time until it finds one. Out-of-season species are

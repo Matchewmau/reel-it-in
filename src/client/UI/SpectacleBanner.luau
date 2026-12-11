@@ -1,15 +1,25 @@
 --!strict
--- Sleek nautical brass/navy/steel top-center spectacle banner for rare catches,
--- server announcements, and milestone flex moments. Queues back-to-back calls
--- cleanly (max 4) and adapts to compact phones via Kit.IsCompact().
+-- Top-centre spectacle banner for rare catches, server announcements and milestone flex
+-- moments, on the lagoon tokens (Abyss plaque, Brass trim, the caller's accent on the trim).
+-- Queues back-to-back calls cleanly (max 4) and adapts to compact phones via Kit.IsCompact().
+-- When the accent is a rarity colour the banner also shows that tier's pips, so rarity never
+-- rests on colour alone. Under reduced motion it appears and leaves in place (no slide, pop
+-- or shimmer sweep).
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
 
+local Types = require(ReplicatedStorage.Shared.Types)
+local Rarities = require(ReplicatedStorage.Shared.Config.Rarities)
 local Kit = require(script.Parent.Kit)
 
 local SpectacleBanner = {}
 
-local Theme = Kit.Theme
+type Rarity = Types.Rarity
+
+local C = Kit.Color
+local T = Kit.Tokens
 
 local MAX_QUEUE = 4
 local DEFAULT_DURATION = 4.2
@@ -30,6 +40,9 @@ local COMPACT_REST_Y = 72
 
 local HIDDEN_Y = -92
 local BANNER_ZINDEX = 30
+local PIP_SIZE = 6
+local SUBTITLE_MAX_LINES = 2 -- a long subtitle wraps (the banner grows) instead of truncating
+local RARITY_MATCH = 0.02 -- per-channel tolerance when matching an accent to a rarity colour
 
 local ENTER_TWEEN = TweenInfo.new(ENTER_TIME, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local EXIT_TWEEN = TweenInfo.new(EXIT_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
@@ -59,6 +72,7 @@ type BannerRefs = {
 	rightPipCore: Frame,
 	titleLabel: TextLabel,
 	subtitleLabel: TextLabel,
+	pipHolder: Frame,
 }
 
 local refs: BannerRefs? = nil
@@ -90,20 +104,20 @@ local function makePip(parent: GuiObject, name: string, anchorX: number, posOffs
 		Position = UDim2.new(anchorX, posOffsetX, 0.5, 0),
 		Size = UDim2.fromOffset(10, 10),
 		Rotation = 45,
-		BackgroundColor3 = Theme.Brass,
+		BackgroundColor3 = C.Brass,
 		ZIndex = BANNER_ZINDEX + 4,
 		Active = false,
 		Parent = parent,
 	})
 	Kit.Corner(pip, 2)
-	Kit.Stroke(pip, Theme.PanelDark, 1.4)
+	Kit.Stroke(pip, C.Ink, 1.4)
 
 	local core = Kit.Frame({
 		Name = "Core",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(4, 4),
-		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = C.Foam,
 		ZIndex = BANNER_ZINDEX + 5,
 		Active = false,
 		Parent = pip,
@@ -111,6 +125,10 @@ local function makePip(parent: GuiObject, name: string, anchorX: number, posOffs
 	Kit.Corner(core, 1)
 
 	return pip, core
+end
+
+local function textInsetFor(compact: boolean): number
+	return if compact then 30 else 42
 end
 
 local function applyResponsiveLayout(banner: BannerRefs): number
@@ -128,23 +146,71 @@ local function applyResponsiveLayout(banner: BannerRefs): number
 	banner.rightPip.Size = UDim2.fromOffset(pipSize, pipSize)
 	banner.rightPip.Position = UDim2.new(1, -pipInset, 0.5, 0)
 
-	local textInset = if compact then 30 else 42
-	banner.titleLabel.TextSize = if compact then 16 else 20
+	local textInset = textInsetFor(compact)
+	banner.titleLabel.TextSize = if compact then T.Text.Body else T.Text.Button
 	banner.titleLabel.Position = UDim2.fromOffset(textInset, if compact then 7 else 9)
 	banner.titleLabel.Size = UDim2.new(1, -textInset * 2, 0, if compact then 22 else 26)
 
-	banner.subtitleLabel.TextSize = if compact then 11 else 13
+	banner.subtitleLabel.TextSize = T.Text.Caption
+	banner.subtitleLabel.TextWrapped = false
 	banner.subtitleLabel.Position = UDim2.fromOffset(textInset, if compact then 30 else 36)
 	banner.subtitleLabel.Size = UDim2.new(1, -textInset * 2, 0, if compact then 18 else 20)
 
 	return restY
 end
 
+local function textSize(text: string, size: number, font: Enum.Font, width: number): Vector2
+	return TextService:GetTextSize(text, size, font, Vector2.new(width, 10_000))
+end
+
+-- Fit the text instead of truncating it: the title steps down toward the Caption floor until it
+-- fits on one line, and a long subtitle wraps onto a second line with the plaque growing to hold it.
+local function fitText(banner: BannerRefs, entry: BannerEntry)
+	local compact = Kit.IsCompact()
+	local available = banner.root.Size.X.Offset - textInsetFor(compact) * 2
+
+	local title = banner.titleLabel
+	local size = title.TextSize
+	while size > T.Text.Caption and textSize(entry.title, size, title.Font, 10_000).X > available do
+		size -= 1
+	end
+	title.TextSize = size
+
+	if entry.subtitle == "" then
+		return
+	end
+	local subtitle = banner.subtitleLabel
+	local lineHeight = textSize("Ag", subtitle.TextSize, subtitle.Font, 10_000).Y
+	local wrapped = textSize(entry.subtitle, subtitle.TextSize, subtitle.Font, available).Y
+	local lines = math.clamp(math.round(wrapped / lineHeight), 1, SUBTITLE_MAX_LINES)
+	if lines > 1 then
+		local extra = (lines - 1) * lineHeight
+		subtitle.TextWrapped = true
+		subtitle.Size = UDim2.new(1, -textInsetFor(compact) * 2, 0, subtitle.Size.Y.Offset + extra)
+		banner.root.Size = UDim2.fromOffset(banner.root.Size.X.Offset, banner.root.Size.Y.Offset + extra)
+	end
+end
+
+-- The rarity whose colour the accent is, if any (callers pass Rarities colours for catches).
+local function rarityForAccent(color: Color3): Rarity?
+	for _, tier: Rarity in Rarities.Order do
+		local tierColor = Kit.RarityColor(tier)
+		if
+			math.abs(tierColor.R - color.R) <= RARITY_MATCH
+			and math.abs(tierColor.G - color.G) <= RARITY_MATCH
+			and math.abs(tierColor.B - color.B) <= RARITY_MATCH
+		then
+			return tier
+		end
+	end
+	return nil
+end
+
 local function applyTheme(banner: BannerRefs, entry: BannerEntry)
 	local accent = entry.accentColor
-	local brightAccent = accent:Lerp(Color3.new(1, 1, 1), 0.36)
-	local brassMix = accent:Lerp(Theme.Brass, 0.28)
-	local deepAccent = accent:Lerp(Theme.PanelDark, 0.35)
+	local brightAccent = accent:Lerp(C.Foam, 0.36)
+	local brassMix = accent:Lerp(C.Brass, 0.28)
+	local deepAccent = accent:Lerp(C.Ink, 0.35)
 
 	banner.glow.BackgroundColor3 = accent
 	banner.plaqueStroke.Color = brassMix
@@ -159,7 +225,7 @@ local function applyTheme(banner: BannerRefs, entry: BannerEntry)
 	banner.topTrimGradient.Color = trimSequence
 	banner.bottomTrimGradient.Color = trimSequence
 
-	banner.shimmerGradient.Color = ColorSequence.new(accent:Lerp(Color3.new(1, 1, 1), 0.68))
+	banner.shimmerGradient.Color = ColorSequence.new(accent:Lerp(C.Foam, 0.68))
 
 	banner.leftPip.BackgroundColor3 = accent
 	banner.rightPip.BackgroundColor3 = accent
@@ -171,10 +237,24 @@ local function applyTheme(banner: BannerRefs, entry: BannerEntry)
 	banner.subtitleLabel.Text = entry.subtitle
 	banner.subtitleLabel.Visible = entry.subtitle ~= ""
 
+	-- Tier pips on the bottom trim when the accent is a rarity colour.
+	local rarity: Rarity? = rarityForAccent(accent)
+	for _, child in banner.pipHolder:GetChildren() do
+		child:Destroy()
+	end
+	banner.pipHolder.Visible = rarity ~= nil
+	if rarity then
+		local pips = Kit.RarityPips(banner.pipHolder, rarity, PIP_SIZE)
+		pips.AnchorPoint = Vector2.new(0.5, 0.5)
+		pips.Position = UDim2.fromScale(0.5, 0.5)
+	end
+
+	fitText(banner, entry)
+
 	-- When subtitle is omitted, vertically centre the title cleanly inside the plaque.
 	if entry.subtitle == "" then
 		local compact = Kit.IsCompact()
-		local textInset = if compact then 30 else 42
+		local textInset = textInsetFor(compact)
 		banner.titleLabel.Position = UDim2.new(0, textInset, 0.5, if compact then -11 else -13)
 	end
 end
@@ -206,20 +286,31 @@ local function processQueue(sessionToken: number)
 		local restY = applyResponsiveLayout(banner)
 		applyTheme(banner, entry)
 
-		banner.root.Position = UDim2.new(0.5, 0, 0, HIDDEN_Y)
-		banner.uiScale.Scale = 0.78
+		local reduced = Kit.ReducedMotion()
 		banner.glow.BackgroundTransparency = 0.85
 		banner.shimmerGradient.Offset = Vector2.new(-1.35, 0)
+		if reduced then
+			-- Reduced motion: appear in place; only the halo fades in.
+			banner.root.Position = UDim2.new(0.5, 0, 0, restY)
+			banner.uiScale.Scale = 1
+		else
+			banner.root.Position = UDim2.new(0.5, 0, 0, HIDDEN_Y)
+			banner.uiScale.Scale = 0.78
+		end
 		banner.root.Visible = true
 
 		-- Slide down from top with Back.Out scale pop and rarity halo flare.
-		trackTween(banner.root, ENTER_TWEEN, { Position = UDim2.new(0.5, 0, 0, restY) })
-		trackTween(banner.uiScale, ENTER_TWEEN, { Scale = 1.0 })
+		if not reduced then
+			trackTween(banner.root, ENTER_TWEEN, { Position = UDim2.new(0.5, 0, 0, restY) })
+			trackTween(banner.uiScale, ENTER_TWEEN, { Scale = 1.0 })
+		end
 		trackTween(banner.glow, GLOW_IN_TWEEN, { BackgroundTransparency = 0.52 })
 
-		task.delay(0.18, function()
-			runShimmerSweep(banner, token)
-		end)
+		if not reduced then
+			task.delay(0.18, function()
+				runShimmerSweep(banner, token)
+			end)
+		end
 
 		task.delay(0.45, function()
 			if showToken ~= token or not banner.root.Parent then
@@ -228,7 +319,7 @@ local function processQueue(sessionToken: number)
 			trackTween(banner.glow, GLOW_SETTLE_TWEEN, { BackgroundTransparency = 0.72 })
 		end)
 
-		if entry.duration >= 2.8 then
+		if entry.duration >= 2.8 and not reduced then
 			task.delay(entry.duration * 0.52, function()
 				runShimmerSweep(banner, token)
 			end)
@@ -239,9 +330,11 @@ local function processQueue(sessionToken: number)
 			break
 		end
 
-		-- Smooth slide-up exit.
-		trackTween(banner.root, EXIT_TWEEN, { Position = UDim2.new(0.5, 0, 0, HIDDEN_Y) })
-		trackTween(banner.uiScale, EXIT_TWEEN, { Scale = 0.9 })
+		-- Smooth slide-up exit (reduced motion: the halo fades, then the banner is gone).
+		if not reduced then
+			trackTween(banner.root, EXIT_TWEEN, { Position = UDim2.new(0.5, 0, 0, HIDDEN_Y) })
+			trackTween(banner.uiScale, EXIT_TWEEN, { Scale = 0.9 })
+		end
 		trackTween(banner.glow, EXIT_TWEEN, { BackgroundTransparency = 1 })
 		task.wait(EXIT_TIME + 0.03)
 
@@ -298,13 +391,13 @@ function SpectacleBanner.Init(parentGui: ScreenGui)
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.new(1, 14, 1, 12),
-		BackgroundColor3 = Theme.Brass,
+		BackgroundColor3 = C.Brass,
 		BackgroundTransparency = 0.72,
 		ZIndex = BANNER_ZINDEX,
 		Active = false,
 		Parent = root,
 	})
-	Kit.Corner(glow, 15)
+	Kit.Corner(glow, T.Radius.L - 3)
 
 	local plaque = Kit.Frame({
 		Name = "Plaque",
@@ -314,9 +407,9 @@ function SpectacleBanner.Init(parentGui: ScreenGui)
 		Active = false,
 		Parent = root,
 	})
-	Kit.Corner(plaque, 11)
-	Kit.Gradient(plaque, Color3.fromRGB(38, 52, 74), Theme.PanelDark)
-	Kit.Trim(plaque, Theme.Brass)
+	Kit.Corner(plaque, T.Radius.M)
+	Kit.Gradient(plaque, C.Abyss, C.Ink)
+	Kit.Trim(plaque, C.Brass)
 	Kit.Gloss(plaque)
 
 	local plaqueStroke = plaque:FindFirstChildOfClass("UIStroke") :: UIStroke
@@ -332,7 +425,7 @@ function SpectacleBanner.Init(parentGui: ScreenGui)
 		Parent = plaque,
 	})
 	Kit.Corner(topTrim, 2)
-	local topTrimGradient = Kit.Gradient(topTrim, Theme.Brass, Theme.Gold)
+	local topTrimGradient = Kit.Gradient(topTrim, C.Brass, C.BrassDark)
 	topTrimGradient.Rotation = 0
 
 	local bottomTrim = Kit.Frame({
@@ -345,7 +438,7 @@ function SpectacleBanner.Init(parentGui: ScreenGui)
 		Parent = plaque,
 	})
 	Kit.Corner(bottomTrim, 2)
-	local bottomTrimGradient = Kit.Gradient(bottomTrim, Theme.Brass, Theme.Gold)
+	local bottomTrimGradient = Kit.Gradient(bottomTrim, C.Brass, C.BrassDark)
 	bottomTrimGradient.Rotation = 0
 
 	-- Metallic shimmer sweep layer clipped inside the plaque, sweeping across brass/rarity trim.
@@ -379,8 +472,8 @@ function SpectacleBanner.Init(parentGui: ScreenGui)
 		Name = "Title",
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = 20,
-		TextColor3 = Theme.Gold,
+		TextSize = T.Text.Button,
+		TextColor3 = C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -390,14 +483,14 @@ function SpectacleBanner.Init(parentGui: ScreenGui)
 		Active = false,
 		Parent = plaque,
 	})
-	Kit.TextStroke(titleLabel, Theme.PanelDark, 2.0)
+	Kit.TextStroke(titleLabel, C.Ink, 2.0)
 
 	local subtitleLabel = Kit.Label({
 		Name = "Subtitle",
 		Text = "",
 		Font = Kit.Font,
-		TextSize = 13,
-		TextColor3 = Theme.Text,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -407,7 +500,20 @@ function SpectacleBanner.Init(parentGui: ScreenGui)
 		Active = false,
 		Parent = plaque,
 	})
-	Kit.TextStroke(subtitleLabel, Theme.PanelDark, 1.4)
+	Kit.TextStroke(subtitleLabel, C.Ink, 1.4)
+
+	-- Holds the tier pips (applyTheme fills it when the accent is a rarity colour).
+	local pipHolder = Kit.Frame({
+		Name = "RarityPipHolder",
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 1, -6),
+		Size = UDim2.fromOffset(80, 12),
+		ZIndex = BANNER_ZINDEX + 4,
+		Active = false,
+		Visible = false,
+		Parent = plaque,
+	})
 
 	refs = {
 		root = root,
@@ -424,6 +530,7 @@ function SpectacleBanner.Init(parentGui: ScreenGui)
 		rightPipCore = rightPipCore,
 		titleLabel = titleLabel,
 		subtitleLabel = subtitleLabel,
+		pipHolder = pipHolder,
 	}
 
 	applyResponsiveLayout(refs :: BannerRefs)

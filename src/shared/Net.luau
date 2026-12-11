@@ -40,6 +40,12 @@ Net.Functions = {
 	"CancelCast",
 	"ReelFinish",
 	"Equip",
+	-- HUD plan step 4 (FishingService): (biome: string, baitId: string?) -> { ok, biome, baitId,
+	--   weather, odds: { [Rarity]: pct }, baseOdds: { [Rarity]: pct }, species: { [Rarity]: { speciesId } },
+	--   modifiers: { { label, value } } } read-only catch odds from the cast's own roll context
+	--   (FishingService.BuildRollContext). baitId omitted = equipped bait, "" = bare hook. Refusals
+	--   carry `reason` "BiomeLocked" / "BaitMismatch" like Cast. One call per second.
+	"GetCatchOdds",
 	"PondPlace",
 	"PondRemove",
 	"BuySlot",
