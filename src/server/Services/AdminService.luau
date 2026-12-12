@@ -195,10 +195,22 @@ end
 
 local function onCommand(source: TextSource, text: string)
 	local player = Players:GetPlayerByUserId(source.UserId)
-	if not player or not admins[player] then
-		return -- not an admin: the message is sunk and nothing happens
+	if not player then
+		return
 	end
 	local now = os.clock()
+	if not admins[player] then
+		-- Not an admin: the message is sunk and the player sees nothing. The server log says
+		-- why (rate-limited like commands), so a misconfigured owner is easy to spot.
+		if now - (lastCommandAt[player] or 0) >= Admin.CooldownSeconds then
+			lastCommandAt[player] = now
+			print(
+				`[Admin] ignored {Admin.Alias} from {player.Name} ({player.UserId}): not an admin`
+					.. ` (experience owner: {tostring(game.CreatorType)} {game.CreatorId}; add the UserId to Config/Admin)`
+			)
+		end
+		return
+	end
 	if now - (lastCommandAt[player] or 0) < Admin.CooldownSeconds then
 		notify(player, "Slow down!", "bad")
 		return

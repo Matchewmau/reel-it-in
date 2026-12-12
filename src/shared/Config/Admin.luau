@@ -7,11 +7,17 @@
 
 local Admin = {}
 
--- Extra admins by UserId (for example a co-developer). Keep this list short.
-Admin.UserIds = {} :: { number }
+-- Admins by UserId. Keep this list short. The live experience is group-owned (group
+-- 425751972), so the developer's own account must be listed here: owning the place in
+-- Studio does not make an account the group's owner.
+Admin.UserIds = {
+	4346809850, -- M0chiyaaaa (developer)
+} :: { number }
 
 -- The experience's owner is always an admin: the user who owns it, or for a group-owned
 -- experience every member at or above GroupMinRank (255 = the group owner only).
+-- Note: Studio can report CreatorType = User for a group-owned experience, so test the
+-- group path on a live server (the server log says why an /admin was ignored).
 Admin.IncludeOwner = true
 Admin.GroupMinRank = 255
 
