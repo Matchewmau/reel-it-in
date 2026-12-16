@@ -12,6 +12,13 @@
 --                         calendar for seasonal species (Config/Seasons.luau); each run
 --                         starts at a random point of the two-week rotation
 --            --norotate   every species is always in season (the rotation's effect)
+--            chase baits (off by default, so --strict is the no-bait model it always was); they read
+--            the real Baits config (rarity floor, tilt, Mythic odds, weight, Void-Touched) and are
+--            used greedily, Starlight Roe first, then Phoenix Ember, then Amethyst Lure:
+--            --amethyst N  --phoenix N  --roe N   units a player gets per hour of play (a steady
+--                         supply, e.g. the Merchant rotation: reports/Epic and Legend bait design.md)
+--            --amethyststart N  --phoenixstart N  --roestart N   a lump of units granted at
+--            --rewardat M minutes (4): a quest or Index reward, to see what an early reward does
 --
 -- economy.luau checks the first hour (slot pacing). This one follows a player past
 -- slot 8 into rods and fusion, and checks the targets below. The model is greedy
@@ -48,6 +55,7 @@ local Rarities = requireNode(shared.Config.Rarities)
 local Creatures = requireNode(shared.Config.Creatures)
 local Mutations = requireNode(shared.Config.Mutations)
 local Rods = requireNode(shared.Config.Rods)
+local Baits = requireNode(shared.Config.Baits)
 local PondConfig = requireNode(shared.Config.PondConfig)
 local Weather = requireNode(shared.Config.Weather)
 local IndexRewards = requireNode(shared.Config.IndexRewards)
@@ -79,7 +87,22 @@ local TARGETS = {
 -- merge); 200 runs (~30 s) keeps --strict stable across seeds 1-5.
 -- daily: a dedicated player at 1 h a day (the plan's typical day is 17-35 min), so 10 h
 -- of play spans 10 calendar days and crosses at least one season change.
-local options = { runs = 200, hours = 10, reel = 0.85, cycle = 22, seed = 1, perfect = 0.3, daily = 1 }
+local options = {
+	runs = 200,
+	hours = 10,
+	reel = 0.85,
+	cycle = 22,
+	seed = 1,
+	perfect = 0.3,
+	daily = 1,
+	amethyst = 0,
+	phoenix = 0,
+	roe = 0,
+	amethyststart = 0,
+	phoenixstart = 0,
+	roestart = 0,
+	rewardat = 4,
+}
 local flags = { strict = false, cheapest = false, clear = false, noindex = false, norotate = false }
 do
 	local args = process.args
@@ -118,7 +141,7 @@ end
 table.sort(rodIds, function(a, b)
 	return Rarities.Info[Rods.Defs[a].rarity].order < Rarities.Info[Rods.Defs[b].rarity].order
 end)
--- Run 1 fishes the two starting waters only: the Hot Springs (Thermal, plan 3.2) open
+-- Run 1 fishes the two starting waters only: the Ember Grotto (Thermal, plan 3.2) opens
 -- after a Tide Reset, so this sim never casts there and "all species" means these.
 local RUN1_BIOMES = { "Freshwater", "Saltwater" }
 local speciesCount = 0
@@ -144,7 +167,38 @@ type RunResult = {
 	catches: number,
 	perfects: number,
 	weatherSeconds: { [string]: number },
+	baitsUsed: { [string]: number },
 }
+
+-- The chase baits, from the real config. Order = priority when several are in stock.
+local CHASE_BAITS = { "StarlightRoe", "PhoenixEmber", "AmethystLure" }
+local CHASE_RATE: { [string]: number } = {
+	StarlightRoe = options.roe,
+	PhoenixEmber = options.phoenix,
+	AmethystLure = options.amethyst,
+}
+local CHASE_LUMP: { [string]: number } = {
+	StarlightRoe = options.roestart,
+	PhoenixEmber = options.phoenixstart,
+	AmethystLure = options.amethyststart,
+}
+
+-- Rod map x bait map (affinity multiplies; unlocks OR together), as FishingService.mergeAffinity.
+local function mergeMap(a: any, b: any, multiply: boolean): any
+	local merged = {}
+	for _, source in { a, b } do
+		if source then
+			for key, value in source do
+				if multiply then
+					merged[key] = (merged[key] or 1) * value
+				else
+					merged[key] = merged[key] or value
+				end
+			end
+		end
+	end
+	return merged
+end
 
 local function runOnce(): RunResult
 	local result: RunResult = {
@@ -159,7 +213,9 @@ local function runOnce(): RunResult
 		catches = 0,
 		perfects = 0,
 		weatherSeconds = {},
+		baitsUsed = {},
 	}
+	local baitStock: { [string]: number } = { StarlightRoe = 0, PhoenixEmber = 0, AmethystLure = 0 }
 	local gold, slots = 0, PondConfig.FreeSlots
 	local pond: { any } = {}
 	local income = 0
@@ -269,6 +325,14 @@ local function runOnce(): RunResult
 	local nextCast = options.cycle
 	for time = 1, HORIZON do
 		gold += income
+		for _, baitId in CHASE_BAITS do
+			baitStock[baitId] += CHASE_RATE[baitId] / 3600
+		end
+		if time == math.floor(options.rewardat * 60) then
+			for _, baitId in CHASE_BAITS do
+				baitStock[baitId] += CHASE_LUMP[baitId]
+			end
+		end
 		result.weatherSeconds[weather] = (result.weatherSeconds[weather] or 0) + 1
 		if time >= weatherEnds then
 			weather = Weather.RollNext(rng, weather)
@@ -279,6 +343,17 @@ local function runOnce(): RunResult
 		if time >= nextCast then
 			nextCast += options.cycle
 			result.casts += 1
+			-- A chase bait is spent on the cast and never refunded after a lost fish (the bite
+			-- reveals the rarity), so a failed reel costs the unit too.
+			local bait: any = nil
+			for _, baitId in CHASE_BAITS do
+				if baitStock[baitId] >= 1 then
+					baitStock[baitId] -= 1
+					bait = Baits.Defs[baitId]
+					result.baitsUsed[baitId] = (result.baitsUsed[baitId] or 0) + 1
+					break
+				end
+			end
 			local landed = rng:NextNumber() < options.reel
 			if not landed then
 				combo = 0 -- a lost fish breaks the streak
@@ -289,16 +364,23 @@ local function runOnce(): RunResult
 				local rodDef = Rods.Defs[bestRod]
 				local weatherDef = Weather.Get(weather)
 				local biome = RUN1_BIOMES[if rng:NextNumber() < 0.5 then 1 else 2] -- same draw as before Thermal
-				local rarity = Creatures.RollRarity(
-					rng,
-					{ luck = stats.luck * (1 + indexLuck), rarePlusBonus = weatherDef.rarePlusBonus }
-				)
+				local rarity = Creatures.RollRarity(rng, {
+					luck = stats.luck * (1 + indexLuck),
+					rarePlusBonus = weatherDef.rarePlusBonus,
+					rarityMultipliers = if bait then bait.rarityMultipliers else nil,
+					minRarity = if bait then bait.minRarity else nil,
+					floorTilt = if bait then bait.floorTilt else nil,
+				})
 				local species = rollSpecies(biome, rarity, time)
-				local ratio, colossal = Creatures.RollWeightRatio(rng, stats.weight)
+				local ratio, colossal = Creatures.RollWeightRatio(
+					rng,
+					stats.weight * (if bait and bait.weightPowerMult then bait.weightPowerMult else 1),
+					if bait then bait.minWeightRatio else nil
+				)
 				if rng:NextNumber() < options.perfect then
 					combo = ReelMastery.NextCombo(combo)
 					result.perfects += 1
-					ratio = ReelMastery.ApplyPerfectRatio(ratio, colossal, ReelMastery.PerfectBonus(combo, false))
+					ratio = ReelMastery.ApplyPerfectRatio(ratio, colossal, ReelMastery.PerfectBonus(combo))
 				else
 					combo = 0
 				end
@@ -310,8 +392,12 @@ local function runOnce(): RunResult
 						mutationBonus = stats.mutationBonus,
 						isNight = not flags.clear and Weather.IsNight(clock),
 						weather = weather,
-						affinity = rodDef.mutationAffinity,
-						unlocked = rodDef.unlocksMutations,
+						affinity = mergeMap(rodDef.mutationAffinity, if bait then bait.mutationAffinity else nil, true),
+						unlocked = mergeMap(
+							rodDef.unlocksMutations,
+							if bait then bait.unlocksMutations else nil,
+							false
+						),
 					}),
 					colossal = colossal,
 					caughtAt = 0,
@@ -526,6 +612,20 @@ if mythicRodId then
 		)
 	)
 end
+if mythicRodId then
+	-- Bait supply should not move this: the rod is a ~0.31%-per-pull roll, not a bait outcome.
+	local by8, by10 = 0, 0
+	for _, run in results do
+		local reached = run.rods[mythicRodId :: string]
+		if reached and reached <= 8 * 3600 then
+			by8 += 1
+		end
+		if reached and reached <= 10 * 3600 then
+			by10 += 1
+		end
+	end
+	print(string.format("    Mythic rod owned by 8 h: %d/%d, by 10 h: %d/%d", by8, options.runs, by10, options.runs))
+end
 
 print("\n  At each checkpoint (median): pond income, and the cheapest Gold item still to buy")
 local itemFailures: { string } = {}
@@ -577,6 +677,21 @@ for _, run in results do
 	end
 end
 print(string.format("\n  Rod pulls per run: mean %s", formatNumber(pullsTotal / options.runs)))
+do
+	local totals: { [string]: number } = {}
+	for _, run in results do
+		for baitId, used in run.baitsUsed do
+			totals[baitId] = (totals[baitId] or 0) + used
+		end
+	end
+	if next(totals) ~= nil then
+		local parts = {}
+		for _, baitId in CHASE_BAITS do
+			table.insert(parts, string.format("%s %.1f", baitId, (totals[baitId] or 0) / options.runs))
+		end
+		print("  Chase baits used per run (mean): " .. table.concat(parts, " | "))
+	end
+end
 do
 	local parts = {}
 	for _, id in Weather.Order do

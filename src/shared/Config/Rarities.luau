@@ -54,7 +54,7 @@ Rarities.BeginnerAssist = {
 -- TimedOut reel refunds the bait unit spent on the cast, so only the fish is lost.
 -- Capped by bait rarity because the Bite event reveals the hooked species: if
 -- every bait came back, a player could deliberately lose every bite that is not
--- a Mythic and re-use one Starlight Roe (4x Mythic) or Glowing Firefly forever.
+-- a Mythic and re-use one Starlight Roe (a Legendary-or-better floor) or Glowing Firefly forever.
 -- Common baits (Earthworm, Krill Paste: 5 Gold each) carry no such value, and they
 -- are what new players fish with. Set to "Mythic" to refund every bait. A cast
 -- cancelled before the bite always refunds (nothing has been revealed yet).
@@ -221,6 +221,20 @@ function Rarities.BeginnerZoneBonus(catches: number): number
 	return cfg.ZoneBonus * (1 - math.max(catches, 0) / cfg.Catches)
 end
 
+-- Catches that lock themselves on landing, so a bulk sell, an auto-sell on a full backpack or
+-- a mis-tap never throws away a rare fish (2026-12-15, owner request; not in the GDD). The
+-- player can still unlock any of them by hand (Backpack > Unlock). Only new catches: fish
+-- already in a backpack keep their lock state.
+Rarities.AutoLock = {
+	MinRarity = "Epic" :: Rarity, -- Epic, Legendary, Mythic
+	Colossal = true, -- every Colossal catch, whatever its rarity
+}
+
+-- True when a fresh catch of this rarity / size locks itself (see AutoLock).
+function Rarities.AutoLocks(rarity: Rarity, colossal: boolean?): boolean
+	return Rarities.IsAtLeast(rarity, Rarities.AutoLock.MinRarity) or (Rarities.AutoLock.Colossal and colossal == true)
+end
+
 -- True when a bait of this rarity is given back after a lost fish.
 function Rarities.RefundsLostFishBait(baitRarity: Rarity): boolean
 	return Rarities.IsAtLeast(LOST_FISH_REFUND_MAX_BAIT, baitRarity)
@@ -229,8 +243,8 @@ end
 -- Shortest time a perfect player could land a fish of this difficulty.
 -- The server uses this to reject impossible "instant win" reports (with a 0.85x
 -- latency allowance), and as the floor for a Perfect claim with no allowance
--- (Config/ReelMastery.Perfect). Movement personalities (Config/ReelProfiles) and the
--- reel assist never change gainRate or startProgress, so they never move it.
+-- (Config/ReelMastery.Perfect). Movement personalities (Config/ReelProfiles) never
+-- change gainRate or startProgress, so they never move it.
 function Rarities.MinReelTime(reel: ReelDifficulty): number
 	return (1 - reel.startProgress) / reel.gainRate
 end

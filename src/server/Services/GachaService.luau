@@ -4,7 +4,6 @@
 -- All pulls roll on the server. Odds are published in the shared config so the
 -- shop UI can disclose them, and rod pulls carry a pity counter.
 
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
@@ -32,12 +31,13 @@ export type PullResult = {
 local MAX_BAIT_STACK = 9999
 local MERCHANT_ROTATION_SECONDS = Baits.Merchant.RotationSeconds
 local MERCHANT_DISCOUNT = Baits.Merchant.Discount
-local MERCHANT_MAX_BUNDLES = Baits.Merchant.MaxBundles
+local MERCHANT_MAX_BUNDLES = Baits.Merchant.MaxBundles -- default and the largest any pool entry allows
 
 type MerchantOffer = {
 	baitId: string,
 	basePrice: number,
 	salePrice: number,
+	maxBundles: number, -- per player per rotation
 }
 
 local MERCHANT_POOL: { MerchantOffer } = {}
@@ -46,13 +46,13 @@ for _, entry in Baits.Merchant.Pool do
 		baitId = entry.baitId,
 		basePrice = entry.basePrice,
 		salePrice = Baits.MerchantSalePrice(entry.basePrice),
+		maxBundles = entry.maxBundles or MERCHANT_MAX_BUNDLES,
 	})
 end
 
 local GachaService = {}
 
 local rng = Random.new()
-local merchantPurchases: { [Player]: { rotationId: number, bought: number } } = {}
 
 local function fail(message: string): { [string]: any }
 	return { ok = false, error = message }
@@ -266,10 +266,11 @@ local function getCurrentMerchantDeal(): (number, number, MerchantOffer)
 	return rotationId, resetsAt, offer
 end
 
-local function getMerchantBought(player: Player, rotationId: number): number
-	local record = merchantPurchases[player]
-	if record and record.rotationId == rotationId then
-		return record.bought
+-- Bundles `profile` bought in this rotation. The record lives in the profile (not server memory),
+-- so hopping servers cannot reset the per-rotation cap on the chase baits.
+local function getMerchantBought(profile: Profile, rotationId: number): number
+	if profile.merchant.rotationId == rotationId then
+		return profile.merchant.bought
 	end
 	return 0
 end
@@ -278,13 +279,14 @@ local function handleGetMerchantStock(player: Player): { [string]: any }
 	if not RateLimiter.Check(player, "GetMerchantStock", 0.25) then
 		return fail("Slow down!")
 	end
-	if not DataService.Get(player) then
+	local profile = DataService.Get(player)
+	if not profile then
 		return fail("Still loading your data...")
 	end
 	local rotationId, resetsAt, offer = getCurrentMerchantDeal()
 	local def = Baits.Get(offer.baitId)
 	assert(def, "Merchant pool contains an unknown bait id")
-	local bought = getMerchantBought(player, rotationId)
+	local bought = getMerchantBought(profile, rotationId)
 
 	return {
 		ok = true,
@@ -295,9 +297,9 @@ local function handleGetMerchantStock(player: Player): { [string]: any }
 		originalPrice = offer.basePrice,
 		price = offer.salePrice,
 		discountPct = math.floor(MERCHANT_DISCOUNT * 100 + 0.5),
-		maxBundles = MERCHANT_MAX_BUNDLES,
+		maxBundles = offer.maxBundles,
 		bought = bought,
-		remaining = math.max(0, MERCHANT_MAX_BUNDLES - bought),
+		remaining = math.max(0, offer.maxBundles - bought),
 	}
 end
 
@@ -322,8 +324,8 @@ local function handleBuyMerchantBait(player: Player, bundles: any): { [string]: 
 	local rotationId, resetsAt, offer = getCurrentMerchantDeal()
 	local def = Baits.Get(offer.baitId)
 	assert(def, "Merchant pool contains an unknown bait id")
-	local bought = getMerchantBought(player, rotationId)
-	if bought + quantity > MERCHANT_MAX_BUNDLES then
+	local bought = getMerchantBought(profile, rotationId)
+	if bought + quantity > offer.maxBundles then
 		return fail("Sold out until the next merchant rotation.")
 	end
 
@@ -333,7 +335,7 @@ local function handleBuyMerchantBait(player: Player, bundles: any): { [string]: 
 	end
 
 	local newBought = bought + quantity
-	merchantPurchases[player] = { rotationId = rotationId, bought = newBought }
+	profile.merchant = { rotationId = rotationId, bought = newBought }
 	addBait(profile, offer.baitId, def.bundle * quantity)
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "MerchantBuy", 1, {
@@ -347,7 +349,7 @@ local function handleBuyMerchantBait(player: Player, bundles: any): { [string]: 
 		baitId = offer.baitId,
 		amount = def.bundle * quantity,
 		cost = cost,
-		remaining = MERCHANT_MAX_BUNDLES - newBought,
+		remaining = offer.maxBundles - newBought,
 		resetsAt = resetsAt,
 	}
 end
@@ -416,10 +418,6 @@ function GachaService.Init()
 	Net.Handle("BaitCrate", handleBaitCrate)
 end
 
-function GachaService.Start()
-	Players.PlayerRemoving:Connect(function(player: Player)
-		merchantPurchases[player] = nil
-	end)
-end
+function GachaService.Start() end
 
 return GachaService

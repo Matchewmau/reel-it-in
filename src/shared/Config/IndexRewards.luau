@@ -3,10 +3,10 @@
 --
 -- Rewards are one-time claims tracked on `profile.claimedIndexRewards`.
 -- Permanent luck bonuses stack across claimed milestones (+5% Freshwater Master,
--- +5% Saltwater Master, +10% Complete Basin Bestiary, +5% Hot Springs Keeper = +25%
+-- +5% Saltwater Master, +10% Complete Basin Bestiary, +5% Grotto Keeper = +25%
 -- total) and are applied during FishingService casts.
 --
--- The Hot Springs (Thermal, plan 3.2) open only after a Tide Reset, so the Basin
+-- The Ember Grotto (Thermal, plan 3.2) opens only after a Tide Reset, so the Basin
 -- Bestiary counts the two starting waters (`biomes`) and Thermal has its own milestone:
 -- run-1 completion and its Free Rod Pull stay reachable without a reset.
 --
@@ -65,7 +65,7 @@ local function countSpeciesInBiome(biome: Biome?): number
 	return count
 end
 
--- The waters a first-run player can fish (the Hot Springs open after a Tide Reset).
+-- The waters a first-run player can fish (the Ember Grotto opens after a Tide Reset).
 local STARTING_WATERS: { Biome } = { "Freshwater", "Saltwater" }
 local FRESHWATER = countSpeciesInBiome("Freshwater")
 local SALTWATER = countSpeciesInBiome("Saltwater")
@@ -121,7 +121,7 @@ IndexRewards.Milestones = {
 		reward = {
 			gold = 150_000,
 			incomeSeconds = 240,
-			baitId = "StarlightRoe",
+			baitId = "PhoenixEmber", -- was 3 Starlight Roe: a Roe is now a Legendary-or-better floor
 			baitCount = 3,
 			luckBonus = 0,
 		},
@@ -135,7 +135,7 @@ IndexRewards.Milestones = {
 			gold = 250_000,
 			incomeSeconds = 360,
 			baitId = "StarlightRoe",
-			baitCount = 3,
+			baitCount = 2, -- was 3
 			luckBonus = 0,
 		},
 	},
@@ -172,12 +172,12 @@ IndexRewards.Milestones = {
 		title = "Complete Basin Bestiary",
 		description = `Discover all {STARTING} Freshwater and Saltwater species.`,
 		goal = STARTING,
-		biomes = STARTING_WATERS, -- Thermal has its own milestone (Hot Springs Keeper)
+		biomes = STARTING_WATERS, -- Thermal has its own milestone (Grotto Keeper)
 		reward = {
 			gold = 500_000,
 			incomeSeconds = 600,
 			baitId = "StarlightRoe",
-			baitCount = 5,
+			baitCount = 3, -- was 5
 			luckBonus = 0.10,
 			freeRodPull = true,
 		},
@@ -186,8 +186,8 @@ IndexRewards.Milestones = {
 		-- Reached after a Tide Reset. Same shape as the other biome masters; a little more
 		-- Gold time because it comes later, when a minute of income is worth more.
 		id = "ThermalMaster",
-		title = "Hot Springs Keeper",
-		description = `Discover all {THERMAL} Thermal species.`,
+		title = "Grotto Keeper",
+		description = `Discover all {THERMAL} Volcanic species.`,
 		goal = THERMAL,
 		biome = "Thermal",
 		reward = {

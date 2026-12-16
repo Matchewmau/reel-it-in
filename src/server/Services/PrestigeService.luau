@@ -11,7 +11,7 @@
 --             lifetime stats and leaderboards, quests, the login ladder, settings, Robux
 --             purchases and pass slots, referral and notification state
 --   * pays    Prestige.PearlsFor(lifetime Gold since the last reset) Tide Pearls and
---             raises the Tide level by one (Tide 1 opens the Thermal springs)
+--             raises the Tide level by one (Tide 1 opens the Ember Grotto)
 -- Why rods are kept: they are the gacha collection (odds, pity and a Gold price that
 -- grows with pulls bought), and the Mythic rod is the ~8-10 h chase. Wiping them every
 -- ~2-3 h run would put the Mythic out of reach for anyone who resets and turn every
@@ -19,8 +19,16 @@
 -- the login ladder; wiping them would only punish players for saving them.
 -- tools/sim/prestige.luau simulates exactly this split.
 --
--- Requests (Net.luau): TideReset(confirm, expectedLevel), BuyTideUpgrade(upgradeId).
--- Events (GameEvents): TideReset (amount = Pearls), PrestigeUpgrade (cost in Pearls).
+-- The Tidekeeper's Exchange (Prestige.Shop) changes the reset itself:
+--   * Keepsake Tank keeps the N fish with the highest pond income as locked trophies in the
+--     backpack (no income, no sale, no pond slot: they keep the collection, not the run)
+--   * Deep Foundations keeps Gold pond slots 4-5 (the requirement is still all 8)
+--   * Seed Purse starts the run with Gold that does not count as earned (no Pearls back)
+--
+-- Requests (Net.luau): TideReset(confirm, expectedLevel), BuyTideUpgrade(upgradeId),
+-- BuyTideShopItem(itemId), SetTideToggle(itemId, enabled).
+-- Events (GameEvents): TideReset (amount = Pearls), PrestigeUpgrade (cost in Pearls; Exchange
+-- purchases too, with `shop = true`).
 -- Replicates: Player attribute `TideLevel`; `snapshot.prestige` (Types.PrestigeView).
 
 local Players = game:GetService("Players")
@@ -36,12 +44,14 @@ local Prestige = require(Shared.Config.Prestige)
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
 local FishingService = require(script.Parent.FishingService)
+local MonetizationService = require(script.Parent.MonetizationService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
 type Profile = Types.Profile
 
 local UPGRADE_RATE_SECONDS = 0.25
+local TOGGLE_RATE_SECONDS = 0.25
 -- Passive income raises lifetime Gold every second without a StateSync; this often the
 -- service checks whether the Pearls a reset would pay changed, and only then syncs.
 local PENDING_CHECK_SECONDS = 5
@@ -68,6 +78,8 @@ local function buildView(profile: Profile): Types.PrestigeView
 		currency = prestige.currency,
 		lifetimeSinceReset = math.floor(prestige.lifetimeSinceReset),
 		upgrades = table.clone(prestige.upgrades),
+		shop = table.clone(prestige.shop),
+		toggles = table.clone(prestige.toggles),
 		totalCurrencyEarned = prestige.totalCurrencyEarned,
 		pending = pending,
 		canReset = met and pending > 0,
@@ -121,10 +133,21 @@ local function handleReset(player: Player, confirm: any, expectedLevel: any): { 
 	local goldWiped = math.floor(profile.gold)
 	local creaturesWiped = countCreatures(profile)
 	local slotsBefore = profile.slotsUnlocked
-	profile.gold = 0
-	profile.slotsUnlocked = PondConfig.FreeSlots
+	local kept = Prestige.PickKeepsakes(profile.creatures, Prestige.KeptFish(prestige))
+	local keptCount = #kept
+	-- Seed Purse Gold is set directly, not through DataService.AddGold: it was not earned,
+	-- so it must not count toward the next reset's Pearls or the Gold Earned board.
+	profile.gold = Prestige.StartingGold(prestige)
+	profile.slotsUnlocked = PondConfig.FreeSlots + Prestige.KeptSlots(prestige)
+	-- Keepsakes stay in the backpack as locked trophies: they earn nothing and can't be
+	-- placed or sold, so a run still starts from zero income (Types.CreatureInstance).
 	profile.creatures = {}
 	profile.pond = {}
+	for _, creature in kept do
+		creature.keepsake = true
+		creature.locked = true
+		profile.creatures[creature.uid] = creature
+	end
 	prestige.level += 1
 	prestige.currency += pearls
 	prestige.totalCurrencyEarned += pearls
@@ -132,7 +155,7 @@ local function handleReset(player: Player, confirm: any, expectedLevel: any): { 
 	prestige.lastResetAt = os.time()
 
 	-- Replication and side effects, after the state is consistent.
-	player:SetAttribute("Gold", 0)
+	player:SetAttribute("Gold", math.floor(profile.gold))
 	syncAttribute(player, profile)
 	PondService.Recompute(player)
 	DataService.MarkDirty(player)
@@ -140,7 +163,9 @@ local function handleReset(player: Player, confirm: any, expectedLevel: any): { 
 		level = prestige.level,
 		lifetimeGold = lifetimeGold,
 		goldWiped = goldWiped,
-		creaturesWiped = creaturesWiped,
+		creaturesWiped = creaturesWiped - keptCount,
+		creaturesKept = keptCount,
+		startingGold = profile.gold,
 		slotsBefore = slotsBefore,
 	})
 	-- A reset is the biggest single change a save can see: write it now rather than at the
@@ -197,6 +222,74 @@ local function handleBuyUpgrade(player: Player, upgradeId: any): { [string]: any
 	return { ok = true, upgradeId = def.id, level = level + 1, currency = prestige.currency }
 end
 
+local function handleBuyShopItem(player: Player, itemId: any): { [string]: any }
+	if not RateLimiter.Check(player, "BuyTideShopItem", UPGRADE_RATE_SECONDS) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(itemId) ~= "string" then
+		return fail("Invalid request.")
+	end
+	local def = Prestige.GetShopItem(itemId)
+	if not def then
+		return fail("Unknown item.")
+	end
+	local prestige = profile.prestige
+	if prestige.level < def.tideLevel then
+		return fail(`{def.name} opens at Tide level {def.tideLevel}.`)
+	end
+	local level = prestige.shop[def.id] or 0
+	local cost = Prestige.ShopCost(def, level)
+	if not cost then
+		return fail(`You already own every level of {def.name}.`)
+	end
+	if prestige.currency < cost then
+		return fail(`You need {Format.Number(cost)} {Prestige.CurrencyName}.`)
+	end
+
+	prestige.currency -= cost
+	prestige.shop[def.id] = level + 1
+	if def.baits then
+		for baitId, amount in def.baits do
+			profile.baits[baitId] = (profile.baits[baitId] or 0) + amount
+		end
+	end
+	if def.rodSkin then
+		-- Wear it straight away; the Tide page can take it off again.
+		profile.cosmetics.rodSkin = def.rodSkin
+		MonetizationService.RefreshCosmetics(player)
+	end
+	DataService.MarkDirty(player)
+	GameEvents.Fire(player, "PrestigeUpgrade", 1, { upgradeId = def.id, level = level + 1, cost = cost, shop = true })
+	return { ok = true, itemId = def.id, level = level + 1, currency = prestige.currency }
+end
+
+local function handleSetToggle(player: Player, itemId: any, enabled: any): { [string]: any }
+	if not RateLimiter.Check(player, "SetTideToggle", TOGGLE_RATE_SECONDS) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(itemId) ~= "string" or type(enabled) ~= "boolean" then
+		return fail("Invalid request.")
+	end
+	local def = Prestige.GetShopItem(itemId)
+	if not def or def.toggle ~= true then
+		return fail("That can't be switched.")
+	end
+	if (profile.prestige.shop[def.id] or 0) <= 0 then
+		return fail(`You don't own {def.name} yet.`)
+	end
+	profile.prestige.toggles[def.id] = enabled
+	DataService.MarkDirty(player)
+	return { ok = true, itemId = def.id, enabled = enabled }
+end
+
 -- DevService (Studio only): set the Tide level and/or grant Pearls for QA.
 function PrestigeService.DevSet(player: Player, level: number?, pearls: number?): boolean
 	local profile = DataService.Get(player)
@@ -228,6 +321,8 @@ function PrestigeService.Init()
 	end)
 	Net.Handle("TideReset", handleReset)
 	Net.Handle("BuyTideUpgrade", handleBuyUpgrade)
+	Net.Handle("BuyTideShopItem", handleBuyShopItem)
+	Net.Handle("SetTideToggle", handleSetToggle)
 end
 
 function PrestigeService.Start()

@@ -276,7 +276,13 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 	-- 2b. Phase 3.1 Tide Reset: wiped Gold, and the Tide Pearl currency
 	if name == "TideReset" then
 		local wiped = if type(context.goldWiped) == "number" then context.goldWiped else 0
-		logEconomy(player, false, wiped, profile.gold, TX_GAMEPLAY, "TideReset")
+		-- The Exchange's Seed Purse refills the wallet after the wipe: log the wipe down to 0,
+		-- then the purse as its own source, so both balances add up on the dashboard.
+		local seed = if type(context.startingGold) == "number" then context.startingGold else 0
+		logEconomy(player, false, wiped, profile.gold - seed, TX_GAMEPLAY, "TideReset")
+		if seed > 0 then
+			logEconomy(player, true, seed, profile.gold, TX_GAMEPLAY, "SeedPurse")
+		end
 		logEconomy(player, true, amount, profile.prestige.currency, TX_GAMEPLAY, "TideReset", PEARL_CURRENCY)
 	elseif name == "PrestigeUpgrade" then
 		local cost = if type(context.cost) == "number" then context.cost else 0

@@ -153,8 +153,8 @@ local VENDOR_SPECS: { [string]: VendorSpec } = {
 		tips = {
 			"Freshwater worms won't work in the Abyss!",
 			"Squid Ink Capsule unlocks Bioluminescent catches by day.",
-			"Mineral Geodes pull Golden catches from the Hot Springs.",
-			"Starlight Roe works in any water: Mythic ×4!",
+			"Mineral Geodes pull Golden catches from the Ember Grotto's vent pools.",
+			"Phoenix Ember and Starlight Roe work in any water, and only the top tiers bite!",
 		},
 	},
 	AppraiserNpc = {

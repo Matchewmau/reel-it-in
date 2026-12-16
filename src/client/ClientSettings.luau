@@ -6,6 +6,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Net = require(Shared.Net)
+local Audio = require(Shared.Config.Audio)
 
 export type Settings = {
 	masterVolume: number,
@@ -18,7 +19,6 @@ export type Settings = {
 	waypointBeam: boolean,
 	rareBanners: boolean,
 	lowVfx: boolean,
-	reelAssist: boolean, -- Phase 2.2: read by the server when it builds the reel
 }
 
 export type SettingKey =
@@ -32,14 +32,13 @@ export type SettingKey =
 	| "waypointBeam"
 	| "rareBanners"
 	| "lowVfx"
-	| "reelAssist"
 
 local DEBOUNCE_SECONDS = 0.45
 
 local DEFAULTS: Settings = {
-	masterVolume = 0.8,
-	sfxVolume = 1.0,
-	ambienceVolume = 1.0,
+	masterVolume = Audio.DefaultVolumes.master,
+	sfxVolume = Audio.DefaultVolumes.sfx,
+	ambienceVolume = Audio.DefaultVolumes.musicAmbience,
 	sfxEnabled = true,
 	ambienceEnabled = true,
 	reducedMotion = false,
@@ -47,7 +46,6 @@ local DEFAULTS: Settings = {
 	waypointBeam = true,
 	rareBanners = true,
 	lowVfx = false,
-	reelAssist = false,
 }
 
 local ClientSettings = {}
@@ -56,6 +54,11 @@ local current: Settings = table.clone(DEFAULTS)
 local listeners: { (Settings) -> () } = {}
 local saveGeneration = 0
 local hasPendingSave = false
+-- Keys the player changed since the last save. Only these are sent, so a value the
+-- player never touched (for example a default that changed in an update) can never
+-- overwrite what is already saved for them, even if they change a setting before
+-- their saved settings have arrived from the server.
+local dirty: { [string]: boolean } = {}
 
 local function snapshotCopy(): Settings
 	return table.clone(current)
@@ -99,22 +102,27 @@ function ClientSettings.Set(key: SettingKey, value: any)
 		return
 	end
 	currentMap[key] = clean
+	dirty[key] = true
 	if key == "sfxVolume" then
 		current.sfxEnabled = (clean :: number) > 0.001
+		dirty.sfxEnabled = true
 	elseif key == "ambienceVolume" then
 		current.ambienceEnabled = (clean :: number) > 0.001
+		dirty.ambienceEnabled = true
 	elseif key == "sfxEnabled" then
 		if clean == false then
 			current.sfxVolume = 0
 		elseif current.sfxVolume <= 0.001 then
-			current.sfxVolume = 1
+			current.sfxVolume = Audio.DefaultVolumes.sfx
 		end
+		dirty.sfxVolume = true
 	elseif key == "ambienceEnabled" then
 		if clean == false then
 			current.ambienceVolume = 0
 		elseif current.ambienceVolume <= 0.001 then
-			current.ambienceVolume = 1
+			current.ambienceVolume = Audio.DefaultVolumes.musicAmbience
 		end
+		dirty.ambienceVolume = true
 	end
 	notifyAll()
 
@@ -125,7 +133,12 @@ function ClientSettings.Set(key: SettingKey, value: any)
 		if saveGeneration ~= myGen then
 			return
 		end
-		local payload = snapshotCopy()
+		local payload: { [string]: any } = {}
+		local currentValues = current :: { [string]: any }
+		for changedKey in dirty do
+			payload[changedKey] = currentValues[changedKey]
+		end
+		dirty = {}
 		Net.Invoke("SaveSettings", payload)
 		if saveGeneration == myGen then
 			hasPendingSave = false
@@ -151,7 +164,6 @@ function ClientSettings.ApplyServer(tbl: any)
 		"waypointBeam",
 		"rareBanners",
 		"lowVfx",
-		"reelAssist",
 	}
 	for _, key: SettingKey in keys do
 		local raw = tbl[key]

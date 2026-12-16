@@ -204,6 +204,38 @@ function Mutations.GetChance(id: MutationId, ctx: RollContext): number
 	return math.clamp(chance * weatherMult * affinity * (1 + ctx.mutationBonus), 0, Mutations.MaxChance)
 end
 
+-- Rod and bait mutation affinities multiply together; unlocks are OR-ed. One definition for the
+-- cast (FishingService.handleCast) and for tools/sim/economy.luau, so the sim checks the real merge.
+function Mutations.MergeAffinity(a: { [MutationId]: number }?, b: { [MutationId]: number }?): { [MutationId]: number }
+	local merged: { [MutationId]: number } = {}
+	if a then
+		for id: MutationId, value in a do
+			merged[id] = value
+		end
+	end
+	if b then
+		for id: MutationId, value in b do
+			merged[id] = (merged[id] or 1) * value
+		end
+	end
+	return merged
+end
+
+function Mutations.MergeUnlocks(a: { [MutationId]: boolean }?, b: { [MutationId]: boolean }?): { [MutationId]: boolean }
+	local merged: { [MutationId]: boolean } = {}
+	if a then
+		for id: MutationId, value in a do
+			merged[id] = value
+		end
+	end
+	if b then
+		for id: MutationId, value in b do
+			merged[id] = merged[id] or value
+		end
+	end
+	return merged
+end
+
 function Mutations.Roll(rng: Random, ctx: RollContext): MutationId
 	for _, id: MutationId in Mutations.RollOrder do
 		local chance = Mutations.GetChance(id, ctx)

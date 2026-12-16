@@ -31,7 +31,6 @@ local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local Prestige = require(Shared.Config.Prestige)
 local Baits = require(Shared.Config.Baits)
-local Biomes = require(Shared.Config.Biomes)
 local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
 local Performance = require(Shared.Config.Performance)
@@ -56,7 +55,6 @@ type BitePayload = {
 	reel: ReelDifficulty,
 	motion: ReelProfiles.ReelMotion?, -- movement personality (absent from an older server)
 	combo: number?, -- current Perfect streak
-	assisted: boolean?, -- the reel assist setting shaped this reel
 }
 
 -- Design tokens (UI/Tokens.luau, "Give every colour a job"): Abyss body, Deep wells,
@@ -542,8 +540,12 @@ local function showCatch(response: { [string]: any })
 	-- still celebrate it, but the card reports the sale instead of offering one.
 	local autoSold = response.autoSold
 	catchAutoSold = type(autoSold) == "table" and autoSold.uid == creature.uid
+	-- Epic+ and Colossal catches arrive locked (Rarities.AutoLock): the server would refuse
+	-- the sale, so the card says so instead of offering it.
+	local catchAutoLocked = response.autoLocked == true and not catchAutoSold
 	keepCaption.Text = if catchAutoSold then "NICE!" else "KEEP"
-	sellButton.Interactable = not catchAutoSold
+	sellButton.Interactable = not catchAutoSold and not catchAutoLocked
+	Kit.SetRole(sellButton, if catchAutoLocked then "Disabled" else "Sun")
 	-- PLACE NOW row: hidden (and the card shorter) when this fish was auto-sold.
 	placeButton.Visible = not catchAutoSold
 	card.Size = UDim2.fromOffset(card.Size.X.Offset, cardBaseHeight + (if catchAutoSold then 0 else cardPlaceRowHeight))
@@ -559,6 +561,8 @@ local function showCatch(response: { [string]: any })
 	if catchAutoSold then
 		saleLabel.Text = `AUTO-SOLD +{Format.Number(autoSold.gold :: number)}g`
 		cardIncome.Text = "Backpack full: sold for space"
+	elseif catchAutoLocked then
+		saleLabel.Text = "🔒 LOCKED"
 	else
 		local snapshot = ClientState.Snapshot
 		local prestige = if snapshot then snapshot.prestige else nil
@@ -829,12 +833,7 @@ local function startReel(payload: BitePayload)
 	local streak = if type(payload.combo) == "number" then payload.combo else 0
 	local comboBits = {}
 	if streak > 0 then
-		-- Short form when the assist tag shares the compact meter's narrow side slot.
-		local short = Kit.IsCompact() and payload.assisted == true
-		table.insert(comboBits, if short then `x{streak}` else `COMBO x{streak}`)
-	end
-	if payload.assisted == true then
-		table.insert(comboBits, "ASSIST")
+		table.insert(comboBits, `COMBO x{streak}`)
 	end
 	comboLabel.Text = table.concat(comboBits, " • ")
 	comboLabel.Visible = #comboBits > 0
@@ -1152,9 +1151,9 @@ tryCast = function()
 
 	castId = response.castId
 	state = "Waiting"
-	local castBiome: Types.Biome? = Biomes.FromValue(response.biome)
-	local waterName = if castBiome then Biomes.Get(castBiome).waterName else "water"
-	setStatus(`Line's in the {waterName}... Press [E] to cancel`)
+	-- No "Line's in the ..." banner while waiting (removed 2026-12-15, owner): the CAST button
+	-- already reads "[E] CANCEL" and the bobber is on the water.
+	setStatus(nil)
 	if response.baitId == nil then
 		HUDController.Toast("No matching bait: casting a bare hook (less luck).", "info")
 	end
@@ -1542,7 +1541,7 @@ local function build()
 	)
 	progressLabel.TextColor3 = C.Foam
 
-	-- Mastery row (plan 2.2): the Perfect streak / assist on the left, and a "PERFECT"
+	-- Mastery row (plan 2.2): the Perfect streak on the left, and a "PERFECT"
 	-- pip on the right that stays lit while the fish has never left the zone.
 	local sideWidth = if compact then 98 else 130
 	local rowY = if compact then 35 else 46

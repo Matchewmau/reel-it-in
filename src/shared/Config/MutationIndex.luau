@@ -446,10 +446,17 @@ function MutationIndex.GetConditions(speciesId: string, now: number?): { Conditi
 	for _, baitId in Baits.DisplayOrder do
 		if Baits.IsCompatible(baitId, species.biome) then
 			local def = Baits.Defs[baitId]
-			table.insert(works, def.name)
-			local multiplier = if def.rarityMultipliers then def.rarityMultipliers[species.rarity] else nil
-			if multiplier and multiplier > 1 then
-				table.insert(best, `{def.name} ({multiplier}x {species.rarity} odds)`)
+			-- A floor bait cannot hook a species below its floor tier, so it is not a bait for
+			-- that species at all; at or above the floor it is the one to use.
+			local belowFloor = def.minRarity ~= nil and not Rarities.IsAtLeast(species.rarity, def.minRarity)
+			if not belowFloor then
+				table.insert(works, def.name)
+				local multiplier = if def.rarityMultipliers then def.rarityMultipliers[species.rarity] else nil
+				if def.minRarity then
+					table.insert(best, `{def.name} (only {def.minRarity} or better bite)`)
+				elseif multiplier and multiplier > 1 then
+					table.insert(best, `{def.name} ({multiplier}x {species.rarity} odds)`)
+				end
 			end
 		end
 	end

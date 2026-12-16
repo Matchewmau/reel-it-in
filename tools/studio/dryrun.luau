@@ -34,6 +34,11 @@ local function run(path: string)
 		CFrame = roblox.CFrame,
 		Color3 = roblox.Color3,
 		UDim2 = roblox.UDim2,
+		Vector2 = roblox.Vector2,
+		NumberRange = roblox.NumberRange,
+		NumberSequence = roblox.NumberSequence,
+		NumberSequenceKeypoint = roblox.NumberSequenceKeypoint,
+		ColorSequence = roblox.ColorSequence,
 		Enum = roblox.Enum,
 	}
 	luau.load(fs.readFile(path), { debugName = path, environment = env })()
@@ -93,43 +98,316 @@ end
 check("every fishing zone has a known Biome attribute", #unknownBiome == 0, table.concat(unknownBiome, ", "))
 
 -- The Thermal zone (padded as FishingService pads it) must not overlap another biome's
--- zone, or a cast there could roll the wrong pool.
+-- zone, or a cast there could roll the wrong pool. Zones may be turned (the Ember Grotto's
+-- is), so this is a separating-axis test in plan view, like FishingService's
+-- PointToObjectSpace check.
 local ZONE_PADDING = 6
-local function paddedBox(zone)
-	local p, half = zone.CFrame.Position, zone.Size / 2
-	return {
-		minX = p.X - half.X - ZONE_PADDING,
-		maxX = p.X + half.X + ZONE_PADDING,
-		minZ = p.Z - half.Z - ZONE_PADDING,
-		maxZ = p.Z + half.Z + ZONE_PADDING,
-	}
+local function planCorners(cframe, halfX: number, halfZ: number)
+	local corners = {}
+	for _, sign in { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } } do
+		table.insert(corners, cframe * roblox.Vector3.new(sign[1] * halfX, 0, sign[2] * halfZ))
+	end
+	return corners
+end
+local function zonesOverlap(a, b): boolean
+	local halfA, halfB = a.Size / 2, b.Size / 2
+	local ca = planCorners(a.CFrame, halfA.X + ZONE_PADDING, halfA.Z + ZONE_PADDING)
+	local cb = planCorners(b.CFrame, halfB.X + ZONE_PADDING, halfB.Z + ZONE_PADDING)
+	for _, cframe in { a.CFrame, b.CFrame } do
+		for _, axis in
+			{
+				cframe:VectorToWorldSpace(roblox.Vector3.new(1, 0, 0)),
+				cframe:VectorToWorldSpace(roblox.Vector3.new(0, 0, 1)),
+			}
+		do
+			local minA, maxA, minB, maxB = math.huge, -math.huge, math.huge, -math.huge
+			for _, p in ca do
+				local d = p.X * axis.X + p.Z * axis.Z
+				minA, maxA = math.min(minA, d), math.max(maxA, d)
+			end
+			for _, p in cb do
+				local d = p.X * axis.X + p.Z * axis.Z
+				minB, maxB = math.min(minB, d), math.max(maxB, d)
+			end
+			if maxA <= minB or maxB <= minA then
+				return false
+			end
+		end
+	end
+	return true
 end
 local thermalOverlaps = {}
 for _, zone in map.FishingZones:GetChildren() do
 	if zone:GetAttribute("Biome") == "Thermal" then
-		local a = paddedBox(zone)
 		for _, other in map.FishingZones:GetChildren() do
-			if other:GetAttribute("Biome") ~= "Thermal" then
-				local b = paddedBox(other)
-				if a.minX < b.maxX and b.minX < a.maxX and a.minZ < b.maxZ and b.minZ < a.maxZ then
-					table.insert(thermalOverlaps, `{zone.Name}/{other.Name}`)
-				end
+			if other:GetAttribute("Biome") ~= "Thermal" and zonesOverlap(zone, other) then
+				table.insert(thermalOverlaps, `{zone.Name}/{other.Name}`)
 			end
 		end
 	end
 end
 check("the Thermal zone overlaps no other biome's zone", #thermalOverlaps == 0, table.concat(thermalOverlaps, ", "))
 
-local hotSprings = map:FindFirstChild("HotSprings")
-local springWater = {}
-if hotSprings then
-	for _, child in hotSprings:GetChildren() do
+-- Same test FishingService runs (part space, +6 padding on every axis).
+local function insideZone(zone, position): boolean
+	local localPoint = zone.CFrame:PointToObjectSpace(position)
+	local half = zone.Size / 2
+	return math.abs(localPoint.X) <= half.X + ZONE_PADDING
+		and math.abs(localPoint.Y) <= half.Y + ZONE_PADDING
+		and math.abs(localPoint.Z) <= half.Z + ZONE_PADDING
+end
+local thermalZones = {}
+for _, zone in map.FishingZones:GetChildren() do
+	if zone:GetAttribute("Biome") == "Thermal" then
+		table.insert(thermalZones, zone)
+	end
+end
+local function inThermal(position): boolean
+	for _, zone in thermalZones do
+		if insideZone(zone, position) then
+			return true
+		end
+	end
+	return false
+end
+
+-- The Ember Grotto (Thermal): contract parts, budget, fishable pools ---------------------------
+local grotto = map:FindFirstChild("EmberGrotto")
+local vents = grotto and grotto:FindFirstChild("Vents")
+local interior = grotto and grotto:FindFirstChild("Interior")
+local sealSpot = grotto and grotto:FindFirstChild("SealSpot")
+local function hidden(part): boolean
+	return part ~= nil
+		and part:IsA("BasePart")
+		and part.Transparency == 1
+		and not part.CanCollide
+		and not part.CanQuery
+		and not part.CanTouch
+end
+check(
+	"Map.EmberGrotto is an Atomic Model with Vents, an invisible Interior and SealSpot",
+	grotto ~= nil
+		and grotto.ClassName == "Model"
+		and grotto.ModelStreamingMode == roblox.Enum.ModelStreamingMode.Atomic
+		and vents ~= nil
+		and hidden(interior)
+		and hidden(sealSpot)
+)
+check("Map.HotSprings is gone", map:FindFirstChild("HotSprings") == nil)
+
+local grottoWater = {}
+local grottoParts, grottoLights, grottoEmitters, emitterRate = 0, 0, 0, 0
+local shadowedLights, hotEmitters = 0, 0
+if grotto then
+	for _, descendant in grotto:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			grottoParts += 1
+		elseif descendant:IsA("Light") then
+			grottoLights += 1
+			if descendant.Shadows then
+				shadowedLights += 1
+			end
+		elseif descendant.ClassName == "ParticleEmitter" then
+			grottoEmitters += 1
+			emitterRate += descendant.Rate
+			if descendant.Rate > 100 then -- the per-emitter cap on phones
+				hotEmitters += 1
+			end
+		end
+	end
+	for _, child in vents:GetChildren() do
 		if child.Name == "Water" and not child.CanCollide and child.CanQuery then
-			table.insert(springWater, child)
+			table.insert(grottoWater, child)
 		end
 	end
 end
-check("Map.HotSprings holds fishable spring water", #springWater >= 1, tostring(#springWater))
+print(
+	`  info  Ember Grotto: {grottoParts} parts, {grottoLights} lights, {grottoEmitters} particle emitters ({emitterRate} particles/s in all)`
+)
+check(
+	"grotto budget: <= 400 parts, <= 8 unshadowed lights, <= 6 emitters each under 100/s",
+	grottoParts <= 400 and grottoLights <= 8 and shadowedLights == 0 and grottoEmitters <= 6 and hotEmitters == 0,
+	`{grottoParts} parts, {grottoLights} lights ({shadowedLights} shadowed), {grottoEmitters} emitters ({hotEmitters} over 100/s)`
+)
+check("the grotto holds 3 fishable vent pools (non-colliding, queryable)", #grottoWater == 3, tostring(#grottoWater))
+local poolsOutsideZone = 0
+for _, water in grottoWater do
+	if not inThermal(water.CFrame.Position) then
+		poolsOutsideZone += 1
+	end
+end
+check(
+	"every vent pool lies inside the Thermal zone",
+	#grottoWater > 0 and poolsOutsideZone == 0,
+	`{poolsOutsideZone} outside`
+)
+
+-- Magma never touches fishable water: every lava piece keeps 3 studs from every pool edge.
+local lavaTooClose = {}
+if vents then
+	for _, child in vents:GetChildren() do
+		if child.Name == "LavaChannel" or child.Name == "MagmaThread" then
+			local p, half = child.CFrame.Position, child.Size / 2
+			for _, water in grottoWater do
+				local center = water.CFrame.Position
+				local radius = water.Size.Y / 2 -- discs: Y is the diameter
+				local localCenter = child.CFrame:PointToObjectSpace(roblox.Vector3.new(center.X, p.Y, center.Z))
+				local dx = math.max(math.abs(localCenter.X) - half.X, 0)
+				local dz = math.max(math.abs(localCenter.Z) - half.Z, 0)
+				if math.sqrt(dx * dx + dz * dz) - radius < 3 then
+					table.insert(lavaTooClose, child.Name)
+				end
+			end
+		end
+	end
+end
+check("magma channels keep 3+ studs from every vent pool", #lavaTooClose == 0, table.concat(lavaTooClose, ", "))
+
+-- Camera: the shell (walls, linings, roof) collides and is opaque, so it stops the camera;
+-- water, glow, steam and small decor never collide.
+local shellOk, decorOk = true, true
+if grotto then
+	for _, descendant in grotto:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			local name = descendant.Name
+			if name == "GrottoWall" or name == "GrottoLining" or name == "GrottoRoof" then
+				shellOk = shellOk and descendant.CanCollide and descendant.Transparency == 0
+			elseif
+				name == "Water"
+				or name == "GlowBed"
+				or name == "LightShaft"
+				or name == "Crystal"
+				or name == "MagmaCrack"
+				or name == "MagmaThread"
+				or name == "LavaChannel"
+				or name == "SulfurCrust"
+			then
+				decorOk = decorOk and not descendant.CanCollide
+			end
+		end
+	end
+end
+check("grotto walls, linings and roof collide and are opaque", grotto ~= nil and shellOk)
+check("grotto water, glow and small decor do not collide", grotto ~= nil and decorOk)
+
+-- The shell is closed: the chamber's outline (sampled every stud, at head height, just
+-- outside the chamber box) is solid wall everywhere but the mouth, and the roof covers the
+-- chamber except one skylight.
+local function solidAt(position, names): boolean
+	for _, descendant in grotto:GetDescendants() do
+		if descendant:IsA("BasePart") and descendant.CanCollide and names[descendant.Name] then
+			local localPoint = descendant.CFrame:PointToObjectSpace(position)
+			local half = descendant.Size / 2
+			if
+				math.abs(localPoint.X) <= half.X
+				and math.abs(localPoint.Y) <= half.Y
+				and math.abs(localPoint.Z) <= half.Z
+			then
+				return true
+			end
+		end
+	end
+	return false
+end
+local wallGaps, mouthSamples, roofHoles, roofSamples = 0, 0, 0, 0
+if grotto and interior and sealSpot then
+	local WALLS = { GrottoWall = true, GrottoLining = true }
+	local frame = interior.CFrame
+	local half = interior.Size / 2
+	local frontZ = -half.Z -- Interior starts behind the plug; the chamber's front wall is further out
+	local chamberFront = frame:PointToObjectSpace(sealSpot.CFrame.Position).Z + sealSpot.Size.Z / 2
+	local mouthHalf = sealSpot.Size.X / 2
+	local function sample(x: number, z: number)
+		local position = frame * roblox.Vector3.new(x, -half.Y + 5, z)
+		if solidAt(position, WALLS) then
+			return
+		end
+		wallGaps += 1
+	end
+	-- Sides and back, 0.5 studs outside the chamber box.
+	for z = math.floor(frontZ), math.floor(half.Z) do
+		sample(half.X + 0.5, z)
+		sample(-half.X - 0.5, z)
+	end
+	for x = math.floor(-half.X), math.floor(half.X) do
+		sample(x, half.Z + 0.5)
+	end
+	-- The front wall, in front of the chamber, except the mouth.
+	local frontWall = chamberFront - 8
+	for x = math.floor(-half.X), math.floor(half.X) do
+		if math.abs(x) > mouthHalf + 1 then
+			sample(x, frontWall)
+		else
+			mouthSamples += 1
+		end
+	end
+	-- Roof: 1 stud above the chamber's top, every 2 studs.
+	for x = -half.X + 1, half.X - 1, 2 do
+		for z = frontZ + 1, half.Z - 1, 2 do
+			roofSamples += 1
+			if
+				not solidAt(
+					frame * roblox.Vector3.new(x, half.Y + 1, z),
+					{ GrottoRoof = true, GrottoLining = true, GrottoWall = true }
+				)
+			then
+				roofHoles += 1
+			end
+		end
+	end
+end
+check(
+	"the grotto's walls are closed except the mouth",
+	grotto ~= nil and wallGaps == 0 and mouthSamples > 0,
+	`{wallGaps} gaps`
+)
+check(
+	"the roof covers the chamber except one skylight (1-10% open)",
+	roofSamples > 0 and roofHoles > 0 and roofHoles <= roofSamples * 0.1,
+	`{roofHoles} of {roofSamples} samples open`
+)
+
+-- Nothing that collides stands in the mouth: a line down the middle of the opening, from the
+-- apron to the chamber, at knee and head-and-camera height (cliff segments included).
+local mouthBlocked = {}
+if grotto and sealSpot and interior then
+	local frame = interior.CFrame
+	local apron = grotto:FindFirstChild("GrottoApron")
+	local startZ = frame:PointToObjectSpace(apron.CFrame.Position).Z - apron.Size.Z / 2
+	local endZ = -interior.Size.Z / 2 + 8
+	for _, height in { 2, 12, 24 } do
+		local z = startZ
+		while z <= endZ do
+			local position = frame * roblox.Vector3.new(0, -interior.Size.Y / 2 + height, z)
+			for _, descendant in map:GetDescendants() do
+				if descendant:IsA("BasePart") and descendant.CanCollide then
+					local localPoint = descendant.CFrame:PointToObjectSpace(position)
+					local half = descendant.Size / 2
+					if
+						math.abs(localPoint.X) <= half.X
+						and math.abs(localPoint.Y) <= half.Y
+						and math.abs(localPoint.Z) <= half.Z
+					then
+						mouthBlocked[descendant.Name] = true
+					end
+				end
+			end
+			z += 2
+		end
+	end
+end
+local blockers = {}
+for name in mouthBlocked do
+	table.insert(blockers, name)
+end
+check("no cliff segment or other solid part blocks the grotto mouth", #blockers == 0, table.concat(blockers, ", "))
+
+-- A locked player at the plug is outside the zone: the plug's hub-side face (+1 stud) is
+-- beyond the padded Thermal zone, so the server's Tide refusal is never the only wall.
+if sealSpot then
+	local front = sealSpot.CFrame * roblox.Vector3.new(0, 0, -sealSpot.Size.Z / 2 - 1)
+	check("standing at the sealed mouth is outside the Thermal zone", not inThermal(front))
+end
 
 local panels = {}
 for _, descendant in map.Vendors:GetDescendants() do
@@ -204,7 +482,7 @@ do
 	local ABYSS_X, ABYSS_Z, ABYSS_RAIL = 0, 115, 53.5
 	local BASIN_RADIUS = 236
 	local STEP = 2 -- walkability grid resolution
-	local EXTENT = 240
+	local EXTENT = 340 -- past the basin: the Ember Grotto reaches r ~330
 	local COUNT = EXTENT * 2 / STEP
 
 	local function cellOf(x: number, z: number): (number, number)
@@ -240,24 +518,55 @@ do
 	end
 	check(`the Abyss is fully ringed by a barrier ({#barriers} barrier pieces)`, ringGaps == 0, `{ringGaps} gaps`)
 
-	-- 2. Walkability: rasterise every flat, solid surface at ground level.
+	-- 2. Walkability: rasterise every flat, solid surface at ground level. Parts may be
+	-- turned (the Ember Grotto's floor is), so a cell counts when its centre is inside
+	-- the part's footprint, tested in the part's own space.
 	local walkable: { { boolean } } = {}
 	local blocked: { { boolean } } = {}
 	for j = 1, COUNT do
 		walkable[j] = table.create(COUNT, false)
 		blocked[j] = table.create(COUNT, false)
 	end
-	local SURFACES = { Grass = true, Sand = true, PondRim = true, Boardwalk = true, Cover = true }
-	for _, descendant in map:GetDescendants() do
-		if descendant:IsA("BasePart") and SURFACES[descendant.Name] and descendant.CanCollide then
-			local position, size = descendant.CFrame.Position, descendant.Size
-			local i0, j0 = cellOf(position.X - size.X / 2 + 0.01, position.Z - size.Z / 2 + 0.01)
-			local i1, j1 = cellOf(position.X + size.X / 2 - 0.01, position.Z + size.Z / 2 - 0.01)
-			for j = math.max(j0, 1), math.min(j1, COUNT) do
-				for i = math.max(i0, 1), math.min(i1, COUNT) do
-					walkable[j][i] = true
+	local function eachCellIn(part, visit: (number, number) -> ())
+		local cframe, half = part.CFrame, part.Size / 2
+		local reach = 0
+		for _, axis in
+			{ roblox.Vector3.new(half.X, 0, 0), roblox.Vector3.new(0, half.Y, 0), roblox.Vector3.new(0, 0, half.Z) }
+		do
+			local world = cframe:VectorToWorldSpace(axis)
+			reach += math.sqrt(world.X * world.X + world.Z * world.Z)
+		end
+		local position = cframe.Position
+		local i0, j0 = cellOf(position.X - reach, position.Z - reach)
+		local i1, j1 = cellOf(position.X + reach, position.Z + reach)
+		for j = math.max(j0, 1), math.min(j1, COUNT) do
+			for i = math.max(i0, 1), math.min(i1, COUNT) do
+				local x, z = -EXTENT + (i - 0.5) * STEP, -EXTENT + (j - 0.5) * STEP
+				local localPoint = cframe:PointToObjectSpace(roblox.Vector3.new(x, position.Y, z))
+				if
+					math.abs(localPoint.X) <= half.X
+					and math.abs(localPoint.Y) <= half.Y
+					and math.abs(localPoint.Z) <= half.Z
+				then
+					visit(i, j)
 				end
 			end
+		end
+	end
+	local SURFACES = {
+		Grass = true,
+		Sand = true,
+		PondRim = true,
+		Boardwalk = true,
+		Cover = true,
+		GrottoFloor = true,
+		GrottoApron = true,
+	}
+	for _, descendant in map:GetDescendants() do
+		if descendant:IsA("BasePart") and SURFACES[descendant.Name] and descendant.CanCollide then
+			eachCellIn(descendant, function(i, j)
+				walkable[j][i] = true
+			end)
 		end
 	end
 	-- Barriers block movement; mark every cell they pass through.
@@ -277,40 +586,75 @@ do
 			t += 1
 		end
 	end
-
-	-- Flood fill from the hub spawn over walkable, unblocked cells (no swimming, no jumping).
-	local reached: { { boolean } } = {}
-	for j = 1, COUNT do
-		reached[j] = table.create(COUNT, false)
-	end
-	local startI, startJ = cellOf(0, 10)
-	local queue = { { startI, startJ } }
-	reached[startJ][startI] = true
-	local head = 1
-	local reachedCount, insideRail = 0, 0
-	while head <= #queue do
-		local i, j = queue[head][1], queue[head][2]
-		head += 1
-		reachedCount += 1
-		local x, z = -EXTENT + (i - 0.5) * STEP, -EXTENT + (j - 0.5) * STEP
-		if math.sqrt((x - ABYSS_X) ^ 2 + (z - ABYSS_Z) ^ 2) < ABYSS_RAIL - 2 then
-			insideRail += 1
+	-- Rock you cannot step over: the cliff ring and the grotto's walls, columns, chimney...
+	-- anything colliding there that rises past step height (1.6) above the floor under it.
+	local function rises(part): boolean
+		local cframe, half = part.CFrame, part.Size / 2
+		local up = 0
+		for _, axis in
+			{ roblox.Vector3.new(half.X, 0, 0), roblox.Vector3.new(0, half.Y, 0), roblox.Vector3.new(0, 0, half.Z) }
+		do
+			up += math.abs(cframe:VectorToWorldSpace(axis).Y)
 		end
-		for _, offset in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
-			local ni, nj = i + offset[1], j + offset[2]
-			if ni >= 1 and ni <= COUNT and nj >= 1 and nj <= COUNT then
-				if walkable[nj][ni] and not blocked[nj][ni] and not reached[nj][ni] then
-					reached[nj][ni] = true
-					table.insert(queue, { ni, nj })
-				end
+		local bottom, top = cframe.Position.Y - up, cframe.Position.Y + up
+		return part.CanCollide and bottom <= 4 and top >= 1.9 and not SURFACES[part.Name]
+	end
+	local rock = {}
+	for _, container in { map.Cliffs, map:FindFirstChild("EmberGrotto") } do
+		for _, descendant in container:GetDescendants() do
+			if descendant:IsA("BasePart") and rises(descendant) then
+				table.insert(rock, descendant)
+				eachCellIn(descendant, function(i, j)
+					blocked[j][i] = true
+				end)
 			end
 		end
 	end
+
+	-- Flood fill from the hub spawn over walkable, unblocked cells (no swimming, no jumping).
+	-- `extra` marks more cells as blocked for one run (the sealed-mouth test below).
+	local function flood(extra: { { boolean } }?): ({ { boolean } }, number, number)
+		local reached: { { boolean } } = {}
+		for j = 1, COUNT do
+			reached[j] = table.create(COUNT, false)
+		end
+		local startI, startJ = cellOf(0, 10)
+		local queue = { { startI, startJ } }
+		reached[startJ][startI] = true
+		local head = 1
+		local count, insideRail = 0, 0
+		while head <= #queue do
+			local i, j = queue[head][1], queue[head][2]
+			head += 1
+			count += 1
+			local x, z = -EXTENT + (i - 0.5) * STEP, -EXTENT + (j - 0.5) * STEP
+			if math.sqrt((x - ABYSS_X) ^ 2 + (z - ABYSS_Z) ^ 2) < ABYSS_RAIL - 2 then
+				insideRail += 1
+			end
+			for _, offset in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+				local ni, nj = i + offset[1], j + offset[2]
+				if ni >= 1 and ni <= COUNT and nj >= 1 and nj <= COUNT then
+					if
+						walkable[nj][ni]
+						and not blocked[nj][ni]
+						and not (extra and extra[nj][ni])
+						and not reached[nj][ni]
+					then
+						reached[nj][ni] = true
+						table.insert(queue, { ni, nj })
+					end
+				end
+			end
+		end
+		return reached, count, insideRail
+	end
+	local reached, reachedCount, insideRail = flood(nil)
 	check("no walkable ground is reachable inside the Abyss railing", insideRail == 0, `{insideRail} cells`)
 
-	local function canReach(position): boolean
+	local function canReach(position, cells: { { boolean } }?): boolean
+		local grid = cells or reached
 		local i, j = cellOf(position.X, position.Z)
-		return i >= 1 and i <= COUNT and j >= 1 and j <= COUNT and reached[j][i]
+		return i >= 1 and i <= COUNT and j >= 1 and j <= COUNT and grid[j][i]
 	end
 	local unreachable: { string } = {}
 	for _, pond in ponds do
@@ -340,52 +684,64 @@ do
 		table.concat(unreachable, ", ")
 	)
 
-	-- The Hot Springs: dry ground the hub can walk to, inside the Thermal zone (as the
-	-- server pads it), and within a short cast of spring water.
-	local function insideZone(zone, x: number, z: number): boolean
-		local localPoint = zone.CFrame:PointToObjectSpace(roblox.Vector3.new(x, zone.CFrame.Position.Y, z))
-		return math.abs(localPoint.X) <= zone.Size.X / 2 + ZONE_PADDING
-			and math.abs(localPoint.Z) <= zone.Size.Z / 2 + ZONE_PADDING
+	-- The Ember Grotto: walkable from the hub through the mouth, and only through the mouth
+	-- (seal the mouth and the chamber is cut off), with dry casting spots next to every
+	-- vent pool inside the Thermal zone (as the server pads it).
+	local thermalPoint = map.TravelPoints:FindFirstChild("Thermal")
+	check(
+		"the Ember Grotto is walkable from the hub (Thermal travel point reached)",
+		thermalPoint ~= nil and canReach(thermalPoint.CFrame.Position)
+	)
+	if sealSpot and thermalPoint then
+		local sealed: { { boolean } } = {}
+		for j = 1, COUNT do
+			sealed[j] = table.create(COUNT, false)
+		end
+		eachCellIn(sealSpot, function(i, j)
+			sealed[j][i] = true
+		end)
+		local sealedReach = flood(sealed)
+		check(
+			"the mouth is the only way in (sealing it cuts the chamber off from the hub)",
+			not canReach(thermalPoint.CFrame.Position, sealedReach)
+		)
 	end
-	local castSpots = 0
-	for _, zone in map.FishingZones:GetChildren() do
-		if zone:GetAttribute("Biome") == "Thermal" then
-			for j = 1, COUNT do
-				for i = 1, COUNT do
-					if reached[j][i] then
-						local x, z = -EXTENT + (i - 0.5) * STEP, -EXTENT + (j - 0.5) * STEP
-						if insideZone(zone, x, z) then
-							for _, water in springWater do
-								local center = water.CFrame.Position
-								local radius = water.Size.Y / 2 -- discs: Y is the diameter
-								local gap = math.sqrt((x - center.X) ^ 2 + (z - center.Z) ^ 2) - radius
-								if gap <= 8 then
-									castSpots += 1
-									break
-								end
-							end
-						end
+	local thinPools = {}
+	for index, water in grottoWater do
+		local center = water.CFrame.Position
+		local radius = water.Size.Y / 2 -- discs: Y is the diameter
+		local spots = 0
+		for j = 1, COUNT do
+			for i = 1, COUNT do
+				if reached[j][i] then
+					local x, z = -EXTENT + (i - 0.5) * STEP, -EXTENT + (j - 0.5) * STEP
+					local gap = math.sqrt((x - center.X) ^ 2 + (z - center.Z) ^ 2) - radius
+					if gap > 0 and gap <= 8 and inThermal(roblox.Vector3.new(x, 3, z)) then
+						spots += 1
 					end
 				end
 			end
 		end
-	end
-	check(
-		"the Hot Springs have walkable casting spots inside the Thermal zone, next to the water",
-		castSpots >= 50,
-		`{castSpots} cells`
-	)
-	local thermalPoint = map.TravelPoints:FindFirstChild("Thermal")
-	local arrivesInZone = false
-	if thermalPoint then
-		local at = thermalPoint.CFrame.Position
-		for _, zone in map.FishingZones:GetChildren() do
-			if zone:GetAttribute("Biome") == "Thermal" and insideZone(zone, at.X, at.Z) then
-				arrivesInZone = true
-			end
+		if spots < 20 then
+			table.insert(thinPools, `pool {index}: {spots} cells`)
 		end
 	end
-	check("the Thermal travel point lands inside the Thermal zone", arrivesInZone)
+	check(
+		"every vent pool has 20+ walkable casting cells within 8 studs, inside the Thermal zone",
+		#grottoWater > 0 and #thinPools == 0,
+		table.concat(thinPools, ", ")
+	)
+	check(
+		"the Thermal travel point lands inside the Thermal zone",
+		thermalPoint ~= nil and inThermal(thermalPoint.CFrame.Position + roblox.Vector3.new(0, 3, 0))
+	)
+	if thermalPoint and interior then
+		local at = interior.CFrame:PointToObjectSpace(thermalPoint.CFrame.Position)
+		check(
+			"the Thermal travel point is inside the grotto's Interior volume (cave grade on arrival)",
+			math.abs(at.X) <= interior.Size.X / 2 and math.abs(at.Z) <= interior.Size.Z / 2
+		)
+	end
 
 	-- 3. Fishing spots: each zone must have fishable (non-colliding, queryable) water nearby.
 	local fishable = {}
@@ -401,11 +757,21 @@ do
 	end
 	check("there is fishable water for the bobber to land on", #fishable > 10, tostring(#fishable))
 
-	-- 4. The cliff ring closes the basin.
+	-- 4. The cliff ring closes the basin. Where the Ember Grotto replaces cliff segments, a
+	-- point counts as closed when it is inside the grotto's shell or chamber: the shell's own
+	-- closure (walls everywhere but the mouth) is checked above.
 	local cliffParts = {}
 	for _, descendant in map.Cliffs:GetChildren() do
 		if descendant.Name == "Cliff" then
 			table.insert(cliffParts, descendant)
+		end
+	end
+	local enclosing = table.clone(cliffParts)
+	if grotto then
+		for _, descendant in grotto:GetChildren() do
+			if descendant.Name == "GrottoWall" or descendant.Name == "Interior" then
+				table.insert(enclosing, descendant)
+			end
 		end
 	end
 	local open = 0
@@ -413,9 +779,10 @@ do
 		local a = math.rad(degrees)
 		local point = roblox.Vector3.new(math.cos(a) * (BASIN_RADIUS + 8), 10, math.sin(a) * (BASIN_RADIUS + 8))
 		local inside = false
-		for _, cliff in cliffParts do
-			local localPoint = cliff.CFrame:PointToObjectSpace(point)
-			if math.abs(localPoint.X) <= cliff.Size.X / 2 and math.abs(localPoint.Z) <= cliff.Size.Z / 2 then
+		for _, wall in enclosing do
+			local localPoint =
+				wall.CFrame:PointToObjectSpace(roblox.Vector3.new(point.X, wall.CFrame.Position.Y, point.Z))
+			if math.abs(localPoint.X) <= wall.Size.X / 2 and math.abs(localPoint.Z) <= wall.Size.Z / 2 then
 				inside = true
 				break
 			end
@@ -424,7 +791,11 @@ do
 			open += 1
 		end
 	end
-	check(`cliff walls enclose the whole basin ({#cliffParts} segments)`, open == 0, `{open} degrees open`)
+	check(
+		`cliff walls (and the grotto shell) enclose the whole basin ({#cliffParts} segments)`,
+		open == 0,
+		`{open} degrees open`
+	)
 end
 
 local unanchored = 0

@@ -5,7 +5,7 @@
 --
 -- Zones are parts under Workspace.Map.FishingZones with a "Biome" attribute; each
 -- biome's Travel destination and TravelPoints marker share its id.
--- Thermal (the Hot Springs, plan 3.2) is opened by a Tide Reset (plan 3.1); that gate
+-- Thermal (the Ember Grotto, plan 3.2; shown to players as "Volcanic") is opened by a Tide Reset (plan 3.1); that gate
 -- is enforced by the server (reason "BiomeLocked"), never here.
 
 local Types = require(script.Parent.Parent.Types)
@@ -46,9 +46,9 @@ Biomes.Defs = {
 	},
 	Thermal = {
 		id = "Thermal",
-		name = "Thermal",
-		place = "the Hot Springs",
-		waterName = "hot springs",
+		name = "Volcanic", -- the id stays "Thermal" (saves, zones, configs)
+		place = "the Ember Grotto",
+		waterName = "vent pools",
 		-- Warm coral, so the third water never reads as another shade of blue.
 		color = Color3.fromRGB(250, 132, 72),
 		glyph = "^",

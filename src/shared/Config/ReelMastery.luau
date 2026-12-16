@@ -1,6 +1,7 @@
 --!strict
--- Reel mastery (improvement plan 2.2): the "Perfect" catch, the Perfect combo and
--- the reel assist setting, plus the catch-reveal beats by rarity (plan 2.7).
+-- Reel mastery (improvement plan 2.2): the "Perfect" catch and the Perfect combo,
+-- plus the catch-reveal beats by rarity (plan 2.7). The Reel Assist setting that
+-- lived here was removed on 2026-12-15.
 --
 -- Perfect = the fish never left the catch zone from bite to landing. Stardew
 -- Valley's Perfect catch raises fish quality without gating the collection on skill
@@ -80,30 +81,15 @@ ReelMastery.Combo = {
 	MaxCount = 10,
 }
 
-ReelMastery.Assist = {
-	-- PlayerSettings.reelAssist (off by default): for players who find the bar
-	-- hard (motor or visual difficulty, small phones). Server-applied when the
-	-- Bite is built. None of these touch gainRate / startProgress, so MinReelTime
-	-- (and every anti-cheat check) is the same with or without the assist.
-	ZoneBonus = 0.25, -- +25% zone width, added to rod + beginner bonus (still capped by Rarities.MaxZoneSize)
-	FishSpeedScale = 0.75, -- marker moves 25% slower
-	DrainScale = 0.75, -- progress drains 25% slower outside the zone
-	PersonalityCalm = 0.5, -- species personality shown at half strength
-	-- Perfect is still possible with the assist, and still counts for the combo,
-	-- but pays half the weight bump: the assist makes staying in the zone easier.
-	RewardScale = 0.5,
-}
-
 -- Fractional weight bump for a Perfect at this combo count (1 = first Perfect).
-function ReelMastery.PerfectBonus(combo: number, assisted: boolean): number
+function ReelMastery.PerfectBonus(combo: number): number
 	local steps = math.clamp(math.floor(combo) - 1, 0, ReelMastery.Combo.MaxBonusSteps)
-	local bonus = ReelMastery.Perfect.WeightBonus + steps * ReelMastery.Combo.StepBonus
-	return if assisted then bonus * ReelMastery.Assist.RewardScale else bonus
+	return ReelMastery.Perfect.WeightBonus + steps * ReelMastery.Combo.StepBonus
 end
 
 -- Largest bonus any Perfect can pay (for tests and the sims).
 function ReelMastery.MaxPerfectBonus(): number
-	return ReelMastery.PerfectBonus(ReelMastery.Combo.MaxBonusSteps + 1, false)
+	return ReelMastery.PerfectBonus(ReelMastery.Combo.MaxBonusSteps + 1)
 end
 
 -- Weight ratio after a Perfect bump. A normal fish never crosses Creatures.Weight.
@@ -258,7 +244,7 @@ end
 -- "PERFECT!" stamp timing (client).
 ReelMastery.PerfectStamp = {
 	Time = 0.9, -- seconds on screen; short so the next cast is one tap away
-	Sound = "QuestComplete",
+	Sound = "PerfectReel", -- its own sting (Config/Audio); shared QuestComplete before 2026-12-15
 	Volume = 0.55,
 	ComboPitchStep = 0.04, -- each combo step raises the stamp's pitch a little
 }

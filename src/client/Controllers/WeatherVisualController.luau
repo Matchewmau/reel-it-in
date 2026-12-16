@@ -33,9 +33,19 @@ local clouds: Clouds? = nil
 local rainPart: Part? = nil
 local rainEmitter: ParticleEmitter? = nil
 local rainBaseRate = 0 -- the weather's authored rate; the emitter gets it x Lod.ParticleScale()
+local sheltered = false -- under a roof (GrottoController): no rain falls on the camera
 
 local activeTweens: { Tween } = {}
 local lightningTween: Tween? = nil
+
+-- The only writer of the rain emitter's Rate: the weather's rate, thinned by Low VFX,
+-- and nothing while the camera is sheltered.
+local function applyRainRate()
+	local emitter = rainEmitter
+	if emitter then
+		emitter.Rate = if sheltered then 0 else rainBaseRate * Lod.ParticleScale()
+	end
+end
 
 local function parseWeather(value: any): WeatherId
 	if value == "Rain" then
@@ -286,7 +296,7 @@ local function applyWeather(id: WeatherId, instant: boolean)
 	local emitter = rainEmitter
 	if emitter then
 		rainBaseRate = visual.rainRate
-		emitter.Rate = rainBaseRate * Lod.ParticleScale()
+		applyRainRate()
 		emitter.Speed = NumberRange.new(visual.rainSpeedMin, visual.rainSpeedMax)
 		emitter.Acceleration = Vector3.new(visual.rainWindX, 0, 0)
 	end
@@ -328,14 +338,24 @@ function WeatherVisualController.Start()
 	end)
 
 	-- Low VFX / low-end devices thin the rain (Performance.Particles.LowVfxRateScale).
-	Lod.OnChanged(function()
-		local emitter = rainEmitter
-		if emitter then
-			emitter.Rate = rainBaseRate * Lod.ParticleScale()
-		end
-	end)
+	Lod.OnChanged(applyRainRate)
 
 	RunService.PreRender:Connect(updateRainPosition)
+end
+
+-- Under a roof (the Ember Grotto): stop the rain and clear the streaks already falling.
+-- Only the rain changes; sky, fog and storm tweens keep running, so leaving restores the
+-- current weather's rain at once.
+function WeatherVisualController.SetSheltered(on: boolean)
+	if on == sheltered then
+		return
+	end
+	sheltered = on
+	applyRainRate()
+	local emitter = rainEmitter
+	if on and emitter then
+		emitter:Clear()
+	end
 end
 
 return WeatherVisualController

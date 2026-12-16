@@ -77,7 +77,7 @@ local COUNTS = {
 	cliffPines = 122,
 	cliffBushes = 26,
 	cliffBoulders = 14,
-	forestPines = 46, -- was 48; the Hot Springs (greybox v4) took part of the north-west meadow
+	forestPines = 46, -- was 48 for the v4 Hot Springs meadow; kept at 46 now the Ember Grotto (v5) sits in the cliff
 	forestBushes = 28,
 	forestBoulders = 20,
 	forestFlowers = 14,
@@ -329,6 +329,63 @@ end
 
 local function obstacle(part)
 	table.insert(obstacles, { cf = part.CFrame, size = part.Size, bounds = boundsOf(part.CFrame, part.Size) })
+end
+
+-- The Ember Grotto (greybox v5): its whole plan footprint (shell, apron, columns and
+-- sign, in the grotto's own frame, plus a 1-stud margin) is off limits at every height,
+-- so no prop stands inside the cave, pokes through its walls or roof, or sits on the
+-- cliff segments buried in its walls. nil when the map has no grotto.
+local grottoFootprint
+do
+	local grotto = map:FindFirstChild("EmberGrotto")
+	local floorPart = grotto and grotto:FindFirstChild("GrottoFloor")
+	if floorPart and floorPart:IsA("BasePart") then
+		local frame = floorPart.CFrame
+		local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
+		for _, descendant in grotto:GetDescendants() do
+			if descendant:IsA("BasePart") then
+				local half = descendant.Size / 2
+				for _, sign in
+					{
+						{ 1, 1, 1 },
+						{ 1, 1, -1 },
+						{ 1, -1, 1 },
+						{ 1, -1, -1 },
+						{ -1, 1, 1 },
+						{ -1, 1, -1 },
+						{ -1, -1, 1 },
+						{ -1, -1, -1 },
+					}
+				do
+					local corner = descendant.CFrame * Vector3.new(sign[1] * half.X, sign[2] * half.Y, sign[3] * half.Z)
+					local offset = frame:PointToObjectSpace(corner)
+					minX, maxX = math.min(minX, offset.X), math.max(maxX, offset.X)
+					minZ, maxZ = math.min(minZ, offset.Z), math.max(maxZ, offset.Z)
+				end
+			end
+		end
+		grottoFootprint = {
+			cf = frame * CFrame.new((minX + maxX) / 2, 0, (minZ + maxZ) / 2),
+			halfX = (maxX - minX) / 2 + 1,
+			halfZ = (maxZ - minZ) / 2 + 1,
+		}
+	end
+end
+
+-- True when any part of the footprint of `bounds` lies over the Ember Grotto.
+local function overGrotto(bounds)
+	if not grottoFootprint then
+		return false
+	end
+	for step = 0, 24 do
+		local x = bounds.minX + (bounds.maxX - bounds.minX) * (step % 5) / 4
+		local z = bounds.minZ + (bounds.maxZ - bounds.minZ) * math.floor(step / 5) / 4
+		local offset = grottoFootprint.cf:PointToObjectSpace(Vector3.new(x, grottoFootprint.cf.Position.Y, z))
+		if math.abs(offset.X) <= grottoFootprint.halfX and math.abs(offset.Z) <= grottoFootprint.halfZ then
+			return true
+		end
+	end
+	return false
 end
 
 -- The Abyss: centre and water level from its Water disc; the hole from the grid.
@@ -1067,6 +1124,9 @@ local function violation(boundsList, mode, opts)
 	for _, b in boundsList do
 		if b.minZ < FALLS.z + 0.5 and b.maxX > -FALLS.halfX - 0.5 and b.minX < FALLS.halfX + 0.5 then
 			return "falls corridor"
+		end
+		if overGrotto(b) then
+			return "ember grotto"
 		end
 		if b.maxY > POND_VIEW_HEIGHT - 0.05 then
 			for _, pond in ponds do

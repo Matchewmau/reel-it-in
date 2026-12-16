@@ -72,6 +72,8 @@ Net.Functions = {
 	-- Phase 3.1 Tide Reset (PrestigeService)
 	"TideReset", -- (confirm: true, expectedLevel: number) -> { ok, pearls, level, currency }
 	"BuyTideUpgrade", -- (upgradeId: string) -> { ok, upgradeId, level, currency }
+	"BuyTideShopItem", -- (itemId: string) -> { ok, itemId, level, currency }
+	"SetTideToggle", -- (itemId: string, enabled: boolean) -> { ok, itemId, enabled }
 	-- Phase 3.3 (MonetizationService). Grants never come from these: only from receipts,
 	-- pass ownership and subscription status.
 	"GetStore", -- () -> { ok, items, paidRandomRestricted, randomOffered, skins, club, offlineDouble }

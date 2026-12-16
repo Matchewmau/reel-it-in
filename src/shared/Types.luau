@@ -2,7 +2,7 @@
 -- Shared type definitions. No runtime logic lives here.
 
 export type Rarity = "Common" | "Uncommon" | "Rare" | "Epic" | "Legendary" | "Mythic"
--- "Thermal" is the Hot Springs, the third biome (plan 3.2), opened by a Tide Reset (3.1).
+-- "Thermal" is the Ember Grotto (volcanic vents; was the Hot Springs), the third biome (plan 3.2), opened by a Tide Reset (3.1).
 export type Biome = "Freshwater" | "Saltwater" | "Thermal"
 export type MutationId = "Normal" | "Albino" | "Golden" | "Bioluminescent" | "StormCharged" | "VoidTouched"
 export type WeatherId = "Clear" | "Rain" | "Storm"
@@ -17,6 +17,10 @@ export type CreatureInstance = {
 	colossal: boolean,
 	caughtAt: number,
 	locked: boolean?,
+	-- Kept through a Tide Reset by the Keepsake Tank (Prestige.Shop): a trophy that stays
+	-- locked, earns nothing and can't be placed or sold (it would otherwise carry a run's
+	-- income into the next one: tools/sim/prestige.luau). Show Off still works.
+	keepsake: boolean?,
 }
 
 export type RodState = {
@@ -160,7 +164,6 @@ export type PlayerSettings = {
 	waypointBeam: boolean,
 	rareBanners: boolean,
 	lowVfx: boolean,
-	reelAssist: boolean, -- Phase 2.2: wider zone, calmer fish, half Perfect reward (Config/ReelMastery.Assist)
 }
 
 -- Phase 2.4: Friend Referral System state (ReferralService).
@@ -182,6 +185,8 @@ export type PrestigeState = {
 	currency: number, -- unspent Tide Pearls
 	lifetimeSinceReset: number, -- Gold earned (every source) since the last reset; prices the next one
 	upgrades: { [string]: number }, -- Prestige.Upgrades id -> level bought
+	shop: { [string]: number }, -- Prestige.Shop (Tidekeeper's Exchange) id -> level / times bought
+	toggles: { [string]: boolean }, -- Prestige.Shop toggle items switched off (false) or on
 	totalCurrencyEarned: number, -- every Pearl ever awarded (spent or not)
 	lastResetAt: number, -- os.time() of the last reset; 0 = never
 }
@@ -192,6 +197,8 @@ export type PrestigeView = {
 	currency: number,
 	lifetimeSinceReset: number,
 	upgrades: { [string]: number },
+	shop: { [string]: number },
+	toggles: { [string]: boolean },
 	totalCurrencyEarned: number,
 	pending: number, -- Pearls a reset would pay right now
 	canReset: boolean, -- the requirement is met (the server re-checks on the request)
@@ -209,6 +216,9 @@ export type CosmeticsState = {
 export type ClubState = {
 	lastBaitDay: number, -- UTC day number (os.time() // 86400) of the last daily bait; 0 = never
 }
+
+-- Bait Merchant bundles bought in rotation `rotationId` (os.time() // rotation seconds).
+export type MerchantState = { rotationId: number, bought: number }
 
 -- Phase 3.3: the last offline payout, so a rewarded ad can pay it once more.
 export type LastOfflineState = {
@@ -266,6 +276,10 @@ export type Profile = {
 	cosmetics: CosmeticsState,
 	club: ClubState,
 	lastOffline: LastOfflineState,
+	-- Bait Merchant stock bought in the current rotation (GachaService). Persisted, not kept in
+	-- server memory, so changing server cannot reset the per-rotation cap that is the real
+	-- throttle on the chase baits.
+	merchant: MerchantState,
 }
 
 -- What the owning client receives over StateSync (profile + derived values).

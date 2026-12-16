@@ -104,6 +104,8 @@ local BAIT_FALLBACK_COLORS: { [string]: Color3 } = {
 	KrillPaste = Color3.fromRGB(255, 146, 118),
 	GlowingFirefly = Color3.fromRGB(196, 255, 72),
 	SquidInkCapsule = Color3.fromRGB(118, 72, 186),
+	AmethystLure = Color3.fromRGB(178, 92, 255),
+	PhoenixEmber = Color3.fromRGB(255, 150, 36),
 	StarlightRoe = Color3.fromRGB(255, 224, 118),
 }
 

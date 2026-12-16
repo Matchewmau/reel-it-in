@@ -33,6 +33,7 @@ local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
 local Baits = require(Shared.Config.Baits)
 local Monetization = require(Shared.Config.Monetization)
+local Prestige = require(Shared.Config.Prestige)
 
 local DataService = require(script.Parent.DataService)
 local GachaService = require(script.Parent.GachaService)
@@ -194,6 +195,11 @@ local function isSkinEntitled(player: Player, skinId: string): boolean
 	if not ent or not Monetization.GetRodSkin(skinId) then
 		return false
 	end
+	-- Earned finishes (Tide Pearls), never sold for Robux.
+	local profile = DataService.Get(player)
+	if profile and Prestige.OwnsRodSkin(profile.prestige, skinId) then
+		return true
+	end
 	for _, item in Monetization.Items do
 		if item.grants.rodSkin == skinId then
 			if item.kind == "GamePass" and ent.passes[item.key] then
@@ -241,6 +247,13 @@ local function applyCosmetics(player: Player)
 	local skin = profile.cosmetics.rodSkin
 	player:SetAttribute("RodSkin", if skin ~= "" and isSkinEntitled(player, skin) then skin else nil)
 	player:SetAttribute("AnglersClub", if ent.club then true else nil)
+end
+
+-- Re-applies the worn finish after an entitlement outside this service changes (a finish
+-- bought with Tide Pearls in PrestigeService).
+function MonetizationService.RefreshCosmetics(player: Player)
+	applyCosmetics(player)
+	DataService.MarkDirty(player)
 end
 
 local function grantClubBait(player: Player)

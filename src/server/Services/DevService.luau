@@ -12,6 +12,7 @@
 --
 -- Used by playtests driven through Studio MCP, e.g. from the client datamodel:
 --   Net.Invoke("DevCommand", "GrantCreature", { speciesId = "AbyssalAngler", ratio = 1.5, mutation = "VoidTouched", slot = 2 })
+--   Net.Invoke("DevCommand", "GrantBait", { baitId = "PhoenixEmber", amount = 5 })   -- any bait id in Config/Baits
 --   Net.Invoke("DevCommand", "SetTide", { level = 1, pearls = 50 })   -- Phase 3.1: Tide level and/or Pearls
 -- Phase 3.3 monetization QA (real ids are 0 until Creator Hub setup, so these stand in):
 --   Net.Invoke("DevCommand", "SetPolicy", { restricted = true })        -- PolicyService answer
@@ -30,6 +31,7 @@ local Types = require(Shared.Types)
 local Admin = require(Shared.Config.Admin)
 local Net = require(Shared.Net)
 local Creatures = require(Shared.Config.Creatures)
+local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
 
 local DataService = require(script.Parent.DataService)
@@ -128,6 +130,18 @@ function DevService.Run(player: Player, command: any, args: any, live: boolean, 
 		end
 		PondService.Recompute(player)
 		return { ok = true, uid = uid }
+	elseif command == "GrantBait" then
+		local baitId = options.baitId
+		local amount = options.amount
+		if type(baitId) ~= "string" or not Baits.Get(baitId) then
+			return fail("Unknown baitId.")
+		end
+		if type(amount) ~= "number" or amount ~= math.floor(amount) or amount < 1 or amount > Admin.MaxBaitGrant then
+			return fail(`amount must be a whole number from 1 to {Admin.MaxBaitGrant}.`)
+		end
+		profile.baits[baitId] = math.min(Admin.MaxBaitStack, (profile.baits[baitId] or 0) + amount)
+		DataService.MarkDirty(player)
+		return { ok = true, baitId = baitId, count = profile.baits[baitId] }
 	elseif command == "GrantGold" then
 		local amount = options.amount
 		if type(amount) ~= "number" or amount <= 0 or amount > 1e12 then

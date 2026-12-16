@@ -501,6 +501,35 @@ Kit.Compact = {
 	TouchFloor = 62,
 }
 
+-- The HUD's mid band (owner wireframe, 2026-12-15): the left quest column and the right
+-- TELEPORT stack start on one shared line part-way down the screen, so the top corners stay
+-- for Roblox's own buttons (top-left), the Gold card (top-right) and the weather chip (top
+-- centre). The line is a share of the design viewport height; each side clamps it so it never
+-- rises above its own top items or pushes its stack into the bottom reserve.
+Kit.HudBand = {
+	Top = 0.28, -- owner review: a bit higher than the wireframe's ~36% (first pass was 0.36)
+}
+
+-- The left column's two button rows (QUESTS + trophy, CLAIM + ?) share one size so they read
+-- as a set: the wide button fills the row and the square icon button is as wide as the row is
+-- tall. Desktop height here; phones use Kit.Compact.TouchFloor for both.
+Kit.HudRow = {
+	Height = 40, -- was 40 for QUESTS and 36 for CLAIM
+	-- Phones: the always-on HUD rows (QUESTS, CLAIM, the guide card's action, the TELEPORT
+	-- toggle and its list). Owner review asked for smaller phone buttons so the HUD covers less
+	-- of the scene: about 35 pt at the 0.72 compact floor, so below decision D6's 44 pt
+	-- (Kit.Compact.TouchFloor, still used by pop-ups and modals). Was TouchFloor (62); the
+	-- TELEPORT toggle was Compact.ButtonHeight (46).
+	CompactHeight = 48,
+}
+
+-- Where a mid-band stack starts, in design px: the band line, but no higher than `minTop` (the
+-- items above it) and no lower than `maxTop` (the last top that still clears the bottom).
+function Kit.BandTop(designHeight: number, minTop: number, maxTop: number): number
+	local wanted = designHeight * Kit.HudBand.Top
+	return math.round(math.clamp(wanted, minTop, math.max(minTop, maxTop)))
+end
+
 function Kit.IsCompact(): boolean
 	local camera = workspace.CurrentCamera
 	local height = if camera then camera.ViewportSize.Y else 0

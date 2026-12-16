@@ -26,6 +26,9 @@ export type Spec = {
 	kind: string, -- "Creature" | "Rod" | "Bait"
 	id: string,
 	mutation: Types.MutationId?, -- creatures only
+	-- Closer framing for small, still icons (default 1 = the whole model fits even while it
+	-- spins). The HUD's bait tile uses it: a long, thin bait is a speck at 1.
+	zoom: number?,
 }
 
 type Spinner = {
@@ -126,7 +129,8 @@ function ModelPreview.Create(spec: Spec): ViewportFrame
 	local boundsCFrame, boundsSize = model:GetBoundingBox()
 	local center = boundsCFrame.Position
 	local radius = boundsSize.Magnitude / 2
-	local distance = radius * FRAME_PADDING / math.sin(math.rad(FIELD_OF_VIEW / 2))
+	local zoom = math.max(spec.zoom or 1, 0.1)
+	local distance = radius * FRAME_PADDING / math.sin(math.rad(FIELD_OF_VIEW / 2)) / zoom
 	local camera = Instance.new("Camera")
 	camera.FieldOfView = FIELD_OF_VIEW
 	camera.CFrame = CFrame.lookAt(center + viewFrom.Unit * distance, center) * CFrame.Angles(0, 0, roll)

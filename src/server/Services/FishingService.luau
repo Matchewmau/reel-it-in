@@ -57,7 +57,6 @@ type Session = {
 	baitId: string?, -- the bait unit spent on this cast; cleared once it is refunded
 	reel: Rarities.ReelDifficulty,
 	motion: ReelProfiles.ReelMotion, -- the species' movement personality, as sent to the client
-	assisted: boolean, -- PlayerSettings.reelAssist was on when this reel was built
 	biteAt: number, -- os.clock() when the bite fired
 	expiresAt: number,
 }
@@ -144,40 +143,9 @@ end
 
 -- Bait ------------------------------------------------------------------------------
 
--- Rod and bait mutation affinities multiply together; unlocks are OR-ed.
-local function mergeAffinity(a: { [MutationId]: number }?, b: { [MutationId]: number }?): { [MutationId]: number }
-	local merged: { [MutationId]: number } = {}
-	if a then
-		for id: MutationId, value in a do
-			merged[id] = value
-		end
-	end
-	if b then
-		for id: MutationId, value in b do
-			merged[id] = (merged[id] or 1) * value
-		end
-	end
-	return merged
-end
-
-local function mergeUnlocks(a: { [MutationId]: boolean }?, b: { [MutationId]: boolean }?): { [MutationId]: boolean }
-	local merged: { [MutationId]: boolean } = {}
-	if a then
-		for id: MutationId, value in a do
-			merged[id] = value
-		end
-	end
-	if b then
-		for id: MutationId, value in b do
-			merged[id] = merged[id] or value
-		end
-	end
-	return merged
-end
-
 -- True when `a` is a better suggestion than `b`: a bait made for this biome beats
--- an any-water bait (Starlight Roe is a chase bait, not a fix-it tap), then higher
--- rarity, then more luck.
+-- an any-water bait, then higher rarity, then more luck. (Chase baits are never
+-- suggested at all: see suggestBait.)
 local function isBetterSuggestion(a: Baits.BaitDef, b: Baits.BaitDef): boolean
 	local aSpecific = a.biome ~= nil
 	local bSpecific = b.biome ~= nil
@@ -192,13 +160,20 @@ local function isBetterSuggestion(a: Baits.BaitDef, b: Baits.BaitDef): boolean
 	return a.luck > b.luck
 end
 
--- The best owned bait that works in `biome`, or "" (bare hook) when none does.
+-- The best owned bait that works in `biome`, or "" (bare hook) when none does. Chase baits
+-- (Amethyst Lure, Phoenix Ember, Starlight Roe) are a deliberate choice, not a fix-it tap, so
+-- they are never suggested: a player holding only those is offered the bare hook.
 local function suggestBait(profile: Profile, biome: Biome): string
 	local bestId = ""
 	local bestDef: Baits.BaitDef? = nil
 	for _, baitId in Baits.DisplayOrder do
 		local def = Baits.Get(baitId)
-		if def and (profile.baits[baitId] or 0) > 0 and Baits.IsCompatible(baitId, biome) then
+		if
+			def
+			and not Baits.IsChaseBait(def)
+			and (profile.baits[baitId] or 0) > 0
+			and Baits.IsCompatible(baitId, biome)
+		then
 			if not bestDef or isBetterSuggestion(def, bestDef) then
 				bestId = baitId
 				bestDef = def
@@ -258,7 +233,7 @@ end
 
 -- Waters and loadout ----------------------------------------------------------------
 
--- Phase 3.1: waters behind a Tide level (Prestige.BiomeUnlocks: the Thermal springs at Tide 1).
+-- Phase 3.1: waters behind a Tide level (Prestige.BiomeUnlocks: the Ember Grotto at Tide 1).
 local function isBiomeOpen(profile: Profile, biome: Biome): boolean
 	return Prestige.IsBiomeUnlocked(Prestige.GetLevel(profile.prestige), biome)
 end
@@ -305,6 +280,8 @@ function FishingService.BuildRollContext(
 		indexLuckBonus = IndexService.GetPermanentLuckBonus(player),
 		baitLuck = if baitDef then baitDef.luck else Baits.NoBaitLuck,
 		rarityMultipliers = if baitDef then baitDef.rarityMultipliers else nil,
+		minRarity = if baitDef then baitDef.minRarity else nil,
+		floorTilt = if baitDef then baitDef.floorTilt else nil,
 		socialLuck = SocialBonusService.GetLuckMultiplier(player),
 		liveLuck = LiveConfigService.GetLuckMultiplier(),
 		pondRarePlusBonus = bonuses.rarePlusBonus,
@@ -339,6 +316,33 @@ local function describeModifiers(
 	table.insert(modifiers, { label = `Rod: {rodDef.name} ★{stars}`, value = `Luck ×{trimNumber(factors.rodLuck)}` })
 
 	local baitParts = { `Luck ×{trimNumber(factors.baitLuck)}` }
+	if factors.minRarity then
+		table.insert(baitParts, `only {factors.minRarity} or better can bite`)
+		if factors.floorTilt and factors.floorTilt > 0 then
+			table.insert(baitParts, `rod Luck lifts the higher tiers (up to ×{trimNumber(Creatures.Floor.TiltCap)})`)
+		end
+	end
+	if baitDef and baitDef.weightPowerMult then
+		table.insert(baitParts, `weight ×{trimNumber(baitDef.weightPowerMult)}`)
+	end
+	if baitDef and baitDef.minWeightRatio then
+		table.insert(baitParts, `minimum size ×{trimNumber(baitDef.minWeightRatio)}`)
+	end
+	if baitDef then
+		-- Mutations the bait boosts or opens (the cast merges these with the rod's own).
+		for _, mutationId: MutationId in Mutations.RollOrder do
+			local factor = if baitDef.mutationAffinity then baitDef.mutationAffinity[mutationId] else nil
+			local opens = baitDef.unlocksMutations ~= nil and baitDef.unlocksMutations[mutationId] == true
+			local name = Mutations.Get(mutationId).name
+			if factor and opens then
+				table.insert(baitParts, `{name} ×{trimNumber(factor)} and open in any conditions`)
+			elseif factor then
+				table.insert(baitParts, `{name} ×{trimNumber(factor)}`)
+			elseif opens then
+				table.insert(baitParts, `{name} open in any conditions`)
+			end
+		end
+	end
 	if factors.rarityMultipliers then
 		for _, rarity: Types.Rarity in Rarities.Order do
 			local multiplier = factors.rarityMultipliers[rarity]
@@ -511,7 +515,7 @@ local function handleCast(player: Player): { [string]: any }
 		end
 	end
 
-	-- Phase 3.1: waters behind a Tide level (Prestige.BiomeUnlocks: the Thermal springs at
+	-- Phase 3.1: waters behind a Tide level (Prestige.BiomeUnlocks: the Ember Grotto at
 	-- Tide 1). Checked before any bait is spent.
 	if not isBiomeOpen(profile, biome) then
 		GameEvents.Fire(player, "CastBlocked", 1, { reason = "BiomeLocked" })
@@ -552,7 +556,8 @@ local function handleCast(player: Player): { [string]: any }
 
 	-- Modifiers (the same context GetCatchOdds discloses)
 	local rollContext, _, bonuses = FishingService.BuildRollContext(player, profile, biome, baitDef)
-	local weightPower = rodStats.weight * (1 + bonuses.weightBonus)
+	local baitWeightMult = if baitDef and baitDef.weightPowerMult then baitDef.weightPowerMult else 1
+	local weightPower = rodStats.weight * (1 + bonuses.weightBonus) * baitWeightMult
 	local mutationBonus = (1 + rodStats.mutationBonus) * LiveConfigService.GetMutationMultiplier() - 1
 
 	-- Rolls (all server-side)
@@ -564,8 +569,8 @@ local function handleCast(player: Player): { [string]: any }
 		mutationBonus = mutationBonus,
 		isNight = WeatherService.IsNight(),
 		weather = WeatherService.GetWeather(),
-		affinity = mergeAffinity(rodDef.mutationAffinity, if baitDef then baitDef.mutationAffinity else nil),
-		unlocked = mergeUnlocks(rodDef.unlocksMutations, if baitDef then baitDef.unlocksMutations else nil),
+		affinity = Mutations.MergeAffinity(rodDef.mutationAffinity, if baitDef then baitDef.mutationAffinity else nil),
+		unlocked = Mutations.MergeUnlocks(rodDef.unlocksMutations, if baitDef then baitDef.unlocksMutations else nil),
 	})
 
 	local uid = "c" .. profile.nextUid
@@ -581,24 +586,17 @@ local function handleCast(player: Player): { [string]: any }
 
 	-- Reel difficulty comes from the species' real rarity (after any pool fallback).
 	local base = Rarities.Info[species.rarity].reel
-	-- New players get a wider zone for their first catches (Rarities.BeginnerAssist);
-	-- the reel assist setting widens it again and calms the fish (ReelMastery.Assist).
-	-- Neither touches gainRate / startProgress, so MinReelTime is unchanged.
-	local assisted = profile.settings.reelAssist == true
-	local assist = ReelMastery.Assist
+	-- New players get a wider zone for their first catches (Rarities.BeginnerAssist).
+	-- It does not touch gainRate / startProgress, so MinReelTime is unchanged.
+	-- (The Reel Assist setting that also widened it was removed on 2026-12-15.)
 	local reel = table.clone(base)
 	local zoneBonus = rodStats.barSizeBonus
 		+ Rarities.BeginnerZoneBonus(profile.stats.catches)
-		+ (if assisted then assist.ZoneBonus else 0)
 		+ (Prestige.GetMultiplier(profile.prestige, "ReelZone") - 1) -- Phase 3.1 Steady Hands
 	reel.zoneSize = math.min(Rarities.MaxZoneSize, base.zoneSize * (1 + zoneBonus))
-	if assisted then
-		reel.fishSpeed *= assist.FishSpeedScale
-		reel.drainRate *= assist.DrainScale
-	end
 	-- The species' movement personality (Config/ReelProfiles), scaled by rarity.
 	local motion: ReelProfiles.ReelMotion
-	reel, motion = ReelProfiles.Build(species.id, species.rarity, reel, if assisted then assist.PersonalityCalm else 0)
+	reel, motion = ReelProfiles.Build(species.id, species.rarity, reel)
 
 	nextSessionId += 1
 	local sessionId = nextSessionId
@@ -614,7 +612,6 @@ local function handleCast(player: Player): { [string]: any }
 		baitId = baitId,
 		reel = reel,
 		motion = motion,
-		assisted = assisted,
 		biteAt = 0,
 		expiresAt = now + biteDelay + MAX_REEL_TIME,
 	}
@@ -647,7 +644,6 @@ local function handleCast(player: Player): { [string]: any }
 			reel = reel,
 			motion = motion,
 			combo = combos[player] or 0, -- current Perfect streak, for the reel meter
-			assisted = assisted,
 		})
 	end)
 
@@ -750,7 +746,7 @@ local function handleReelFinish(player: Player, castId: any, success: any, perfe
 	local perfectBonus = 0
 	if isPerfect then
 		combo = ReelMastery.NextCombo(combos[player] or 0)
-		local bonus = ReelMastery.PerfectBonus(combo, session.assisted)
+		local bonus = ReelMastery.PerfectBonus(combo)
 		local ratio = creature.weight / species.baseWeight
 		local bumped = ReelMastery.ApplyPerfectRatio(ratio, creature.colossal, bonus)
 		creature.weight = species.baseWeight * bumped
@@ -763,6 +759,12 @@ local function handleReelFinish(player: Player, castId: any, success: any, perfe
 	end
 
 	local isNew = profile.discovered[species.id] ~= true
+	-- Epic+ and Colossal catches lock themselves (Rarities.AutoLock) before the overflow check
+	-- below, so a full backpack sells a cheaper fish instead of the rare one just landed.
+	local autoLocked = Rarities.AutoLocks(species.rarity, creature.colossal)
+	if autoLocked then
+		creature.locked = true
+	end
 	profile.creatures[creature.uid] = creature
 	profile.discovered[species.id] = true
 	profile.stats.catches += 1
@@ -773,6 +775,10 @@ local function handleReelFinish(player: Player, castId: any, success: any, perfe
 	-- Over the backpack cap: sell the cheapest unprotected creature (possibly this
 	-- one) before Catch fires, so the showcase only picks up a fish that still exists.
 	local autoSold = PondService.AutoSellOverflow(player, creature.uid)
+	-- Tidekeeper's Exchange Auto-Appraiser: a plain repeat Common / Uncommon sells on landing.
+	if not autoSold then
+		autoSold = PondService.AutoAppraise(player, creature, isNew)
+	end
 	GameEvents.Fire(player, "Catch", 1, {
 		uid = creature.uid,
 		speciesId = species.id,
@@ -813,6 +819,7 @@ local function handleReelFinish(player: Player, castId: any, success: any, perfe
 		perfect = isPerfect,
 		combo = combo, -- consecutive Perfects including this one (0 = none)
 		perfectBonus = perfectBonus, -- weight fraction the Perfect added (after the cap)
+		autoLocked = autoLocked, -- Epic+ / Colossal: locked on landing (Rarities.AutoLock)
 	}
 end
 

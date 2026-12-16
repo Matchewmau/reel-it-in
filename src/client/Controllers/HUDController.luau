@@ -144,8 +144,20 @@ local dailyGlow: Frame
 local dailyLabel: TextLabel
 local dailyLabelStroke: UIStroke
 local castButton: TextButton
+-- PUT AWAY over the dock while a shown-off fish is carried (one table: near the local limit).
+local putAway: { button: TextButton?, busy: boolean } = { button = nil, busy = false }
 local castSubLabel: TextLabel
 local castSubStroke: UIStroke
+-- The equipped-bait tile beside CAST (one table: this module is near Luau's 200-local limit).
+type BaitTileView = {
+	tile: TextButton,
+	stroke: UIStroke,
+	iconHolder: Frame,
+	empty: TextLabel,
+	count: TextLabel,
+	shownId: string?, -- bait in the 3D icon ("" = bare hook, nil = not built yet)
+}
+local baitTileView: BaitTileView? = nil
 local toastHolder: Frame
 local panel: ManagementPanel.View
 local guideModal: GuideModal.Handle
@@ -182,8 +194,26 @@ local BUFF_LINE_HEIGHT = TextSize.Caption + Space.XS -- one buff line at Caption
 -- 0.72 compact scale). Was 9, which put the compact dock labels at ~6.5 px. Layouts that
 -- cannot fit at the floor shorten their text or grow their box instead of shrinking.
 local MIN_FIT_TEXT = TextSize.Caption
--- The CAST title on desktop: fills the 244-wide CTA; Display (40) overflows "[E] CANCEL".
+-- The CAST title on desktop; Display (40) overflows "[E] CANCEL".
 local CAST_TITLE_DESKTOP = 36
+-- CAST and the equipped-bait tile beside it (a 3D icon over the quantity). Desktop: the tile
+-- sits right of CAST. Phones: left of it (CAST is pinned to the right edge above jump).
+local CAST_LOADOUT = {
+	-- "[E] CANCEL" is 172 px at CAST_TITLE_DESKTOP, so 204 leaves room for its outline and the
+	-- rope ends. Was 244; narrowed so CAST + the tile still end left of the dock tray on a 4:3
+	-- window (design width ~1205, tray left edge ~306).
+	DesktopWidth = 204,
+	TileDesktop = Vector2.new(60, 68), -- as tall as CAST
+	TileCompact = Vector2.new(52, 52), -- as tall as the compact CAST
+	TileGap = 14, -- was 8: CAST and the tile read as one block (owner, 2026-12-15)
+	-- Gap between CAST's bottom rim and the rod / bait-warning label under it. Was 6, which the
+	-- bottom brass braid (it straddles the rim) all but closed.
+	SubLabelGap = 12,
+	CountHeight = 18, -- quantity line under the icon (Caption)
+	-- ModelPreview zoom for the tile's still icon: ~50 design px is small, and long baits
+	-- (Earthworm) framed by their full diagonal filled about a third of it.
+	IconZoom = 1.55, -- 1.7 put Phoenix Ember's flame against the top edge
+}
 -- Desktop width of the tray count badges ("30/30"), widened from 36 so Caption text fits
 -- (grows further if the measured sample needs it).
 local TRAY_BADGE_WIDTH = 48
@@ -191,7 +221,7 @@ local TRAY_BADGE_HEIGHT = 20 -- both layouts (compact was 15: Caption text needs
 -- Desktop dock tile width; grows if the longest tile label needs more at Caption.
 local TRAY_TILE_DESKTOP = 74
 local TRAY_TILE_COMPACT = 52 -- fixed: six tiles must fit between the thumbstick and jump
--- Teleport destination buttons: Compact.ButtonHeight on phones, 32 on desktop.
+-- Teleport destination buttons: Kit.HudRow.CompactHeight on phones, 32 on desktop.
 local TELEPORT_BUTTON_DESKTOP = 32
 local CRATE_MULTI = 10 -- Bait Crate multi-open; GachaService accepts 1-10 per request
 local TELEPORT_DOT = 12 -- biome swatch on each destination button
@@ -223,22 +253,30 @@ local WEATHER_ICONS: { [WeatherId]: string } = {
 	Storm = "⛈️",
 }
 
--- Handbook (GuideModal) page that explains each panel, auto-shown the first time
--- a player who has not used that system yet opens it (see handbookStillNew).
--- Pages: 1 Casting, 2 Bait rules, 3 Reeling, 4 Pond & Auras, 5 Weather, 6 Rods/Fusion/Index.
+-- Handbook (GuideModal) page that explains each panel. The first time a player who has not
+-- used that system yet opens it (see handbookStillNew), a toast points at "?" and the
+-- handbook is set to that page. It never opens by itself: popping it over the panel the
+-- player just asked for read as a dock button opening the wrong window (2026-12-15).
+-- Pages are the Learn the Ropes steps (Quests.Guide order): 1 Catch, 2 Stock your pond,
+-- 3 Match your bait, 4 Big earners, 5 Sell, 6 Pull a rod, 7 Grow your pond (+ Fish Index).
 local HANDBOOK_PAGE_FOR_TAB: { [string]: number } = {
-	Pond = 4,
-	Baits = 2,
+	Pond = 2,
+	Baits = 3,
 	Shop = 6,
 	Rods = 6,
-	Index = 6,
+	Index = 7,
 }
 local handbookShown: { [number]: boolean } = {}
+
+-- Toasts draw over the management panel (ZIndex 3), which covers the toast spot at the top
+-- centre, and stay under the rare-catch banner (30) and pop-ups (45+). At the default 1 every
+-- toast raised while a panel was open (a refused purchase, the handbook hint) was hidden.
+local TOAST_ZINDEX = 20
 
 -- Travel destinations are navigation, so every button is Lagoon; the place is named by a small
 -- swatch on the left (the waters use their Config/Biomes colour, matching the biome pills;
 -- the hub is driftwood like its signs, your pond Foam). Was a full button face per
--- destination, which borrowed Sun (pond brass), Epic (Abyss violet) and Coral (Hot Springs).
+-- destination, which borrowed Sun (pond brass), Epic (Abyss violet) and Coral (Ember Grotto).
 local TRAVEL_DOTS: { [string]: Color3 } = {
 	MyPond = Color.Foam,
 	Hub = Color.Driftwood,
@@ -561,7 +599,7 @@ local function bulkSellUnlocked()
 			HUDController.Toast(tostring(response.error or "Couldn't bulk sell fish right now."), "bad")
 			return
 		end
-		AudioController.Play("CoinGain")
+		AudioController.Play("SellCoins")
 		local soldCount = if type(response.sold) == "number"
 			then response.sold
 			elseif type(response.count) == "number" then response.count
@@ -628,6 +666,8 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 		local fishIncome = Creatures.BaseIncome(creature)
 		local holding = player:GetAttribute("HeldUid") == uid
 		local locked = isCreatureLocked(creature)
+		-- Tidekeeper's Exchange Keepsake Tank trophy: locked for good, no pond, no sale.
+		local keepsake = (creature :: any).keepsake == true
 		if locked then
 			visibleLockedCount += 1
 		else
@@ -658,6 +698,10 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 			contextNote = "LOCKED - Protected from Bulk Sell"
 			contextColor = Color.Brass
 		end
+		if keepsake then
+			contextNote = "KEEPSAKE - a trophy from a past tide (show it off)"
+			contextColor = Color.Brass
+		end
 
 		table.insert(rows, {
 			uid = uid,
@@ -672,50 +716,67 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 			color = color,
 			subtitle = `{Format.Weight(creature.weight)} · {Format.Rate(fishIncome)}`,
 			preview = { kind = "Creature", id = creature.speciesId, mutation = creature.mutation },
-			buttons = {
-				{
-					text = "Place",
-					color = Color.Kelp,
-					onClick = function()
-						task.spawn(HUDController.PlaceCreature, uid)
-					end,
-				},
-				{
-					text = if locked then "Unlock" else "Lock",
-					color = Color.Lagoon,
-					onClick = function()
-						request("ToggleLock", nil, uid)
-					end,
-				},
-				{
-					-- Carry it in your hands so other players can see it at full size.
-					text = if holding then "Put Away" else "Show Off",
-					color = Color.Lagoon,
-					onClick = function()
-						if holding then
-							request("Hold", nil, false)
-						else
-							request("Hold", function()
-								HUDController.ClosePanel()
+			buttons = if keepsake
+				then {
+					{
+						text = if holding then "Put Away" else "Show Off",
+						color = Color.Lagoon,
+						onClick = function()
+							if holding then
+								request("Hold", nil, false)
+							else
+								request("Hold", function()
+									HUDController.ClosePanel()
+								end, uid)
+							end
+						end,
+					},
+					{ text = "Keepsake", color = Color.Disabled, disabled = true, onClick = function() end },
+				}
+				else {
+					{
+						text = "Place",
+						color = Color.Kelp,
+						onClick = function()
+							task.spawn(HUDController.PlaceCreature, uid)
+						end,
+					},
+					{
+						text = if locked then "Unlock" else "Lock",
+						color = Color.Lagoon,
+						onClick = function()
+							request("ToggleLock", nil, uid)
+						end,
+					},
+					{
+						-- Carry it in your hands so other players can see it at full size.
+						text = if holding then "Put Away" else "Show Off",
+						color = Color.Lagoon,
+						onClick = function()
+							if holding then
+								request("Hold", nil, false)
+							else
+								request("Hold", function()
+									HUDController.ClosePanel()
+								end, uid)
+							end
+						end,
+					},
+					{
+						text = if locked then "Locked" else `Sell {goldText(sellValue)}`,
+						color = if locked then Color.Disabled else Color.Sun,
+						disabled = locked,
+						onClick = function()
+							if locked then
+								return
+							end
+							request("SellCreature", function(response: { [string]: any })
+								AudioController.Play("SellCoins")
+								HUDController.Toast(`Sold for {Format.Number(response.gold)} Gold.`, "good")
 							end, uid)
-						end
-					end,
+						end,
+					},
 				},
-				{
-					text = if locked then "Locked" else `Sell {goldText(sellValue)}`,
-					color = if locked then Color.Disabled else Color.Sun,
-					disabled = locked,
-					onClick = function()
-						if locked then
-							return
-						end
-						request("SellCreature", function(response: { [string]: any })
-							AudioController.Play("CoinGain")
-							HUDController.Toast(`Sold for {Format.Number(response.gold)} Gold.`, "good")
-						end, uid)
-					end,
-				},
-			},
 		})
 	end
 
@@ -996,7 +1057,7 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 									HUDController.Toast(tostring(response.error or "Couldn't buy special."), "bad")
 									return
 								end
-								AudioController.Play("CoinGain")
+								AudioController.Play("Purchase")
 								if merchantStock then
 									if type(response.remaining) == "number" then
 										merchantStock.remaining = response.remaining
@@ -1052,7 +1113,9 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 				-- Unaffordable stays tappable (the server explains why) but reads as Disabled.
 				color = if canAfford then Color.Sun else Color.Disabled,
 				onClick = function()
-					request("BuyBait", nil, baitId, 1)
+					request("BuyBait", function()
+						AudioController.Play("Purchase")
+					end, baitId, 1)
 				end,
 			})
 		end
@@ -1069,7 +1132,9 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 		})
 	end
 	return rows,
-		"Freshwater baits only work in Freshwater, Saltwater baits only in The Abyss and Thermal baits only in the Hot Springs. Starlight Roe works in any water."
+		-- One line: the footer strip is a single caption line on phones (iPhone 7: 443 px wide), and
+		-- each card already names its water in a pill ("Freshwater", "All Waters", ...).
+		"Each bait works only in the water on its pill. All Waters baits work anywhere."
 end
 
 -- Asks the server to move us; closes the panel on arrival.
@@ -1100,7 +1165,7 @@ local function travelRows(_snapshot: Snapshot): ({ Row }, string)
 	}
 	for _, destination in Travel.Destinations do
 		local id = destination.id
-		-- Locked waters (Hot Springs before Tide 1) read Disabled with a lock but stay tappable:
+		-- Locked waters (Ember Grotto before Tide 1) read Disabled with a lock but stay tappable:
 		-- the server refuses and its message explains the gate.
 		local unlocked = travelUnlocked(id)
 		local travelRole: Role = if unlocked then "Lagoon" else "Disabled"
@@ -1271,6 +1336,7 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 					color = Color.Sun,
 					onClick = function()
 						request("BuySlot", function()
+							AudioController.Play("Purchase")
 							HUDController.Toast(`Slot {nextSlot} unlocked!`, "good")
 						end)
 					end,
@@ -1602,7 +1668,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 						color = Color.Sun, -- claiming earns Gold
 						onClick = function()
 							request("ClaimIndexReward", function(response: { [string]: any })
-								AudioController.Play("QuestComplete")
+								AudioController.Play("IndexMilestone")
 								AudioController.Play("CoinGain")
 								local msg = if type(response.message) == "string" and response.message ~= ""
 									then response.message
@@ -1779,7 +1845,7 @@ local function handbookStillNew(tabName: string, snapshot: Snapshot): boolean
 	return false
 end
 
--- Opens the handbook page over the panel (the panel stays open underneath).
+-- Points at the handbook page for this panel (a toast; "?" then opens on that chapter).
 local function maybeShowHandbook(tabName: string)
 	local page = HANDBOOK_PAGE_FOR_TAB[tabName]
 	local snapshot = ClientState.Snapshot
@@ -1790,7 +1856,27 @@ local function maybeShowHandbook(tabName: string)
 		return
 	end
 	handbookShown[page] = true
-	guideModal.Open(page)
+	guideModal.SetPage(page)
+	local chapter = GuideModal.ChapterName(page)
+	if chapter then
+		HUDController.Toast(`New here? Tap ? for {chapter}.`)
+	end
+end
+
+-- PUT AWAY shows while the player carries a fish they chose to show off. Fresh catches stow
+-- themselves after a beat (ShowcaseService), so they don't flash it; it steps aside while a
+-- panel is open (the Backpack has its own toggle) and while a fish is biting.
+local function refreshPutAway()
+	local button = putAway.button
+	if not button then
+		return
+	end
+	local held = player:GetAttribute("HeldUid")
+	button.Visible = type(held) == "string"
+		and held ~= ""
+		and player:GetAttribute("HeldFromCatch") ~= true
+		and currentTab == nil
+		and player:GetAttribute("FishingState") ~= "Biting"
 end
 
 local panelOpenCallbacks: { (tabName: string) -> () } = {}
@@ -1827,6 +1913,7 @@ function HUDController.OpenTab(tabName: string)
 	end
 	refreshPanel()
 	maybeShowHandbook(tabName)
+	refreshPutAway()
 end
 
 function HUDController.ClosePanel()
@@ -1834,6 +1921,7 @@ function HUDController.ClosePanel()
 	gui:SetAttribute("ActiveTab", nil)
 	panel.root.Visible = false
 	ManagementPanel.Clear(panel)
+	refreshPutAway()
 	if guideModal then
 		guideModal.Close()
 	end
@@ -2081,7 +2169,21 @@ local function updateRightStackLayout()
 		buffPanel.Position = UDim2.new(1, -rightMargin, 0, nextY)
 		nextY += buffPanel.Size.Y.Offset + stackGap
 	end
-	teleportPanel.Position = UDim2.new(1, -rightMargin, 0, nextY)
+	-- Desktop: TELEPORT starts on the mid band (Kit.HudBand), level with the left quest column,
+	-- and rises toward the Gold card only when the window is too short to clear the dock tray.
+	-- Phones: it stays under Gold. The left column there can drop only a little before it meets
+	-- the thumbstick, and a band-placed toggle would sit a few pixels above CAST (a mis-tap).
+	local top = nextY
+	if not Kit.IsCompact() then
+		local scale = if hudScale and hudScale.Scale > 0 then hudScale.Scale else 1
+		local screenHeight = gui.AbsoluteSize.Y / scale
+		local panelHeight = teleportPanel.AbsoluteSize.Y / scale
+		top = Kit.BandTop(screenHeight, nextY, screenHeight - menuTopFromBottom - stackGap - panelHeight)
+	end
+	local position = UDim2.new(1, -rightMargin, 0, top)
+	if teleportPanel.Position ~= position then
+		teleportPanel.Position = position
+	end
 	layoutTeleportFlyout()
 end
 
@@ -2378,7 +2480,8 @@ local function refreshCastSubLabel()
 	local baitCount = snapshot.baits[snapshot.equippedBait] or 0
 	local zoneBiome: Types.Biome? = getCurrentWaterBiome()
 
-	if zoneBiome ~= nil and bait ~= nil and baitCount > 0 and not Baits.IsCompatible(bait.id, zoneBiome) then
+	local refused = zoneBiome ~= nil and bait ~= nil and baitCount > 0 and not Baits.IsCompatible(bait.id, zoneBiome)
+	if refused and bait then
 		local baitBiome: Types.Biome? = bait.biome
 		local allowedBiome = if baitBiome then Biomes.Get(baitBiome).name else "matching water"
 		castSubLabel.Text = `! {bait.name} is {allowedBiome}-only`
@@ -2387,12 +2490,39 @@ local function refreshCastSubLabel()
 			castSubStroke.Color = Color.Coral
 		end
 	else
-		castSubLabel.Text =
-			`[{if rod then rod.name else "No Rod"} · {if bait then bait.name else "No Bait"} x{baitCount}]`
+		-- The bait itself is in the tile beside CAST; the label names the rod.
+		castSubLabel.Text = if rod then rod.name else "No rod"
 		castSubLabel.TextColor3 = Color.Foam
 		if castSubStroke then
 			castSubStroke.Color = Color.Shoal
 		end
+	end
+
+	local view = baitTileView
+	if view then
+		local shownId = if bait then bait.id else ""
+		if view.shownId ~= shownId then
+			view.shownId = shownId
+			for _, child in view.iconHolder:GetChildren() do
+				if child:IsA("ViewportFrame") then
+					child:Destroy()
+				end
+			end
+			if bait then
+				-- Required here, not at the top: this module is at Luau's 200-local limit.
+				local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
+				local icon = ModelPreview.Create({ kind = "Bait", id = bait.id, zoom = CAST_LOADOUT.IconZoom })
+				icon.Name = "Model"
+				icon.Size = UDim2.fromScale(1, 1)
+				icon.Parent = view.iconHolder
+			end
+			view.empty.Visible = bait == nil
+		end
+		view.count.Text = if bait then `x{baitCount}` else "Hook"
+		-- Coral is the alert colour: out of this bait, or this water refuses it.
+		view.count.TextColor3 = if bait and baitCount == 0 then Color.Coral else Color.Foam
+		view.stroke.Color = if refused then Color.Coral else Color.Brass
+		view.stroke.Thickness = if refused then Stroke.Rim else Stroke.Hairline
 	end
 end
 
@@ -2592,10 +2722,11 @@ local function build()
 	-- Daily claim + Guide (?) row. It lives in the left column (SidebarController.MountUtility,
 	-- wired by the client bootstrap through HUDController.GetUtilityRow); the right column keeps
 	-- Gold and the teleports. Until it is mounted it is not shown.
-	-- Phones: the 44 pt touch floor (Kit.Compact.TouchFloor), like the rest of the left column.
-	local utilityHeight = if compact then Kit.Compact.TouchFloor else 36
-	local iconPillWidth = if compact then Kit.Compact.TouchFloor else 40
-	local utilityGap = Space.S
+	-- Phones: Kit.HudRow.CompactHeight, like the rest of the left column.
+	-- Same size as the QUESTS / trophy row above it (Kit.HudRow), so the two rows line up.
+	local utilityHeight = if compact then Kit.HudRow.CompactHeight else Kit.HudRow.Height
+	local iconPillWidth = utilityHeight
+	local utilityGap = Space.S -- 8, the QUESTS row's gap
 	local utilityRow = Kit.Frame({
 		Name = "UtilityRow",
 		BackgroundTransparency = 1,
@@ -2706,7 +2837,8 @@ local function build()
 	})
 	Kit.TextStroke(buffLabel, Color.Ink, 1.2)
 
-	-- Right-side TELEPORT panel below Gold (and the buff pill): an Abyss panel with brass trim.
+	-- Right-side TELEPORT panel on the mid band (updateRightStackLayout), below Gold and the
+	-- buff pill: an Abyss panel with brass trim.
 	-- Desktop: every destination is always shown under a "TELEPORT" title, one click away.
 	-- Phones: one Lagoon "TELEPORT +" toggle opens the list in a flyout beside the column (a
 	-- five-button list under the toggle would run into CAST above the jump button).
@@ -2732,7 +2864,7 @@ local function build()
 	Kit.Padding(teleportContent, teleportPad, teleportPad)
 	Kit.List(teleportContent, Enum.FillDirection.Vertical, Space.S)
 
-	local teleportBtnHeight = if compact then Kit.Compact.ButtonHeight else TELEPORT_BUTTON_DESKTOP
+	local teleportBtnHeight = if compact then Kit.HudRow.CompactHeight else TELEPORT_BUTTON_DESKTOP
 	local teleportExpanded = false
 	local teleportHeaderLabel: TextLabel
 	local teleportButtons: GuiObject
@@ -2783,7 +2915,7 @@ local function build()
 		{ name = "Saltwater", label = "The Abyss" },
 		-- Opened by a Tide Reset: painted Disabled with a lock until then (travelUnlocked), but
 		-- still tappable; the server refuses the trip and travelTo toasts its message.
-		{ name = "Thermal", label = "Hot Springs" },
+		{ name = "Thermal", label = "Ember Grotto" },
 	}
 	local listHeight = #quickDestinations * teleportBtnHeight + (#quickDestinations - 1) * Space.S
 
@@ -2924,7 +3056,7 @@ local function build()
 		end)
 	end
 
-	-- Locked destinations (Hot Springs before Tide 1): Disabled role, lock glyph, dimmed swatch.
+	-- Locked destinations (Ember Grotto before Tide 1): Disabled role, lock glyph, dimmed swatch.
 	-- Start() re-runs this when the TideLevel attribute changes.
 	refreshTeleportLocks = function()
 		for _, entry in gated do
@@ -3112,7 +3244,9 @@ local function build()
 	forecastMin.Parent = weatherForecast
 
 	toastHolder = Kit.Frame({
+		Name = "Toasts",
 		BackgroundTransparency = 1,
+		ZIndex = TOAST_ZINDEX,
 		AnchorPoint = Vector2.new(0.5, 0),
 		Position = UDim2.new(0.5, 0, 0, 146),
 		Size = UDim2.fromOffset(420, 300),
@@ -3124,7 +3258,7 @@ local function build()
 	-- Bottom left: the [E] CAST CTA, a Kelp lip button ("go") with a brass rope border.
 	-- On touch screens the bottom-left corner belongs to the thumbstick, so the cast
 	-- button moves to the right, above the jump button, where the thumb already is.
-	local castSize = if compact then Vector2.new(172, 52) else Vector2.new(244, 68)
+	local castSize = if compact then Vector2.new(172, 52) else Vector2.new(CAST_LOADOUT.DesktopWidth, 68)
 	castButton = Kit.RoleButton({
 		Name = "CastButton",
 		Text = "",
@@ -3187,15 +3321,18 @@ local function build()
 	})
 	Kit.TextStroke(castTitle, Color.Ink, 2.2)
 
-	-- Rod and bait loadout under the button. It grows to fit (never truncated): rightwards
-	-- from the left-anchored desktop button, leftwards from the right-anchored compact one.
+	-- Rod (or a bait warning) under the button and the bait tile. It grows to fit (never
+	-- truncated): rightwards from the left-anchored desktop button, leftwards from the
+	-- right-anchored compact one, and is at least as wide as CAST and the tile together.
 	castSubLabel = Kit.Label({
 		Text = "",
 		Font = Kit.Font,
 		TextColor3 = Color.Foam,
 		TextSize = TextSize.Caption,
 		AnchorPoint = if compact then Vector2.new(1, 0) else Vector2.new(0, 0),
-		Position = if compact then UDim2.new(1, -2, 1, 6) else UDim2.new(0, 2, 1, 6),
+		Position = if compact
+			then UDim2.new(1, -2, 1, CAST_LOADOUT.SubLabelGap)
+			else UDim2.new(0, 2, 1, CAST_LOADOUT.SubLabelGap),
 		BackgroundTransparency = 0.08,
 		BackgroundColor3 = Color.Ink,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -3209,8 +3346,76 @@ local function build()
 	Kit.Padding(castSubLabel, Space.S, 0)
 	castSubStroke = Kit.Stroke(castSubLabel, Color.Shoal, Stroke.Hairline)
 	local castSubMin = Instance.new("UISizeConstraint")
-	castSubMin.MinSize = Vector2.new(castSize.X - 4, 0)
+	local baitTileSize = if compact then CAST_LOADOUT.TileCompact else CAST_LOADOUT.TileDesktop
+	local tileGap = CAST_LOADOUT.TileGap
+	local countHeight = CAST_LOADOUT.CountHeight
+	castSubMin.MinSize = Vector2.new(castSize.X + tileGap + baitTileSize.X - 4, 0)
 	castSubMin.Parent = castSubLabel
+
+	-- Equipped bait: a navigation tile (opens Baits), an Abyss well with Brass trim like the
+	-- dock tiles, so it reads as part of the loadout rather than a second action. The 3D icon
+	-- comes from UI/ModelPreview (the same model as on the rod tip); the quantity sits under
+	-- it. refreshCastSubLabel fills it: Coral rim when this water refuses the bait, Coral "x0"
+	-- when it has run out, "None" on a bare hook.
+	local tile = Kit.Button({
+		Name = "BaitTile",
+		Text = "",
+		AutoButtonColor = false,
+		AnchorPoint = if compact then Vector2.new(1, 1) else Vector2.new(0, 1),
+		Position = if compact
+			then UDim2.new(1, -(rightMargin + castSize.X + tileGap), 1, -Kit.Compact.JumpClearance)
+			else UDim2.new(0, 20 + castSize.X + tileGap, 1, -50),
+		Size = UDim2.fromOffset(baitTileSize.X, baitTileSize.Y),
+		BackgroundColor3 = Color.Abyss,
+		Parent = gui,
+	})
+	Kit.Corner(tile, Radius.M)
+	Kit.Gradient(tile, Color.Abyss, Color.Ink)
+	local tileStroke = Kit.Stroke(tile, Color.Brass, Stroke.Hairline)
+	Kit.HoverScale(tile)
+	local iconHolder = Kit.Frame({
+		Name = "Icon",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(4, 3),
+		Size = UDim2.new(1, -8, 1, -(countHeight + 3)),
+		Active = false,
+		Parent = tile,
+	})
+	local emptyLabel = Kit.Label({
+		Name = "Empty",
+		Text = "None",
+		Font = Kit.FontHeavy,
+		TextColor3 = Color.Mist,
+		TextSize = TextSize.Caption,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Size = UDim2.fromScale(1, 1),
+		Visible = false,
+		Parent = iconHolder,
+	})
+	local countLabel = Kit.Label({
+		Name = "Count",
+		Text = "",
+		Font = Kit.FontHeavy,
+		TextColor3 = Color.Foam,
+		TextSize = TextSize.Caption,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, -2),
+		Size = UDim2.new(1, 0, 0, countHeight),
+		Parent = tile,
+	})
+	Kit.TextStroke(countLabel, Color.Ink, 1.3)
+	tile.Activated:Connect(function()
+		HUDController.OpenTab("Baits")
+	end)
+	baitTileView = {
+		tile = tile,
+		stroke = tileStroke,
+		iconHolder = iconHolder,
+		empty = emptyLabel,
+		count = countLabel,
+		shownId = nil,
+	}
 
 	-- Idle = Kelp (go), Waiting = Coral (cancel), Biting = Disabled while the reel runs, and
 	-- Disabled while a panel tab is open (the press is ignored then, so a bright "go" lied).
@@ -3317,6 +3522,49 @@ local function build()
 	})
 	Kit.Padding(trayButtons, menuPadX, menuPadY)
 	Kit.List(trayButtons, Enum.FillDirection.Horizontal, menuGap)
+
+	-- PUT AWAY: centred just above the dock. Lagoon, like the catch card's Keep (it only stows
+	-- the fish); phones keep the HUD-row height (Kit.HudRow.CompactHeight).
+	local putAwayHeight = if compact then Kit.HudRow.CompactHeight else 40
+	local putAwayButton = Kit.RoleButton({
+		Name = "PutAwayButton",
+		Text = "",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -(menuTopFromBottom + Space.S)),
+		Size = UDim2.fromOffset(if compact then 150 else 168, putAwayHeight),
+		Visible = false,
+		Parent = gui,
+	}, "Lagoon", putAwayHeight)
+	local putAwayLabel = Kit.Label({
+		Name = "Label",
+		Text = "PUT AWAY",
+		Font = Kit.FontHeavy,
+		TextColor3 = Tokens.Role("Lagoon").text,
+		TextSize = TextSize.Body,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = putAwayButton.ZIndex + 1,
+		Parent = putAwayButton,
+	})
+	Kit.TextStroke(putAwayLabel, Tokens.Role("Lagoon").textStroke, 1.4)
+	putAway.button = putAwayButton
+	putAwayButton.Activated:Connect(function()
+		if putAway.busy then
+			return
+		end
+		putAway.busy = true
+		request("Hold", function()
+			putAway.busy = false
+		end, "")
+		task.delay(0.5, function()
+			putAway.busy = false
+		end)
+	end)
+	for _, attribute in { "HeldUid", "HeldFromCatch", "FishingState" } do
+		player:GetAttributeChangedSignal(attribute):Connect(refreshPutAway)
+	end
+	refreshPutAway()
 
 	-- Each tile wears a hue the world teaches (reports/Reel It In UI redesign.md, "HUD: four
 	-- always-on things"): Backpack the Appraiser's driftwood amber, Rods ocean Lagoon, Baits
@@ -3537,11 +3785,12 @@ local function build()
 		onBulkSell = bulkSellUnlocked,
 		onEquipBest = equipBestPond,
 	})
-	guideModal = GuideModal.Create(gui, HUDController.Toast)
+	guideModal = GuideModal.Create(gui, { onAction = HUDController.RunAction })
 	oddsModal = OddsModal.Create(gui)
 	pondFullModal = PondFullModal.Create(gui, {
 		unlockSlot = function()
 			request("BuySlot", function()
+				AudioController.Play("Purchase")
 				HUDController.Toast("Pond slot unlocked! Place your catch from the Backpack.", "good")
 			end)
 		end,
@@ -3566,9 +3815,13 @@ local function build()
 	settingsModal = SettingsModal.Create(gui)
 
 	refreshDailyButton(ClientState.Snapshot)
-	updateRightStackLayout()
-
 	gui.Parent = player:WaitForChild("PlayerGui")
+
+	-- The mid-band position depends on the viewport, the UI scale and the panel's own height.
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateRightStackLayout)
+	hudScale:GetPropertyChangedSignal("Scale"):Connect(updateRightStackLayout)
+	teleportPanel:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateRightStackLayout)
+	updateRightStackLayout()
 end
 
 -- World prompts (vendors + neighbour feeding) ---------------------------------------------
@@ -3625,7 +3878,7 @@ function HUDController.Start()
 	player:GetAttributeChangedSignal("Gold"):Connect(refreshGold)
 	player:GetAttributeChangedSignal("GoldPerSec"):Connect(refreshGold)
 	player:GetAttributeChangedSignal("FriendBonusPct"):Connect(refreshBuffs)
-	-- A Tide Reset opens the Hot Springs: unlock its teleport button and Travel row.
+	-- A Tide Reset opens the Ember Grotto: unlock its teleport button and Travel row.
 	player:GetAttributeChangedSignal("TideLevel"):Connect(function()
 		refreshTeleportLocks()
 		if currentTab == "Travel" then

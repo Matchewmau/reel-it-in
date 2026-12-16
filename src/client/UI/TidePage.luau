@@ -21,9 +21,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Types = require(Shared.Types)
 local Format = require(Shared.Util.Format)
+local Creatures = require(Shared.Config.Creatures)
+local Monetization = require(Shared.Config.Monetization)
+local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
 local Travel = require(Shared.Config.Travel)
+
+local Net = require(Shared.Net)
 
 local Kit = require(script.Parent.Kit)
 local Tokens = require(script.Parent.Tokens)
@@ -65,6 +70,159 @@ end
 
 local function noop() end
 
+-- One busy flag for every Pearl request, cleared on success or after a short timeout.
+local function pearlRequest(ctx: Context, name: string, ...: any)
+	if buying then
+		return
+	end
+	buying = true
+	ctx.request(name, function()
+		buying = false
+		ctx.refresh()
+	end, ...)
+	task.delay(0.5, function()
+		buying = false
+	end)
+end
+
+local RARITY_TIER_TEXT = { "Commons", "Commons and Uncommons" }
+
+local function creatureName(creature: Types.CreatureInstance): string
+	local species = Creatures.Get(creature.speciesId)
+	local mutation = if creature.mutation ~= "Normal" then Mutations.Get(creature.mutation).name .. " " else ""
+	return mutation .. (if species then species.name else creature.speciesId)
+end
+
+-- What the owned level of an Exchange item does now, in words.
+local function shopEffectText(def: Prestige.ShopItemDef, level: number, snapshot: Snapshot): string
+	if def.repeatable == true then
+		return if level > 0 then `Bought {level} time{if level == 1 then "" else "s"}.` else "Buy as often as you like."
+	end
+	if level <= 0 then
+		return "Not bought yet."
+	end
+	local value = def.values[math.min(level, #def.values)] or 0
+	if def.kind == "Keepsake" then
+		local kept = Prestige.PickKeepsakes(snapshot.creatures, value)
+		local names: { string } = {}
+		for _, creature in kept do
+			table.insert(names, creatureName(creature))
+		end
+		local list = if #names > 0 then table.concat(names, ", ") else "no fish yet"
+		return `Your best {value} fish (by pond income) stay as locked trophies to show off (they earn no Gold and can't be sold or placed). A reset now keeps: {list}.`
+	elseif def.kind == "SeedPurse" then
+		return `Each run starts with {Format.Number(value)} Gold.`
+	elseif def.kind == "Foundations" then
+		local last = PondConfig.FreeSlots + value
+		return `Pond slot{if value == 1 then "" else "s"} {if value == 1
+			then tostring(last)
+			else `{PondConfig.FreeSlots + 1}-{last}`} stay{if value == 1 then "s" else ""} yours through a reset.`
+	elseif def.kind == "AutoAppraiser" then
+		local on = Prestige.IsToggleOn(snapshot.prestige, def.id)
+		return `{if on then "ON" else "OFF"}: sells plain repeat {RARITY_TIER_TEXT[value] or "catches"} as they land (never a new species, mutation, Colossal or locked fish).`
+	elseif def.kind == "Finish" then
+		return "Owned. Wear it from here; it shows on your rod to everyone."
+	end
+	return ""
+end
+
+local function nextLevelText(def: Prestige.ShopItemDef, level: number): string
+	if def.repeatable == true or def.kind == "Finish" or level >= #def.values then
+		return ""
+	end
+	local value = def.values[level + 1]
+	if def.kind == "Keepsake" then
+		return ` Next level: keep {value} fish.`
+	elseif def.kind == "SeedPurse" then
+		return ` Next level: start with {Format.Number(value)} Gold.`
+	elseif def.kind == "Foundations" then
+		return ` Next level: keep slot {PondConfig.FreeSlots + value} too.`
+	elseif def.kind == "AutoAppraiser" then
+		return ` Next level: {RARITY_TIER_TEXT[value] or "more"} too.`
+	end
+	return ""
+end
+
+local function shopButtons(
+	def: Prestige.ShopItemDef,
+	level: number,
+	snapshot: Snapshot,
+	ctx: Context
+): { ManagementPanel.Action }
+	local view = snapshot.prestige :: Types.PrestigeView
+	local buttons: { ManagementPanel.Action } = {}
+	local itemId = def.id
+	if view.level < def.tideLevel then
+		table.insert(
+			buttons,
+			roleAction("Disabled", { text = `TIDE {def.tideLevel}`, disabled = true, onClick = noop })
+		)
+		return buttons
+	end
+	local cost = Prestige.ShopCost(def, level)
+	if cost then
+		local affordable = view.currency >= cost
+		table.insert(
+			buttons,
+			roleAction(if affordable then "Pearl" else "Disabled", {
+				text = `Buy ({Format.Number(cost)})`,
+				disabled = not affordable,
+				onClick = function()
+					pearlRequest(ctx, "BuyTideShopItem", itemId)
+				end,
+			})
+		)
+	elseif def.kind ~= "Finish" then
+		table.insert(buttons, roleAction("Disabled", { text = "MAX", disabled = true, onClick = noop }))
+	end
+	if def.toggle == true and level > 0 then
+		local on = Prestige.IsToggleOn(view, itemId)
+		table.insert(
+			buttons,
+			roleAction(if on then "Kelp" else "Lagoon", {
+				text = if on then "Turn off" else "Turn on",
+				onClick = function()
+					pearlRequest(ctx, "SetTideToggle", itemId, not on)
+				end,
+			})
+		)
+	end
+	local skinId = def.rodSkin
+	if skinId and level > 0 then
+		local store = snapshot.store
+		local wearing = store ~= nil and store.rodSkin == skinId
+		local skin = Monetization.GetRodSkin(skinId)
+		table.insert(
+			buttons,
+			roleAction(if wearing then "Lagoon" else "Kelp", {
+				text = if wearing then "Remove" else `Wear`,
+				onClick = function()
+					if buying then
+						return
+					end
+					buying = true
+					task.spawn(function()
+						local response = Net.Invoke("EquipRodSkin", if wearing then "" else skinId)
+						buying = false
+						if not response.ok then
+							ctx.toast(tostring(response.error or "That didn't work."), "bad")
+						else
+							ctx.toast(
+								if wearing
+									then "Rod finish removed."
+									else `Wearing {if skin then skin.name else skinId}.`,
+								"good"
+							)
+						end
+						ctx.refresh()
+					end)
+				end,
+			})
+		)
+	end
+	return buttons
+end
+
 local function percent(fraction: number): string
 	return `{math.floor(fraction * 100 + 0.5)}%`
 end
@@ -98,7 +256,7 @@ local function destinationName(id: string): string
 	if destination then
 		return destination.name
 	end
-	return if id == "Thermal" then "Thermal Springs" else id
+	return if id == "Thermal" then "The Ember Grotto" else id
 end
 
 local function resetButton(view: Types.PrestigeView, ctx: Context): ManagementPanel.Action
@@ -175,11 +333,23 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 		{
 			title = "What a Tide Reset does",
 			color = C.Shoal,
-			subtitle = `Resets: your Gold, pond slots 4-{need} and every fish in your pond and backpack (locked fish too).\nKeeps: rods and their stars, baits, your Fish Index and Mutation Index (and their Luck), stats, leaderboards and Robux pond slots.\nYou get: Tide Pearls for upgrades that last forever, and Tide level +1.`,
+			subtitle = `Resets: your Gold, pond slots 4-{need} and every fish in your pond and backpack (locked fish too).\nKeeps: rods and their stars, baits, your Fish Index and Mutation Index (and their Luck), stats, leaderboards and Robux pond slots.\nYou get: Tide Pearls for upgrades that last forever, and Tide level +1.{if Prestige.KeptFish(
+					view
+				) > 0
+				then `\nKeepsake Tank: your best {Prestige.KeptFish(view)} fish come with you as trophies.`
+				else ""}{if Prestige.StartingGold(view) > 0
+				then `\nSeed Purse: you start with {Format.Number(Prestige.StartingGold(view))} Gold.`
+				else ""}{if Prestige.KeptSlots(view) > 0
+				then `\nDeep Foundations: you keep {Prestige.KeptSlots(view)} Gold pond slot{if Prestige.KeptSlots(
+						view
+					) == 1
+					then ""
+					else "s"}.`
+				else ""}`,
 		},
 	}
 
-	-- Waters behind a Tide level (the Thermal springs at Tide 1).
+	-- Waters behind a Tide level (the Ember Grotto at Tide 1).
 	local gated: { string } = {}
 	for biome in Prestige.BiomeUnlocks do
 		table.insert(gated, biome)
@@ -223,17 +393,7 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 				text = `Buy ({Format.Number(cost)})`,
 				disabled = not affordable,
 				onClick = function()
-					if buying then
-						return
-					end
-					buying = true
-					ctx.request("BuyTideUpgrade", function()
-						buying = false
-						ctx.refresh()
-					end, upgradeId)
-					task.delay(0.5, function()
-						buying = false
-					end)
+					pearlRequest(ctx, "BuyTideUpgrade", upgradeId)
 				end,
 			})
 		end
@@ -246,6 +406,44 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 				else "\nMaxed out."}`,
 			progress = { current = level, max = def.maxLevel, color = PEARL_COLOR },
 			buttons = { button },
+		})
+	end
+
+	-- The Tidekeeper's Exchange: shelves that open by Tide level (Config/Prestige.luau).
+	table.insert(rows, {
+		title = "Tidekeeper's Exchange",
+		quality = pearls(view.currency),
+		color = PEARL_COLOR,
+		subtitle = "Keep fish, start runs ahead, automate the Appraiser and earn a finish. New shelves open at Tide levels 1, 2 and 3. Nothing here changes catch odds.",
+	})
+	for _, def in Prestige.Shop do
+		local level = view.shop[def.id] or 0
+		local locked = view.level < def.tideLevel
+		local cost = Prestige.ShopCost(def, level)
+		local maxed = cost == nil
+		local quality = if locked
+			then `Tide {def.tideLevel}`
+			elseif def.repeatable == true then "Repeatable"
+			elseif def.kind == "Finish" then (if level > 0 then "OWNED" else "Cosmetic")
+			else `Lv {level}/{#def.costs}`
+		local subtitle = if locked
+			then `{def.description}. Opens at Tide level {def.tideLevel}.`
+			else `{def.description}. {shopEffectText(def, level, snapshot)}{nextLevelText(def, level)}{if cost
+				then `\nNext: {pearls(cost)}.`
+				elseif maxed and def.kind ~= "Finish" then "\nMaxed out."
+				else ""}`
+		table.insert(rows, {
+			title = def.name,
+			quality = quality,
+			color = if locked then LOCKED_COLOR else PEARL_COLOR,
+			silhouette = locked,
+			subtitle = subtitle,
+			progress = if def.repeatable == true
+					or def.kind == "Finish"
+					or locked
+				then nil
+				else { current = level, max = #def.costs, color = PEARL_COLOR },
+			buttons = shopButtons(def, level, snapshot, ctx),
 		})
 	end
 

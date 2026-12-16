@@ -269,6 +269,17 @@ Monetization.RodSkins = {
 		clubOnly = true,
 		description = "Angler's Club members only.",
 	},
+	-- Earned, never sold: unlocked with Tide Pearls in the Tidekeeper's Exchange
+	-- (Prestige.Shop PearlescentFinish), worn from the Tide page. No Robux item grants it.
+	Pearlescent = {
+		id = "Pearlescent",
+		name = "Pearlescent",
+		color = Color3.fromRGB(236, 232, 226),
+		material = Enum.Material.SmoothPlastic,
+		accent = Color3.fromRGB(150, 236, 220),
+		clubOnly = false,
+		description = "Earned with Tide Pearls.",
+	},
 } :: { [string]: RodSkinDef }
 
 Monetization.RodSkinOrder = { "TidalGlass", "EmberForge", "RoyalGold", "ClubAurora" }

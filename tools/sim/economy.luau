@@ -856,7 +856,7 @@ end
 
 print("\n== Fish Index rewards config ==")
 do
-	check("IndexRewards has 8 milestones (7 run-1 + Hot Springs Keeper)", #IndexRewards.Milestones == 8)
+	check("IndexRewards has 8 milestones (7 run-1 + Grotto Keeper)", #IndexRewards.Milestones == 8)
 	local milestonesOk = true
 	local totalLuck = 0
 	local seenIds: { [string]: boolean } = {}
@@ -883,7 +883,7 @@ do
 	)
 
 	-- The Basin Bestiary counts the two starting waters, so a run-1 player can finish it
-	-- (the Hot Springs open after a Tide Reset and have their own milestone).
+	-- (the Ember Grotto opens after a Tide Reset and have their own milestone).
 	local all12 = IndexRewards.Get("CompleteAll")
 	local startingSpecies = 0
 	for _, species in Creatures.List do
@@ -1248,45 +1248,41 @@ do
 			profilesOk = false
 		end
 		local base = Rarities.Info[species.rarity].reel
-		for _, calm in { 0, ReelMastery.Assist.PersonalityCalm } do
-			local reel, motion = ReelProfiles.Build(species.id, species.rarity, base, calm)
-			if
-				reel.zoneSize ~= base.zoneSize
-				or reel.gainRate ~= base.gainRate
-				or reel.drainRate ~= base.drainRate
-				or reel.startProgress ~= base.startProgress
-				or Rarities.MinReelTime(reel) ~= Rarities.MinReelTime(base)
-			then
-				fillOk = false
-			end
-			local deviation = math.abs(reel.fishSpeed / base.fishSpeed - 1)
-			if deviation > ReelProfiles.MaxSpeedDeviation + 1e-9 then
-				speedOk = false
-			end
-			if species.rarity == "Common" and deviation > 0.1 then
-				commonOk = false
-			end
-			for _, chance in { motion.pauseChance, motion.edgeBias, motion.zigzag } do
-				if chance < 0 or chance > 1 then
-					motionOk = false
-				end
-			end
-			if
-				reel.dashChance < 0
-				or reel.dashChance > ReelProfiles.MaxDashChance
-				or reel.retargetMin <= 0
-				or reel.retargetMax < reel.retargetMin
-				or motion.pauseMax < motion.pauseMin
-				or motion.swayAmp < 0
-				or motion.swayAmp > 0.1
-			then
+		local reel, motion = ReelProfiles.Build(species.id, species.rarity, base)
+		if
+			reel.zoneSize ~= base.zoneSize
+			or reel.gainRate ~= base.gainRate
+			or reel.drainRate ~= base.drainRate
+			or reel.startProgress ~= base.startProgress
+			or Rarities.MinReelTime(reel) ~= Rarities.MinReelTime(base)
+		then
+			fillOk = false
+		end
+		local deviation = math.abs(reel.fishSpeed / base.fishSpeed - 1)
+		if deviation > ReelProfiles.MaxSpeedDeviation + 1e-9 then
+			speedOk = false
+		end
+		if species.rarity == "Common" and deviation > 0.1 then
+			commonOk = false
+		end
+		for _, chance in { motion.pauseChance, motion.edgeBias, motion.zigzag } do
+			if chance < 0 or chance > 1 then
 				motionOk = false
 			end
-			if calm == 0 then
-				speedByRarity[species.rarity] = speedByRarity[species.rarity] or {}
-				table.insert(speedByRarity[species.rarity], reel.fishSpeed)
-			end
 		end
+		if
+			reel.dashChance < 0
+			or reel.dashChance > ReelProfiles.MaxDashChance
+			or reel.retargetMin <= 0
+			or reel.retargetMax < reel.retargetMin
+			or motion.pauseMax < motion.pauseMin
+			or motion.swayAmp < 0
+			or motion.swayAmp > 0.1
+		then
+			motionOk = false
+		end
+		speedByRarity[species.rarity] = speedByRarity[species.rarity] or {}
+		table.insert(speedByRarity[species.rarity], reel.fishSpeed)
 	end
 	check("every species has a defined reel personality", profilesOk)
 	check("personalities never change zone, gain, drain, start or MinReelTime", fillOk)
@@ -1324,18 +1320,14 @@ do
 	check("the biggest Perfect bonus is at most +10% weight", maxBonus > 0 and maxBonus <= 0.1, tostring(maxBonus))
 	local rises, capped = true, true
 	for combo = 2, ReelMastery.Combo.MaxCount + 2 do
-		if ReelMastery.PerfectBonus(combo, false) < ReelMastery.PerfectBonus(combo - 1, false) then
+		if ReelMastery.PerfectBonus(combo) < ReelMastery.PerfectBonus(combo - 1) then
 			rises = false
 		end
-		if ReelMastery.PerfectBonus(combo, false) > maxBonus + 1e-9 then
+		if ReelMastery.PerfectBonus(combo) > maxBonus + 1e-9 then
 			capped = false
 		end
 	end
 	check("the combo bonus never falls and is capped", rises and capped)
-	check(
-		"the reel assist pays a reduced Perfect",
-		ReelMastery.PerfectBonus(1, true) < ReelMastery.PerfectBonus(1, false) and ReelMastery.PerfectBonus(1, true) > 0
-	)
 	check(
 		"the combo counter is capped",
 		ReelMastery.NextCombo(ReelMastery.Combo.MaxCount) == ReelMastery.Combo.MaxCount
@@ -1353,21 +1345,6 @@ do
 	check(
 		"a Perfect still bumps a mid-range fish by the full bonus",
 		near(ReelMastery.ApplyPerfectRatio(2, false, 0.05), 2.1, 1e-9)
-	)
-
-	-- Reel assist: only ever easier, never touches the fill (so never MinReelTime).
-	local assist = ReelMastery.Assist
-	check(
-		"the reel assist only makes the reel easier",
-		assist.ZoneBonus >= 0
-			and assist.FishSpeedScale > 0
-			and assist.FishSpeedScale <= 1
-			and assist.DrainScale > 0
-			and assist.DrainScale <= 1
-			and assist.PersonalityCalm >= 0
-			and assist.PersonalityCalm <= 1
-			and assist.RewardScale > 0
-			and assist.RewardScale <= 1
 	)
 
 	-- Catch reveal (2.7): Commons land with no extra beat; each tier escalates.
@@ -1404,6 +1381,64 @@ do
 		ReelMastery.Reveal("Common", true).pause >= ReelMastery.Reveal("Legendary", false).pause
 	)
 	check("PerfectCatch is a GameEvents name", GameEvents.NAMES.PerfectCatch == true)
+	check("the Perfect stamp sound is an existing Audio event", Audio.Get(ReelMastery.PerfectStamp.Sound) ~= nil)
+end
+
+-- 5c. Audio config contracts (reports/Audio direction and sourcing.md) ---------------------
+-- Names the controller looks up by string must exist, layers stay one level deep, every
+-- weather mood has music, and the playlist gap and duck are in sane ranges.
+print("\n== Audio config ==")
+do
+	local layersOk = true
+	local idsOk = true
+	for name, def in Audio.Events do
+		if def.layer ~= nil then
+			local layerDef = Audio.Get(def.layer)
+			if layerDef == nil or layerDef.layer ~= nil or def.layer == name then
+				layersOk = false
+			end
+		end
+		local ids = { def.soundId }
+		for _, id in def.variants or {} do
+			table.insert(ids, id)
+		end
+		for _, id in ids do
+			if string.match(id, "^rbxassetid://%d+$") == nil then
+				idsOk = false
+			end
+		end
+	end
+	check("every sound layer exists and has no layer of its own", layersOk)
+	check("every sound id and variant is an rbxassetid", idsOk)
+
+	local bedsOk = Audio.Get(Audio.TimeOfDayBeds.day) ~= nil and Audio.Get(Audio.TimeOfDayBeds.night) ~= nil
+	for _, eventName in Audio.ZoneBeds do
+		local def = Audio.Get(eventName)
+		if def == nil or def.looped ~= true then
+			bedsOk = false
+		end
+	end
+	check("every day/night and zone bed is an existing looped event", bedsOk)
+
+	local moodsOk = true
+	for _, mood in Audio.Music.weatherMoods do
+		local def = Audio.Music.moods[mood]
+		if def == nil or #def.tracks == 0 then
+			moodsOk = false
+		end
+	end
+	for _, mood: Audio.MusicMood in { "Calm", "Night" } do
+		if #Audio.GetMusicMood(mood).tracks == 0 then
+			moodsOk = false
+		end
+	end
+	check("every weather and time-of-day mood has at least one track", moodsOk)
+	check("Calm rotates at least 3 tracks", #Audio.GetMusicMood("Calm").tracks >= 3)
+	check(
+		"playlist gap is 0-90 s and gapMin <= gapMax",
+		Audio.Music.gapMin >= 0 and Audio.Music.gapMin <= Audio.Music.gapMax and Audio.Music.gapMax <= 90
+	)
+	check("music duck level is in (0, 1)", Audio.Music.duck.level > 0 and Audio.Music.duck.level < 1)
 end
 
 -- 6. Early-game pacing (starter rod, no gacha, no blessings) --------------------------------
@@ -1431,7 +1466,7 @@ do
 			if time >= nextCatch then
 				nextCatch += CAST_CYCLE
 				gold = math.max(0, gold - 5) -- one unit of basic bait
-				-- Run 1: the Hot Springs (Thermal) open after a Tide Reset, so never here.
+				-- Run 1: the Ember Grotto (Thermal) opens after a Tide Reset, so never here.
 				local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
 				local rarity = Creatures.RollRarity(rng, { luck = 1 })
 				local species = Creatures.RollSpecies(rng, biome, rarity, Seasons.Anchor + time)
@@ -1689,6 +1724,55 @@ do
 			social = 1,
 			live = 1,
 		},
+		-- The chase baits work in every water, so each water is covered once.
+		{
+			name = "starter rod + Phoenix Ember, Clear, Freshwater",
+			rodId = Rods.Starter,
+			stars = 1,
+			baitId = "PhoenixEmber" :: string?,
+			weather = "Clear",
+			biome = "Freshwater",
+			pond = { luck = 0, rarePlus = 0 },
+			index = 0,
+			social = 1,
+			live = 1,
+		},
+		{
+			name = "Chronos ★5 + Phoenix Ember, Storm, aura + Index + friends + 5x event, Thermal",
+			rodId = "ChronosSovereignRod",
+			stars = Rods.Stars.Max,
+			baitId = "PhoenixEmber" :: string?,
+			weather = "Storm",
+			biome = "Thermal",
+			pond = { luck = 0.15, rarePlus = 0.1 },
+			index = 0.5,
+			social = 1.495,
+			live = 5,
+		},
+		{
+			name = "Tidebreaker ★3 + Amethyst Lure, Rain, Saltwater",
+			rodId = "TidebreakerRod",
+			stars = 3,
+			baitId = "AmethystLure" :: string?,
+			weather = "Rain",
+			biome = "Saltwater",
+			pond = { luck = 0, rarePlus = 0 },
+			index = 0,
+			social = 1,
+			live = 1,
+		},
+		{
+			name = "starter rod + Starlight Roe, Clear, Thermal",
+			rodId = Rods.Starter,
+			stars = 1,
+			baitId = "StarlightRoe" :: string?,
+			weather = "Clear",
+			biome = "Thermal",
+			pond = { luck = 0, rarePlus = 0 },
+			index = 0,
+			social = 1,
+			live = 1,
+		},
 	}
 	for _, case in cases do
 		local bait = if case.baitId then Baits.Get(case.baitId) else nil
@@ -1700,6 +1784,8 @@ do
 			indexLuckBonus = case.index,
 			baitLuck = if bait then bait.luck else Baits.NoBaitLuck,
 			rarityMultipliers = if bait then bait.rarityMultipliers else nil,
+			minRarity = if bait then bait.minRarity else nil,
+			floorTilt = if bait then bait.floorTilt else nil,
 			socialLuck = case.social,
 			liveLuck = case.live,
 			pondRarePlusBonus = case.pond.rarePlus,
@@ -1767,6 +1853,10 @@ do
 	local disclosed = Creatures.GetCatchOddsReport(stormCtx, stormCase.biome, Seasons.Anchor).odds
 	local counts: { [string]: number } = {}
 	local rolls = 300_000
+	-- Fixed seed: RandomShim draws from math.random, which Lune seeds per run, so this
+	-- ~3-sigma tolerance failed about one run in a few hundred by chance (0.252 on
+	-- 2026-12-17 with nothing in the odds changed). Seeded, it tests the table, not luck.
+	math.randomseed(20261217)
 	for _ = 1, rolls do
 		local rarity = Creatures.RollRarity(rng, stormCtx)
 		counts[rarity] = (counts[rarity] or 0) + 1
@@ -1805,6 +1895,367 @@ do
 		end
 	end
 	check('bait and rod descriptions never say "odds" (D2)', proseWithOdds == nil, proseWithOdds)
+end
+
+-- 6c. Chase baits: Amethyst Lure, Phoenix Ember, Starlight Roe --------------------------------
+-- A rarity floor zeroes the tiers below it (Creatures.GetRarityWeights); a capped luck tilt puts
+-- the rod back in the roll; their supply is the Merchant rotation and rewards only.
+-- reports/Epic and Legend bait design.md has the measurements these checks encode.
+print("\n== Chase baits (rarity floor, tilt, supply) ==")
+do
+	local Monetization = requireNode(shared.Config.Monetization)
+	local EPSILON = 1e-9
+	-- Per-player ceilings, units per hour, from the long-horizon sweep: slot 8 stays >= 2 h
+	-- (Amethyst 20, Phoenix 4, Roe 1 each alone; 10 + 2 + 0.5 together).
+	local SUPPLY_CEILING: { [string]: number } = { AmethystLure = 20, PhoenixEmber = 4, StarlightRoe = 1 }
+	local chase = { "AmethystLure", "PhoenixEmber", "StarlightRoe" }
+	local LUCKS = { 1, 1.2, 1.5, 2, 3, 4, 5, 20, 86.3 }
+
+	local function odds(baitId: string, luck: number, tilted: boolean?): { [string]: number }
+		local def = Baits.Defs[baitId]
+		return Creatures.GetRarityOdds({
+			luck = luck * def.luck,
+			rarityMultipliers = def.rarityMultipliers,
+			minRarity = def.minRarity,
+			floorTilt = if tilted == false then nil else def.floorTilt,
+		})
+	end
+
+	-- Registry
+	local registryOk = true
+	for _, id in Baits.DisplayOrder do
+		registryOk = registryOk and Baits.Defs[id] ~= nil
+	end
+	local count = 0
+	for _ in Baits.Defs do
+		count += 1
+	end
+	check(
+		"every Baits.DisplayOrder id is defined, and every def is listed",
+		registryOk and count == #Baits.DisplayOrder
+	)
+	local fieldsOk = true
+	for _, def in Baits.Defs do
+		fieldsOk = fieldsOk and (def.floorTilt == nil or def.minRarity ~= nil)
+		fieldsOk = fieldsOk and (def.weightPowerMult == nil or def.weightPowerMult >= 1)
+		fieldsOk = fieldsOk and (def.floorTilt == nil or def.floorTilt >= 0)
+	end
+	check("floorTilt needs a minRarity; weightPowerMult is at least 1", fieldsOk)
+
+	-- All three work in every water, are never sold at the counter or in the crate, and are
+	-- never the Club's daily bait.
+	local shapeOk, crateOk = true, true
+	for _, id in chase do
+		local def = Baits.Defs[id]
+		shapeOk = shapeOk and def.biome == nil and def.price == nil and Baits.IsChaseBait(def)
+		for _, entry in Baits.Crate.Entries do
+			crateOk = crateOk and entry.baitId ~= id
+		end
+		shapeOk = shapeOk and Monetization.Club.DailyBait[id] == nil
+		for _, biome in Biomes.Order do
+			shapeOk = shapeOk and Baits.IsCompatible(id, biome)
+		end
+	end
+	check("chase baits work in every water, have no counter price and are not Club baits", shapeOk)
+	check("no chase bait is in the Bait Crate", crateOk)
+	local crateChaseFree = true
+	for _, entry in Baits.Crate.Entries do
+		crateChaseFree = crateChaseFree and not Baits.IsChaseBait(Baits.Defs[entry.baitId])
+	end
+	check("the Bait Crate holds no Epic-or-better bait", crateChaseFree)
+	check(
+		"no chase bait is refunded after a lost fish (the bite reveals the rarity)",
+		not Rarities.RefundsLostFishBait(Baits.Defs.AmethystLure.rarity)
+			and not Rarities.RefundsLostFishBait(Baits.Defs.PhoenixEmber.rarity)
+			and not Rarities.RefundsLostFishBait(Baits.Defs.StarlightRoe.rarity)
+	)
+
+	-- Floors: tiers below the floor are exactly 0, the rest are positive and sum to 1.
+	local floorOk, sumOk = true, true
+	for _, id in chase do
+		local def = Baits.Defs[id]
+		if def.minRarity then
+			local floorOrder = Rarities.Get(def.minRarity).order
+			for _, luck in LUCKS do
+				local o = odds(id, luck)
+				local sum = 0
+				for _, rarity in Rarities.Order do
+					local order = Rarities.Get(rarity).order
+					floorOk = floorOk
+						and ((order < floorOrder and o[rarity] == 0) or (order >= floorOrder and o[rarity] > 0))
+					sum += o[rarity]
+				end
+				sumOk = sumOk and near(sum, 1, EPSILON)
+			end
+		end
+	end
+	check("a floor bait gives tiers below its floor exactly 0 and the rest > 0", floorOk)
+	check("floor bait odds sum to 1 at every luck", sumOk)
+
+	-- The roll itself never draws below the floor (Monte Carlo on the most boosted stack).
+	local belowFloor = 0
+	for _, id in { "PhoenixEmber", "StarlightRoe" } do
+		local def = Baits.Defs[id]
+		local ctx = Creatures.ComposeRollContext({
+			rodLuck = Rods.GetStats("ChronosSovereignRod", Rods.Stars.Max).luck,
+			pondLuckBonus = 0.15,
+			indexLuckBonus = 0.5,
+			baitLuck = def.luck,
+			rarityMultipliers = def.rarityMultipliers,
+			minRarity = def.minRarity,
+			floorTilt = def.floorTilt,
+			socialLuck = 1.495,
+			liveLuck = 5,
+			pondRarePlusBonus = 0.1,
+			weatherRarePlusBonus = Weather.Get("Storm").rarePlusBonus,
+		})
+		for _ = 1, 100_000 do
+			local rarity = Creatures.RollRarity(rng, ctx)
+			if Rarities.Get(rarity).order < Rarities.Get(def.minRarity).order then
+				belowFloor += 1
+			end
+		end
+	end
+	check("RollRarity never draws a tier below a bait's floor (200k rolls)", belowFloor == 0, tostring(belowFloor))
+
+	-- Tilt: without it the rod cancels out of a floor entirely (the reason it exists); with it
+	-- the top tiers grow with luck, never by more than TiltCap between adjacent tiers, and the
+	-- split stops moving once the cap is reached.
+	local cancels, grows, capped, flatAboveCap = true, true, true, true
+	for _, id in { "PhoenixEmber", "StarlightRoe" } do
+		local def = Baits.Defs[id]
+		local floorOrder = Rarities.Get(def.minRarity).order
+		local flat = odds(id, 1, false)
+		local previousTop = -1
+		local capTop = nil
+		for _, luck in LUCKS do
+			local bare = odds(id, luck, false)
+			for _, rarity in Rarities.Order do
+				cancels = cancels and near(bare[rarity], flat[rarity], 1e-9)
+			end
+			local tilted = odds(id, luck)
+			local top = tilted.Mythic
+			grows = grows and top >= previousTop - EPSILON
+			previousTop = top
+			-- adjacent upper tiers: the ratio vs the untilted ratio is within [1, TiltCap]
+			for index = floorOrder, #Rarities.Order - 1 do
+				local lower, upper = Rarities.Order[index], Rarities.Order[index + 1]
+				local ratio = (tilted[upper] / tilted[lower]) / (bare[upper] / bare[lower])
+				capped = capped and ratio >= 1 - EPSILON and ratio <= Creatures.Floor.TiltCap + EPSILON
+			end
+			if luck >= Creatures.Floor.TiltCap ^ (1 / def.floorTilt) then
+				capTop = capTop or top
+				flatAboveCap = flatAboveCap and near(top, capTop, EPSILON)
+			end
+		end
+	end
+	check("without the tilt a floor bait's odds are identical on every rod (why the tilt exists)", cancels)
+	check("with the tilt the top tier's share never falls as luck rises", grows)
+	check("the tilt lifts adjacent upper tiers by between x1 and Floor.TiltCap", capped)
+	check("past the tilt cap (luck 4 for a 0.5 tilt) the split stops moving", flatAboveCap)
+
+	-- The ladder: none of the three is strictly better than another. Amethyst tops Rare, Phoenix
+	-- tops Epic, Roe tops Legendary and Mythic, at every luck.
+	local ladderOk = true
+	for _, luck in LUCKS do
+		local amethyst, phoenix, roe =
+			odds("AmethystLure", luck), odds("PhoenixEmber", luck), odds("StarlightRoe", luck)
+		ladderOk = ladderOk
+			and amethyst.Rare > phoenix.Rare
+			and amethyst.Rare > roe.Rare
+			and phoenix.Epic > amethyst.Epic
+			and phoenix.Epic > roe.Epic
+			and roe.Legendary > phoenix.Legendary
+			and roe.Legendary > amethyst.Legendary
+			and roe.Mythic > phoenix.Mythic
+			and phoenix.Mythic > amethyst.Mythic
+	end
+	check("Amethyst tops Rare, Phoenix tops Epic, Roe tops Legendary and Mythic at every luck", ladderOk)
+	local amethyst1 = odds("AmethystLure", 1)
+	check(
+		"Amethyst Lure (starter rod): high Rare / Epic / Legendary-and-higher chance",
+		amethyst1.Rare > 0.3 and amethyst1.Rare + amethyst1.Epic + amethyst1.Legendary + amethyst1.Mythic > 0.55
+	)
+	local roe1 = odds("StarlightRoe", 1)
+	check(
+		"Roe: Legendary floor, and a Mythic share well above Glowing Firefly's on the starter rod",
+		roe1.Mythic > 0.1 and roe1.Legendary > roe1.Mythic
+	)
+
+	-- Supply: Merchant deals only. Units per hour per player implied by the pool's caps.
+	local rotationsPerHour = 3600 / Baits.Merchant.RotationSeconds
+	local unitsPerHour: { [string]: number } = {}
+	for _, entry in Baits.Merchant.Pool do
+		local def = Baits.Defs[entry.baitId]
+		local units = def.bundle * (entry.maxBundles or Baits.Merchant.MaxBundles)
+		unitsPerHour[entry.baitId] = (unitsPerHour[entry.baitId] or 0) + units * rotationsPerHour / #Baits.Merchant.Pool
+	end
+	local supplyOk = true
+	local parts = {}
+	for _, id in chase do
+		local perHour = unitsPerHour[id] or 0
+		supplyOk = supplyOk and perHour > 0 and perHour <= SUPPLY_CEILING[id]
+		table.insert(parts, string.format("%s %.2f/h", id, perHour))
+	end
+	check("Merchant supply per player stays under the sweep's ceilings", supplyOk, table.concat(parts, ", "))
+	local capsOk = true
+	for _, entry in Baits.Merchant.Pool do
+		if Baits.IsChaseBait(Baits.Defs[entry.baitId]) then
+			capsOk = capsOk and entry.maxBundles ~= nil and entry.maxBundles <= Baits.Merchant.MaxBundles
+		end
+	end
+	check("every chase-bait Merchant entry carries its own stock cap", capsOk)
+	local rewardsOk = true
+	for _, list in { Quests.Guide, Quests.Daily } do
+		for _, def in list do
+			if def.rewardBait then
+				rewardsOk = rewardsOk and Baits.Defs[def.rewardBait.id].minRarity == nil
+			end
+		end
+	end
+	check("no quest hands out a floor bait (a Roe at minute 4 pulled slot 6 from 19 to 11 min)", rewardsOk)
+end
+
+-- 6d. Every bait's weight and mutation effects ------------------------------------------------
+-- Rarity is covered above. This runs each bait through the same functions the cast calls
+-- (Creatures.RollWeightRatio with weightPowerMult / minWeightRatio, and Mutations.GetChance with
+-- the rod x bait merge from Mutations.MergeAffinity / MergeUnlocks) and checks the effect is there
+-- exactly where the config says, and nowhere else.
+print("\n== Bait effects on weight and mutations (every bait) ==")
+do
+	local starterDef = Rods.Defs[Rods.Starter]
+	local starter = Rods.GetStats(Rods.Starter, 1)
+	local ROLLS = 200_000
+	local SEED = 20261212
+
+	-- Same random stream for every call, so a bait that only raises the weight power or the floor
+	-- can never come out lighter than the bare hook by luck of the draw.
+	local function weightStats(power: number, minRatio: number?): (number, number)
+		math.randomseed(SEED)
+		local sum, low = 0, math.huge
+		for _ = 1, ROLLS do
+			local ratio = Creatures.RollWeightRatio(rng, power, minRatio)
+			sum += ratio
+			low = math.min(low, ratio)
+		end
+		return sum / ROLLS, low
+	end
+
+	local function mutationChance(id: string, rodDef: any, bait: any, weather: string, night: boolean): number
+		local ctx: Mutations.RollContext = {
+			mutationBonus = (Rods.GetStats(rodDef.id, 1)).mutationBonus,
+			isNight = night,
+			weather = weather :: any,
+			affinity = Mutations.MergeAffinity(rodDef.mutationAffinity, if bait then bait.mutationAffinity else nil),
+			unlocked = Mutations.MergeUnlocks(rodDef.unlocksMutations, if bait then bait.unlocksMutations else nil),
+		}
+		return Mutations.GetChance(id :: any, ctx)
+	end
+
+	local bareMean, bareLow = weightStats(starter.weight, nil)
+	print(string.format("  bare hook on the starter rod: mean %.2fx, lightest %.2fx", bareMean, bareLow))
+
+	local weightOk, floorOk, noEffectOk, mutationOk, unlockOk, untouchedOk = true, true, true, true, true, true
+	for _, baitId in Baits.DisplayOrder do
+		local def = Baits.Defs[baitId]
+		local power = starter.weight * (def.weightPowerMult or 1)
+		local mean, low = weightStats(power, def.minWeightRatio)
+		local hasWeight = def.weightPowerMult ~= nil or def.minWeightRatio ~= nil
+		if hasWeight then
+			weightOk = weightOk and mean > bareMean + 0.01
+			floorOk = floorOk and low >= (def.minWeightRatio or Creatures.Weight.MinRatio) - 1e-9
+		else
+			noEffectOk = noEffectOk and mean == bareMean and low == bareLow
+		end
+
+		local shifts: { string } = {}
+		for _, id in Mutations.RollOrder do
+			local bare = mutationChance(id, starterDef, nil, "Clear", false)
+			-- Night, so the Night-only mutation is open without an unlock and the comparison is fair.
+			local bareNight = mutationChance(id, starterDef, nil, "Clear", true)
+			local with = mutationChance(id, starterDef, def, "Clear", false)
+			local withNight = mutationChance(id, starterDef, def, "Clear", true)
+			local factor = if def.mutationAffinity then def.mutationAffinity[id] else nil
+			local unlock = if def.unlocksMutations then def.unlocksMutations[id] == true else false
+			if factor or unlock then
+				if unlock then
+					unlockOk = unlockOk and with > bare
+				end
+				if factor then
+					-- Open chance under the bait's own unlocks, multiplied by exactly the affinity.
+					local open = with / factor
+					local expected = Mutations.Defs[id].baseChance
+						* Weather.Get("Clear").mutationMultiplier
+						* (1 + starter.mutationBonus)
+					mutationOk = mutationOk and with > 0 and near(open, expected, 1e-12)
+				end
+				table.insert(shifts, string.format("%s %.2f%% -> %.2f%%", id, bare * 100, with * 100))
+			else
+				untouchedOk = untouchedOk and with == bare and withNight == bareNight
+			end
+		end
+
+		print(
+			string.format(
+				"  %-16s %-10s weight: mean %.2fx lightest %.2fx%s | mutations: %s",
+				def.name,
+				def.biome or "any water",
+				mean,
+				low,
+				if hasWeight then string.format(" (bare %.2fx)", bareMean) else "",
+				if #shifts > 0 then table.concat(shifts, ", ") else "none"
+			)
+		)
+	end
+	check("a bait with a weight power or a minimum rolls heavier than the bare hook", weightOk)
+	check("a minimum weight is never undercut", floorOk)
+	check("a bait with no weight field rolls exactly like the bare hook", noEffectOk)
+	check("a bait's mutation boost is exactly its affinity x the open chance", mutationOk)
+	check("a bait that unlocks a mutation opens it where the rod alone cannot", unlockOk)
+	check("a bait changes no mutation it does not list", untouchedOk)
+
+	-- Rod and bait stack: multiplied affinities, OR-ed unlocks, and the rod's +% Mutation.
+	local roe = Baits.Defs.StarlightRoe
+	local geode = Baits.Defs.MineralGeode
+	local chronos = Rods.Defs.ChronosSovereignRod
+	local harpoon = Rods.Defs.GildedHarpoon
+	local voidAlone = mutationChance("VoidTouched", chronos, nil, "Clear", false)
+	local voidRoeStarter = mutationChance("VoidTouched", starterDef, roe, "Clear", false)
+	local voidRoeChronos = mutationChance("VoidTouched", chronos, roe, "Clear", false)
+	local voidRoeStorm = mutationChance("VoidTouched", chronos, roe, "Storm", false)
+	print(
+		string.format(
+			"  Void-Touched: Chronos alone %.2f%% | Roe on the starter rod %.2f%% | Roe on Chronos %.2f%% | Roe on Chronos in a Storm %.2f%%",
+			voidAlone * 100,
+			voidRoeStarter * 100,
+			voidRoeChronos * 100,
+			voidRoeStorm * 100
+		)
+	)
+	check(
+		"Starlight Roe doubles Void-Touched on Chronos, which already unlocks it",
+		near(voidRoeChronos, voidAlone * 2, 1e-12)
+	)
+	check(
+		"Void-Touched with Roe on the starter rod is 1% (0.5% base x2), Chronos adds its +30% Mutation",
+		near(voidRoeStarter, 0.01, 1e-12) and near(voidRoeChronos, 0.01 * 1.3, 1e-12)
+	)
+	check("a Storm lifts Roe's Void-Touched chance", voidRoeStorm > voidRoeChronos)
+	local goldenRod = mutationChance("Golden", harpoon, nil, "Clear", false)
+	local goldenRodGeode = mutationChance("Golden", harpoon, geode, "Clear", false)
+	check(
+		"rod x bait affinity multiplies (Gilded Harpoon x2 with Mineral Geode x2 = x4 Golden)",
+		near(goldenRodGeode, goldenRod * 2, 1e-12) and near(goldenRod, 0.03 * 2 * (1 + 0.10), 1e-12)
+	)
+
+	-- Roe's "higher quality base": heavier on the starter rod, and still heavier on every better rod.
+	local roeMean = weightStats(starter.weight * (roe.weightPowerMult or 1), roe.minWeightRatio)
+	local chronosStats = Rods.GetStats("ChronosSovereignRod", 1)
+	local roeChronosMean = weightStats(chronosStats.weight * (roe.weightPowerMult or 1), roe.minWeightRatio)
+	local chronosMean = weightStats(chronosStats.weight, nil)
+	check("Roe lifts the starter rod's mean weight by at least 0.4x", roeMean >= bareMean + 0.4)
+	check("Roe still rewards a better rod's Weight stat", roeChronosMean > roeMean and roeChronosMean > chronosMean)
+	math.randomseed(os.clock() * 1e6) -- the sections below expect a fresh stream
 end
 
 -- 7. Social bonuses, co-op storms, referral, notifications (Phase 2.4 / 2.5) -----------------
