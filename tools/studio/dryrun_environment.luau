@@ -76,6 +76,11 @@ local function run(path: string)
 		CFrame = roblox.CFrame,
 		Color3 = roblox.Color3,
 		UDim2 = roblox.UDim2,
+		Vector2 = roblox.Vector2,
+		NumberRange = roblox.NumberRange,
+		NumberSequence = roblox.NumberSequence,
+		NumberSequenceKeypoint = roblox.NumberSequenceKeypoint,
+		ColorSequence = roblox.ColorSequence,
 		Enum = roblox.Enum,
 	}
 	luau.load(fs.readFile(path), { debugName = path, environment = env })()
@@ -860,6 +865,66 @@ do
 		end
 	end
 	check("the Falls corridor (x -22..22, z < -200) is clear", corridor.none(), corridor.detail())
+
+	-- The Ember Grotto (greybox v5): no decor inside the cave or through its walls and roof.
+	local grotto = map:FindFirstChild("EmberGrotto")
+	local inGrotto = offenders()
+	if grotto then
+		local shell = {}
+		for _, descendant in grotto:GetDescendants() do
+			if descendant:IsA("BasePart") then
+				local cf, half = descendant.CFrame, descendant.Size / 2
+				local ex, ey, ez = 0, 0, 0
+				for _, axis in { Vector3.new(half.X, 0, 0), Vector3.new(0, half.Y, 0), Vector3.new(0, 0, half.Z) } do
+					local w = cf:VectorToWorldSpace(axis)
+					ex, ey, ez = ex + math.abs(w.X), ey + math.abs(w.Y), ez + math.abs(w.Z)
+				end
+				local p = cf.Position
+				table.insert(shell, {
+					cf = cf,
+					half = half,
+					minX = p.X - ex,
+					maxX = p.X + ex,
+					minY = p.Y - ey,
+					maxY = p.Y + ey,
+					minZ = p.Z - ez,
+					maxZ = p.Z + ez,
+				})
+			end
+		end
+		for _, b in allParts do
+			for _, g in shell do
+				if
+					b.minX < g.maxX
+					and b.maxX > g.minX
+					and b.minY < g.maxY
+					and b.maxY > g.minY
+					and b.minZ < g.maxZ
+					and b.maxZ > g.minZ
+				then
+					local hit = false
+					for step = 0, 24 do
+						local x = b.minX + (b.maxX - b.minX) * (step % 5) / 4
+						local z = b.minZ + (b.maxZ - b.minZ) * math.floor(step / 5) / 4
+						local offset = g.cf:PointToObjectSpace(Vector3.new(x, g.cf.Position.Y, z))
+						if math.abs(offset.X) <= g.half.X and math.abs(offset.Z) <= g.half.Z then
+							hit = true
+							break
+						end
+					end
+					if hit then
+						inGrotto.add(where(b))
+						break
+					end
+				end
+			end
+		end
+	end
+	check(
+		"no decor stands inside the Ember Grotto or through its shell",
+		grotto ~= nil and inGrotto.none(),
+		inGrotto.detail()
+	)
 end
 
 -- NPCs --------------------------------------------------------------------------------------------

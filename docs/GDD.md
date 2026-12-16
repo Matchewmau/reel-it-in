@@ -108,7 +108,11 @@ Bait is consumed per cast and modifies the RNG loot table:
 * **Krill Paste** (*Common*): Balanced Saltwater pool.
 * **Glowing Firefly** (*Rare*): Forces Freshwater + `2x` Epic/Legendary odds.
 * **Squid Ink Capsule** (*Rare*): Forces Saltwater + `2x` Bioluminescent mutation odds.
-* **Starlight Roe** (*Mythic*): `4x` Mythic creature odds + guaranteed minimum `1.5x` Weight roll.
+* **Amethyst Lure** (*Epic*): works in every water; `6x` odds for Rare, Epic, Legendary and Mythic (no floor, so Commons can still bite).
+* **Phoenix Ember** (*Legendary*): works in every water; only Epic or better can bite. Rod Luck still lifts the higher tiers (up to `2x`).
+* **Starlight Roe** (*Mythic*): works in every water; only Legendary or better can bite, with the same Luck lift. Weight roll power `1.5x` plus a guaranteed minimum `1.5x` Weight, `2x` Void-Touched chance, and it unlocks Void-Touched.
+
+The three chase baits are not sold at the counter or in the Bait Crate: the Merchant rotation and rewards supply them (see "Chase baits" in `CLAUDE.md`).
 
 ---
 

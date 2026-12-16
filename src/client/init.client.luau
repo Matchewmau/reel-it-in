@@ -18,6 +18,7 @@ local SidebarController = require(Controllers.SidebarController)
 local WaypointController = require(Controllers.WaypointController)
 local AmbientController = require(Controllers.AmbientController)
 local WeatherVisualController = require(Controllers.WeatherVisualController)
+local GrottoController = require(Controllers.GrottoController)
 local WaterfallVisualController = require(Controllers.WaterfallVisualController)
 local HubNpcController = require(Controllers.HubNpcController)
 local GachaRevealController = require(Controllers.GachaRevealController)
@@ -38,6 +39,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	WaypointController,
 	AmbientController,
 	WeatherVisualController,
+	GrottoController,
 	WaterfallVisualController,
 	HubNpcController,
 	GachaRevealController,
@@ -54,8 +56,9 @@ for _, controller in ordered do
 end
 
 -- Wire interactive Hub NPCs to the Guide modal & vendor panels.
+-- Captain Reed and Wren open Learn the Ropes on the player's current step.
 HubNpcController.OnGuideRequested(function()
-	HUDController.OpenGuide(1)
+	HUDController.OpenGuide()
 end)
 HubNpcController.OnOpenPanelRequested(function(tab: string)
 	HUDController.OpenTab(tab)
@@ -65,7 +68,7 @@ HubNpcController.OnPondGuideRequested(function(action)
 	if action then
 		HUDController.RunAction(action)
 	else
-		HUDController.OpenGuide(1)
+		HUDController.OpenGuide()
 	end
 end)
 

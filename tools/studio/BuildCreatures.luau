@@ -1119,7 +1119,7 @@ local SPECIES = {
 		},
 	}),
 
-	-- THERMAL (the Hot Springs, plan 3.2) -------------------------------------------------------
+	-- THERMAL (the Ember Grotto, plan 3.2) ------------------------------------------------------
 	fish({
 		-- Slim sulfur-yellow sprat: ochre back stripe and pale mineral speckles.
 		id = "SulfurSprat",
@@ -1180,11 +1180,12 @@ local SPECIES = {
 		},
 	}),
 	fish({
-		-- Basalt-grey eel with a steam-white belly and magma-orange vent spots down its flanks.
+		-- Smokestack Eelpout: a pale pink vent eelpout with a soot-dark cap and soot spots
+		-- down its flanks from the smoker plumes; magma-orange eyes.
 		id = "GeyserEel",
 		biome = "Thermal",
 		length = 5.6,
-		colors = { P = rgb(72, 84, 102), S = rgb(222, 232, 238), A = rgb(255, 128, 48) },
+		colors = { P = rgb(226, 170, 162), S = rgb(248, 230, 224), A = rgb(255, 128, 48), D = rgb(58, 56, 66) },
 		body = { 1.8, 2, 5 },
 		head = { 1.8, 1.8, 2.2 },
 		jaw = { 0.5, 2.0 },
@@ -1199,28 +1200,29 @@ local SPECIES = {
 		eye = { 0.45, 0.4, -0.4, color = "A", neon = true },
 		extras = {
 			Body = {
-				{ 0.15, 0.4, 0.4, 0.92, 0.3, -1.6, "A", "mn" },
-				{ 0.15, 0.4, 0.4, 0.92, 0.3, 0, "A", "mn" },
-				{ 0.15, 0.4, 0.4, 0.92, 0.3, 1.6, "A", "mn" },
+				{ 0.15, 0.4, 0.4, 0.92, 0.3, -1.6, "D", "m" },
+				{ 0.15, 0.4, 0.4, 0.92, 0.3, 0, "D", "m" },
+				{ 0.15, 0.4, 0.4, 0.92, 0.3, 1.6, "D", "m" },
 			},
-			Head = { { 1.2, 0.6, 1.0, 0, 0.3, -1.4, "P" } },
+			Head = { { 1.2, 0.6, 1.0, 0, 0.3, -1.4, "D" } },
 			Tail = {
 				{ 0.4, 0.5, 2.8, 0, 1.05, 0, "P" },
-				{ 0.15, 0.35, 0.35, 0.82, 0.3, 0, "A", "mn" },
+				{ 0.15, 0.35, 0.35, 0.82, 0.3, 0, "D", "m" },
 			},
 			Tail2 = {
 				{ 0.35, 0.45, 2.8, 0, 0.9, 0, "P" },
-				{ 0.15, 0.3, 0.3, 0.66, 0.2, 0, "A", "mn" },
+				{ 0.15, 0.3, 0.3, 0.66, 0.2, 0, "D", "m" },
 			},
 			Tail3 = { { 0.3, 0.4, 2.6, 0, 0.75, 0, "P" } },
 		},
 	}),
 	fish({
-		-- Deep-bodied opal pupfish: pink and lilac flecks with glints, a sail dorsal and a fan tail.
+		-- Ironscale Pupfish: deep-bodied, armoured in dark iron-sulfide scales (like the
+		-- scaly-foot snail) with brassy pyrite flecks and glints, a sail dorsal and a fan tail.
 		id = "OpalPupfish",
 		biome = "Thermal",
 		length = 2.2,
-		colors = { P = rgb(150, 228, 220), S = rgb(246, 236, 255), A = rgb(255, 150, 200), L = rgb(176, 150, 255) },
+		colors = { P = rgb(58, 62, 74), S = rgb(150, 140, 120), A = rgb(206, 176, 98), L = rgb(92, 98, 112) },
 		body = { 2.6, 3.4, 4.6 },
 		head = { 2.4, 2.8, 1.8 },
 		tail = { 1.6, 2.2, 1.4 },
@@ -1241,7 +1243,7 @@ local SPECIES = {
 				{ 0.2, 0.3, 0.3, 1.36, 1.3, 0.6, "W", "mn" },
 			},
 			Head = { { 2.0, 0.8, 0.5, 0, -0.6, -1.0, "S" } },
-			DorsalFin = { { 0.3, 0.4, 0.4, 0, 1.0, 0.6, "S", "n" } },
+			DorsalFin = { { 0.3, 0.4, 0.4, 0, 1.0, 0.6, "A", "n" } },
 		},
 	}),
 	fish({

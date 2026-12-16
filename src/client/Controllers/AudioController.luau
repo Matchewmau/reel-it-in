@@ -6,8 +6,13 @@
 -- Music (plan 2.7) is the one part built on the Audio API (AudioPlayer -> Wire ->
 -- AudioFader "MusicBus" -> AudioDeviceOutput), which Roblox now recommends for new
 -- audio; the working `Sound` code above it is kept as is. One AudioPlayer per mood
--- (Calm / Night / Storm, Config/Audio.luau `Music`) crossfades on Workspace `Weather`
--- and on day/night (Weather.IsNight(Lighting.ClockTime), as AmbientController does).
+-- (Calm / Night / Rain / Storm, Config/Audio.luau `Music`) crossfades on Workspace
+-- `Weather` and on day/night (Weather.IsNight(Lighting.ClockTime), as AmbientController
+-- does). Each mood shuffles its playlist with a music-free gap between tracks, and the
+-- bus ducks while a `Music.duck.loops` loop (the reel) runs.
+--
+-- Ambience: 3D loops at map landmarks and FishingZone centres (`Audio.ZoneBeds`), a 2D
+-- day/night bed pair (`Audio.TimeOfDayBeds`) and the weather rain loop.
 
 local Lighting = game:GetService("Lighting")
 local SoundService = game:GetService("SoundService")
@@ -56,11 +61,28 @@ local mapRemovedConnection: RBXScriptConnection? = nil
 local initialized = false
 
 local musicBus: AudioFader? = nil
+local musicBusTween: Tween? = nil
 local musicChannels: { [MusicMood]: MusicChannel } = {}
 local currentMood: MusicMood? = nil
 local musicStarted = false
+local musicDucked = false
 local masterLevel = 1.0 -- Master slider (0 when muted), mirrored onto the music bus
 local musicLevel = 1.0 -- "Music & Ambience" slider
+
+local dayBed: Sound? = nil
+local nightBed: Sound? = nil
+
+-- Picks one take of a sound: soundId or one of its variants.
+local function pickSoundId(def: SoundDef): string
+	local variants = def.variants
+	if variants and #variants > 0 then
+		local index = rng:NextInteger(0, #variants)
+		if index > 0 then
+			return variants[index]
+		end
+	end
+	return def.soundId
+end
 
 -- Hierarchy & Group Helpers -------------------------------------------------------------
 
@@ -244,6 +266,19 @@ local function setupSpatialAmbience(map: Instance)
 		end
 	end
 
+	-- 4. Zone beds (river, lagoon, ember grotto) at FishingZone centres. The zones are a
+	-- Persistent model, so they are present even when the landmarks have not streamed in.
+	local fishingZones = map:FindFirstChild("FishingZones")
+	if fishingZones then
+		for zoneName, eventName in Audio.ZoneBeds do
+			local def = Audio.Get(eventName)
+			local zone = fishingZones:FindFirstChild(zoneName, true)
+			if def and zone and zone:IsA("BasePart") then
+				anchoredLoop(def, "Spatial_" .. zoneName, zone.Position)
+			end
+		end
+	end
+
 	-- A landmark still streamed out: rebuild once a matching part arrives.
 	if missingLandmark then
 		landmarkWatch = map.DescendantAdded:Connect(function(instance: Instance)
@@ -266,12 +301,55 @@ end
 
 -- Music ---------------------------------------------------------------------------------
 
--- The Audio API does not route through SoundGroups, so the bus mirrors Master x Music.
-local function refreshMusicGain()
+-- The Audio API does not route through SoundGroups, so the bus mirrors Master x Music,
+-- times the duck level while the reel is out. With a fade time the bus glides there.
+local function refreshMusicGain(fadeTime: number?)
 	local bus = musicBus
-	if bus then
-		bus.Volume = masterLevel * Audio.GetGroup("Music").volume * musicLevel
+	if not bus then
+		return
 	end
+	local duck = if musicDucked then Audio.Music.duck.level else 1
+	local target = masterLevel * Audio.GetGroup("Music").volume * musicLevel * duck
+	local previous = musicBusTween
+	if previous then
+		previous:Cancel()
+		musicBusTween = nil
+	end
+	if fadeTime and fadeTime > 0 then
+		local tween = TweenService:Create(
+			bus,
+			TweenInfo.new(fadeTime, Enum.EasingStyle.Sine, Enum.EasingDirection.Out),
+			{ Volume = target }
+		)
+		musicBusTween = tween
+		tween:Play()
+	else
+		bus.Volume = target
+	end
+end
+
+local function setMusicDucked(ducked: boolean)
+	if ducked == musicDucked then
+		return
+	end
+	musicDucked = ducked
+	refreshMusicGain(if ducked then Audio.Music.duck.downTime else Audio.Music.duck.upTime)
+end
+
+local function isDuckLoop(key: string): boolean
+	return table.find(Audio.Music.duck.loops, key) ~= nil
+end
+
+-- A random track index other than `current` (any index when there is only one track).
+local function nextTrackIndex(count: number, current: number?): number
+	if count <= 1 then
+		return 1
+	end
+	local index = rng:NextInteger(1, count - 1)
+	if current and index >= current then
+		index += 1
+	end
+	return index
 end
 
 local function musicMoodNow(): MusicMood
@@ -365,10 +443,11 @@ local function buildMusic()
 		if #def.tracks == 0 then
 			continue
 		end
+		local firstIndex = nextTrackIndex(#def.tracks, nil)
 		local player = Instance.new("AudioPlayer")
 		player.Name = "Music_" .. mood
-		player.Asset = def.tracks[1].asset
-		player.Looping = #def.tracks == 1
+		player.Asset = def.tracks[firstIndex].asset
+		player.Looping = false -- every mood rests between plays, even with one track
 		player.Volume = 0
 		player.Parent = folder
 
@@ -377,21 +456,23 @@ local function buildMusic()
 		wire.TargetInstance = bus
 		wire.Parent = player
 
-		local channel: MusicChannel = { mood = mood, player = player, def = def, index = 1, tween = nil }
+		local channel: MusicChannel = { mood = mood, player = player, def = def, index = firstIndex, tween = nil }
 		musicChannels[mood] = channel
 
-		if #def.tracks > 1 then
-			-- Playlist: on each track's end, move to the next and keep going if still current.
-			player.Ended:Connect(function()
-				channel.index = channel.index % #def.tracks + 1
-				player.Asset = def.tracks[channel.index].asset
-				if currentMood == mood then
+		-- Playlist: when a track ends, queue a different one (shuffled), rest for a short
+		-- music-free gap, then play it if this mood is still current and nothing restarted
+		-- the player meanwhile (a mood change back to it plays the queued track at once).
+		player.Ended:Connect(function()
+			channel.index = nextTrackIndex(#def.tracks, channel.index)
+			player.Asset = def.tracks[channel.index].asset
+			task.delay(rng:NextNumber(Audio.Music.gapMin, Audio.Music.gapMax), function()
+				if currentMood == mood and not player.IsPlaying then
 					pcall(function()
 						player:Play()
 					end)
 				end
 			end)
-		end
+		end)
 	end
 end
 
@@ -411,6 +492,74 @@ local function startMusic()
 	task.delay(Audio.Music.startDelay, function()
 		musicStarted = true
 		refresh()
+	end)
+end
+
+-- Day / Night Beds ----------------------------------------------------------------------
+
+local function makeBed(eventName: string): Sound?
+	local def = Audio.Get(eventName)
+	if not def then
+		return nil
+	end
+	local bed = Instance.new("Sound")
+	bed.Name = eventName
+	bed.SoundId = def.soundId
+	bed.Looped = true
+	bed.Volume = 0
+	bed.PlaybackSpeed = def.pitchMin
+	bed.SoundGroup = getSoundGroup(def.group)
+	bed.Parent = SoundService
+	pcall(function()
+		bed:Play()
+	end)
+	return bed
+end
+
+local bedTargets: { [Sound]: number } = {}
+
+local function fadeBed(bed: Sound?, eventName: string, on: boolean, weatherScale: number, instant: boolean)
+	local def = Audio.Get(eventName)
+	if not bed or not def then
+		return
+	end
+	local target = if on then def.volume * weatherScale else 0
+	if bedTargets[bed] == target then
+		return -- ClockTime ticks every second; only tween when the target moves
+	end
+	bedTargets[bed] = target
+	if instant then
+		bed.Volume = target
+	else
+		TweenService:Create(
+			bed,
+			TweenInfo.new(Audio.TimeOfDayBeds.crossfadeTime, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+			{ Volume = target }
+		):Play()
+	end
+end
+
+local function refreshBeds(instant: boolean)
+	local cfg = Audio.TimeOfDayBeds
+	local weather = Workspace:GetAttribute("Weather")
+	local weatherScale = if type(weather) == "string" then (cfg.weatherScale[weather] or 1) else 1
+	local night = Weather.IsNight(Lighting.ClockTime)
+	fadeBed(dayBed, cfg.day, not night, weatherScale, instant)
+	fadeBed(nightBed, cfg.night, night, weatherScale, instant)
+end
+
+local function startTimeOfDayBeds()
+	dayBed = makeBed(Audio.TimeOfDayBeds.day)
+	nightBed = makeBed(Audio.TimeOfDayBeds.night)
+	if not dayBed and not nightBed then
+		return
+	end
+	refreshBeds(true)
+	Workspace:GetAttributeChangedSignal("Weather"):Connect(function()
+		refreshBeds(false)
+	end)
+	Lighting:GetPropertyChangedSignal("ClockTime"):Connect(function()
+		refreshBeds(false)
 	end)
 end
 
@@ -460,6 +609,8 @@ function AudioController.Start()
 		end)
 	end
 
+	startTimeOfDayBeds()
+
 	-- Spatial Ambience from Map Landmarks
 	local existingMap = Workspace:FindFirstChild("Map")
 	if existingMap then
@@ -502,6 +653,10 @@ local function enforceVoiceCap()
 	end
 end
 
+-- A def's `layer` plays alongside it, one level deep: a layer that has its own layer is
+-- skipped, so a config mistake can never recurse.
+local playLayer: (def: SoundDef, position: Vector3?, pitchScale: number?, volumeScale: number?) -> ()
+
 function AudioController.Play(eventName: string, pitchScale: number?, volumeScale: number?)
 	local def = Audio.Get(eventName)
 	if not def then
@@ -516,7 +671,7 @@ function AudioController.Play(eventName: string, pitchScale: number?, volumeScal
 
 	local sound = Instance.new("Sound")
 	sound.Name = eventName
-	sound.SoundId = def.soundId
+	sound.SoundId = pickSoundId(def)
 	sound.Volume = volume
 	sound.PlaybackSpeed = pitch
 	sound.Looped = false
@@ -556,6 +711,7 @@ function AudioController.Play(eventName: string, pitchScale: number?, volumeScal
 	end
 
 	table.insert(activeOneShots, { sound = sound, cleanup = cleanup })
+	playLayer(def, nil, pitchScale, volumeScale)
 end
 
 function AudioController.PlayAt(eventName: string, position: Vector3, pitchScale: number?, volumeScale: number?)
@@ -577,7 +733,7 @@ function AudioController.PlayAt(eventName: string, position: Vector3, pitchScale
 
 	local sound = Instance.new("Sound")
 	sound.Name = eventName
-	sound.SoundId = def.soundId
+	sound.SoundId = pickSoundId(def)
 	sound.Volume = volume
 	sound.PlaybackSpeed = pitch
 	sound.Looped = false
@@ -620,6 +776,23 @@ function AudioController.PlayAt(eventName: string, position: Vector3, pitchScale
 	end
 
 	table.insert(activeOneShots, { sound = sound, cleanup = cleanup })
+	playLayer(def, position, pitchScale, volumeScale)
+end
+
+playLayer = function(def: SoundDef, position: Vector3?, pitchScale: number?, volumeScale: number?)
+	local layerName = def.layer
+	if not layerName then
+		return
+	end
+	local layerDef = Audio.Get(layerName)
+	if not layerDef or layerDef.layer ~= nil then
+		return
+	end
+	if position then
+		AudioController.PlayAt(layerName, position, pitchScale, volumeScale)
+	else
+		AudioController.Play(layerName, pitchScale, volumeScale)
+	end
 end
 
 -- Persistent Looping Sounds -------------------------------------------------------------
@@ -650,6 +823,9 @@ function AudioController.StartLoop(key: string, eventName: string, pitch: number
 	activeLoops[key] = {
 		sound = sound,
 	}
+	if isDuckLoop(key) then
+		setMusicDucked(true)
+	end
 end
 
 function AudioController.SetLoopPitch(key: string, pitch: number)
@@ -667,6 +843,18 @@ function AudioController.StopLoop(key: string)
 			loop.sound:Stop()
 		end)
 		loop.sound:Destroy()
+	end
+	if isDuckLoop(key) then
+		local stillDucking = false
+		for activeKey in activeLoops do
+			if isDuckLoop(activeKey) then
+				stillDucking = true
+				break
+			end
+		end
+		if not stillDucking then
+			setMusicDucked(false)
+		end
 	end
 end
 
@@ -733,6 +921,22 @@ function AudioController.ApplySettings(settings: {
 	masterLevel = masterVol
 	musicLevel = ambVol
 	refreshMusicGain()
+end
+
+-- Zone acoustics: GrottoController sets a reverb while the player is inside the Ember
+-- Grotto; nil puts back whatever SoundService had before. AmbientReverb shapes the legacy
+-- Sound SFX and ambience beds only; the Audio API music bus is left dry.
+local savedReverb: Enum.ReverbType? = nil
+function AudioController.SetZoneReverb(reverb: Enum.ReverbType?)
+	if reverb then
+		if savedReverb == nil then
+			savedReverb = SoundService.AmbientReverb
+		end
+		SoundService.AmbientReverb = reverb
+	elseif savedReverb ~= nil then
+		SoundService.AmbientReverb = savedReverb
+		savedReverb = nil
+	end
 end
 
 -- Convenience Helpers -------------------------------------------------------------------

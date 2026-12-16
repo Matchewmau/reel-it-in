@@ -22,6 +22,7 @@ local Seasons = require(Shared.Config.Seasons)
 local Kit = require(script.Parent.Kit)
 local Tokens = require(script.Parent.Tokens)
 local ModelPreview = require(script.Parent.ModelPreview)
+local MutationIcon = require(script.Parent.MutationIcon)
 local PlacePreview = require(script.Parent.PlacePreview)
 local ClientState = require(script.Parent.Parent.ClientState)
 
@@ -88,8 +89,9 @@ type FishSlot = {
 	badgeLabel: TextLabel,
 	lockBadge: TextLabel,
 	tierLabel: TextLabel,
-	pips: Frame,
-	pipRarity: string,
+	mutationIcon: Frame?,
+	tierKey: string,
+	mutationKey: string,
 	selectRing: Frame?,
 	preview: ViewportFrame?,
 	previewKey: string,
@@ -243,6 +245,15 @@ local function rowRarity(row: Row): Rarity?
 	return nil
 end
 
+-- The creature's mutation id from its preview ("Normal" / nil for anything unmutated).
+local function rowMutation(row: Row): string?
+	local preview = row.preview
+	if preview and preview.kind == "Creature" and preview.mutation and preview.mutation ~= "Normal" then
+		return preview.mutation
+	end
+	return nil
+end
+
 -- Panel geometry in design px (820 px-tall layout). Content starts just under the carved
 -- sign: the sign and its rope posts hang to y ~44, the rail's 46 px phone buttons to y ~42.
 -- (The in-panel tab strip that used to sit here is gone; the HUD's bottom dock switches
@@ -343,56 +354,6 @@ local function paintFrame(frame: GuiObject, rarity: Rarity?, ink: Color3, tint: 
 	end
 end
 
--- Rarity pips on an Ink backing, without a stroke per pip (Kit.RarityPips strokes every pip,
--- up to six strokes a slot: too many for a 30-slot grid under the ~150 UIStroke budget).
-local PIP_SIZE = 5
-local function fillPips(row: Frame, rarity: Rarity?, size: number?)
-	for _, child in row:GetChildren() do
-		if child:IsA("Frame") then
-			child:Destroy()
-		end
-	end
-	row.Visible = rarity ~= nil
-	if not rarity then
-		return
-	end
-	local color = Kit.RarityColor(rarity)
-	local pipSize = size or PIP_SIZE
-	for i = 1, Kit.RarityTier(rarity) do
-		Kit.Frame({
-			Name = "Pip" .. i,
-			BackgroundColor3 = color,
-			Rotation = 45,
-			Size = UDim2.fromOffset(pipSize, pipSize),
-			LayoutOrder = i,
-			ZIndex = row.ZIndex,
-			Active = false,
-			Parent = row,
-		})
-	end
-end
-
-local function makePipRow(parent: Instance, zIndex: number, order: number?): Frame
-	local row = Kit.Frame({
-		Name = "RarityPips",
-		BackgroundColor3 = C.Ink,
-		BackgroundTransparency = 0.3,
-		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, PIP_SIZE + 7),
-		LayoutOrder = order or 0,
-		ZIndex = zIndex,
-		Active = false,
-		Parent = parent,
-	})
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0.5, 0)
-	corner.Parent = row
-	Kit.Padding(row, 5, 0)
-	local layout = Kit.List(row, Enum.FillDirection.Horizontal, 3)
-	layout.VerticalAlignment = Enum.VerticalAlignment.Center
-	return row
-end
-
 local SORT_OPTIONS: { { id: SortMode, label: string } } = {
 	{ id = "Income", label = "Best $/s" },
 	{ id = "Sell", label = "Sell Price" },
@@ -406,7 +367,7 @@ local FILTER_OPTIONS: { { id: FilterMode, label: string } } = {
 	{ id = "Mutated", label = "Mutated" },
 	{ id = "Freshwater", label = "Freshwater" },
 	{ id = "Saltwater", label = "Saltwater" },
-	{ id = "Thermal", label = "Thermal" },
+	{ id = "Thermal", label = "Volcanic" },
 	{ id = "EpicPlus", label = "Epic+" },
 }
 
@@ -1712,15 +1673,18 @@ local function qualityWithoutRarity(quality: string, rarity: Rarity): string
 	return trimSeparators(plain)
 end
 
--- Rarity first, as pips plus a separate tier-name pill in the rarity colour (rarity never
--- rests on colour alone), then the row's own pill (mutation / Colossal) and extra pills.
+-- Rarity first, as a tier-name pill in the rarity colour (rarity never rests on colour alone),
+-- then the mutation icon, the row's own pill (mutation / Colossal) and extra pills. The rarity
+-- pip bar that used to lead the strip is gone (2026-12-15): the name pill and the card frame
+-- already carry the tier, and the mutation icon took its place.
 local function pillsStrip(
 	parent: Frame,
 	quality: string?,
 	baseColor: Color3,
 	extraPills: { Pill }?,
 	order: number,
-	rarity: Rarity?
+	rarity: Rarity?,
+	mutation: string?
 )
 	local wrap = Instance.new("ScrollingFrame")
 	wrap.Name = "PillsWrap"
@@ -1738,7 +1702,6 @@ local function pillsStrip(
 
 	local tag = quality
 	if rarity then
-		fillPips(makePipRow(wrap, wrap.ZIndex, -1), rarity)
 		Kit.Pill({
 			Name = "RarityPill",
 			Text = rarity,
@@ -1752,6 +1715,12 @@ local function pillsStrip(
 		end
 	end
 	local nextIdx = 0
+	local icon = MutationIcon.Create(mutation, 20, wrap.ZIndex)
+	if icon then
+		nextIdx += 1
+		icon.LayoutOrder = nextIdx
+		icon.Parent = wrap
+	end
 	if tag and tag ~= "" then
 		nextIdx += 1
 		-- The tag is a mutation / Colossal mark, not the rarity: a neutral Lagoon pill
@@ -2022,7 +1991,7 @@ local function makeCard(view: View, row: Row, index: number): Card
 	Kit.List(copy, Enum.FillDirection.Vertical, 5)
 	line(copy, row.title, ink:Lerp(WHITE, 0.45), T.Text.Body, 1, Kit.FontHeavy, 1.5)
 	if rarity or row.quality or (row.pills and #row.pills > 0) then
-		pillsStrip(copy, row.quality, ink, row.pills, 2, rarity)
+		pillsStrip(copy, row.quality, ink, row.pills, 2, rarity, rowMutation(row))
 	end
 	if row.progress then
 		progressBar(copy, row.progress, ink, 3)
@@ -2187,7 +2156,7 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 	Kit.TextStroke(nameLabel, dark, 1.6)
 
 	if rarity or selectedRow.quality or (selectedRow.pills and #selectedRow.pills > 0) then
-		pillsStrip(details, selectedRow.quality, ink, selectedRow.pills, 2, rarity)
+		pillsStrip(details, selectedRow.quality, ink, selectedRow.pills, 2, rarity, rowMutation(selectedRow))
 	end
 
 	-- Weight + bright gold +X.X/s income line
@@ -2363,23 +2332,23 @@ local function buildBackpackSignature(rows: { Row }, selectedUid: string?, total
 	return table.concat(parts, ";")
 end
 
--- A grid slot is a square rarity card: tinted top, rarity rim, a tier-initial chip top-left
--- with the pips under it, badge (HELD / Colossal star) top-right with the lock below it,
--- weight along the bottom. Only rims and the selection ring are stroked: a 30-slot grid must
--- not spend the HUD's UIStroke budget. Pips are big enough to count (7 px, 8 on phones), and
--- sit on their own line so six Mythic pips never run under a HELD badge.
-local SLOT_PIP_SIZE = 7
-local SLOT_PIP_SIZE_COMPACT = 8
+-- A grid slot is a square rarity card: tinted top, rarity rim, a tier-initial chip top-left,
+-- badge (HELD / Colossal star) top-right with the lock below it, the mutation icon (if any)
+-- bottom-left over the weight. Only rims and the selection ring are stroked: a 30-slot grid
+-- must not spend the HUD's UIStroke budget (MutationIcon uses none). The rarity pip bar that
+-- sat above the weight was removed on 2026-12-15 (the tier letter, rarity frame and name pill
+-- already say the tier); the mutation icon is the one mark that tile did not show before.
+local SLOT_ICON_SIZE = 18
+local SLOT_ICON_SIZE_COMPACT = 20
 local SLOT_MARK_TOP = 3
 local SLOT_TIER_HEIGHT = 18
 -- Second line of top-corner marks (the lock moves here under a HELD / Colossal badge).
 local SLOT_SECOND_LINE = SLOT_MARK_TOP + SLOT_TIER_HEIGHT + 2
--- Pips sit centred at the bottom, just above the weight tag, so the middle of the slot
--- stays clear for the creature model (under the tier chip they covered its head).
-local SLOT_PIPS_BOTTOM = 2 + 16 + 1
+-- The icon sits in the bottom-left corner just above the weight tag, clear of the model.
+local SLOT_ICON_BOTTOM = 2 + 16 + 1
 
-local function slotPipSize(): number
-	return if Kit.IsCompact() then SLOT_PIP_SIZE_COMPACT else SLOT_PIP_SIZE
+local function slotIconSize(): number
+	return if Kit.IsCompact() then SLOT_ICON_SIZE_COMPACT else SLOT_ICON_SIZE
 end
 
 local function makeFishSlot(view: View, index: number, row: Row): FishSlot
@@ -2432,17 +2401,6 @@ local function makeFishSlot(view: View, index: number, row: Row): FishSlot
 	tierCorner.Parent = tierLabel
 	Kit.Padding(tierLabel, 4, 0)
 
-	local pipSize = slotPipSize()
-	local pips = makePipRow(slotBtn, slotBtn.ZIndex + 3)
-	pips.AnchorPoint = Vector2.new(0.5, 1)
-	pips.Position = UDim2.new(0.5, 0, 1, -SLOT_PIPS_BOTTOM)
-	pips.Size = UDim2.fromOffset(0, pipSize + 7)
-	local pipPadding = pips:FindFirstChildOfClass("UIPadding")
-	if pipPadding then
-		pipPadding.PaddingLeft = UDim.new(0, 4)
-		pipPadding.PaddingRight = UDim.new(0, 4)
-	end
-
 	local badgeLabel = Kit.Label({
 		Name = "Badge",
 		Text = "",
@@ -2493,8 +2451,9 @@ local function makeFishSlot(view: View, index: number, row: Row): FishSlot
 		badgeLabel = badgeLabel,
 		lockBadge = lockBadge,
 		tierLabel = tierLabel,
-		pips = pips,
-		pipRarity = "",
+		mutationIcon = nil,
+		tierKey = "",
+		mutationKey = "",
 		selectRing = nil,
 		preview = nil,
 		previewKey = "",
@@ -2521,9 +2480,8 @@ local function updateFishSlot(slot: FishSlot, index: number, row: Row, selectedU
 	local rarity: Rarity? = rowRarity(row)
 	paintFrame(slot.button, rarity, row.color or metal, 0.4)
 	local rarityKey = rarity or ""
-	if slot.pipRarity ~= rarityKey then
-		slot.pipRarity = rarityKey
-		fillPips(slot.pips, rarity, slotPipSize())
+	if slot.tierKey ~= rarityKey then
+		slot.tierKey = rarityKey
 		slot.tierLabel.Visible = rarity ~= nil
 		if rarity then
 			slot.tierLabel.Text = string.sub(rarity, 1, 1)
@@ -2531,6 +2489,23 @@ local function updateFishSlot(slot: FishSlot, index: number, row: Row, selectedU
 		end
 	end
 	updateSlotSelectionVisual(slot, row.uid ~= nil and row.uid == selectedUid)
+
+	local mutation = rowMutation(row)
+	local mutationKey = mutation or ""
+	if slot.mutationKey ~= mutationKey then
+		slot.mutationKey = mutationKey
+		if slot.mutationIcon then
+			slot.mutationIcon:Destroy()
+			slot.mutationIcon = nil
+		end
+		local icon = MutationIcon.Create(mutation, slotIconSize(), slot.button.ZIndex + 3)
+		if icon then
+			icon.AnchorPoint = Vector2.new(0, 1)
+			icon.Position = UDim2.new(0, 3, 1, -SLOT_ICON_BOTTOM)
+			icon.Parent = slot.button
+			slot.mutationIcon = icon
+		end
+	end
 
 	slot.tagLabel.Text = row.tag or ""
 

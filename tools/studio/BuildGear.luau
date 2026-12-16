@@ -573,6 +573,8 @@ local BAIT_ORDER = {
 	"GlowingFirefly",
 	"SquidInkCapsule",
 	"MineralGeode",
+	"AmethystLure",
+	"PhoenixEmber",
 	"StarlightRoe",
 }
 local BAIT_DESIGNS = {}
@@ -723,10 +725,62 @@ function BAIT_DESIGNS.MineralGeode()
 	}
 end
 
--- Pearlescent purple-blue roe clustered round a neon star, with gold sparkles.
+-- A faceted amethyst gem (squared facets twisted 45 degrees, glowing from inside), raw shards at its
+-- foot and a gold cap with an eyelet on top (Epic chase bait, any water). Epic purple, 178/92/255.
+function BAIT_DESIGNS.AmethystLure()
+	local amethyst, facet, deep = rgb(178, 92, 255), rgb(214, 160, 255), rgb(112, 52, 180)
+	local glowCore, spark = rgb(238, 196, 255), rgb(255, 255, 255)
+	local gold, goldDark = rgb(236, 182, 72), rgb(176, 124, 40)
+	return {
+		{ "GemTip", 0.16, 0.16, 0.16, at(0, 0.08, 0, 0, 45, 0), deep },
+		{ "GemLow", 0.34, 0.2, 0.34, at(0, 0.26, 0, 0, 45, 0), amethyst },
+		{ "GemMid", 0.52, 0.3, 0.52, at(0, 0.51, 0), amethyst, { alpha = 0.3, shine = 0.25 } },
+		{ "GemMidTwist", 0.52, 0.3, 0.52, at(0, 0.51, 0, 0, 45, 0), facet, { alpha = 0.3, shine = 0.25 } },
+		{ "GlowCore", 0.24, 0.34, 0.24, at(0, 0.51, 0), glowCore, NEON },
+		{ "GemUp", 0.36, 0.2, 0.36, at(0, 0.76, 0, 0, 45, 0), amethyst },
+		{ "GemTop", 0.2, 0.14, 0.2, at(0, 0.93, 0), facet },
+		{ "Cap", 0.3, 0.1, 0.3, at(0, 1.05, 0), gold },
+		{ "Eyelet", 0.22, 0.2, 0.06, at(0, 1.2, 0), goldDark },
+		{ "Shard", 0.12, 0.38, 0.12, at(0.3, 0.2, 0, 0, 0, -22), deep },
+		{ "Shard", 0.12, 0.34, 0.12, at(-0.3, 0.18, 0, 0, 0, 24), deep },
+		{ "Shard", 0.12, 0.3, 0.12, at(0, 0.17, -0.3, -22, 0, 0), amethyst },
+		{ "Sparkle", 0.08, 0.08, 0.08, at(0.38, 0.85, 0.1), spark, NEON },
+		{ "Sparkle", 0.08, 0.08, 0.08, at(-0.36, 0.7, -0.2), spark, NEON },
+	}
+end
+
+-- A white-hot ember flame cupped by four gold talons on a dark-gold base, with two plumes (Legendary
+-- chase bait, any water). Legendary orange, 255/150/36.
+function BAIT_DESIGNS.PhoenixEmber()
+	local gold, goldDark = rgb(240, 184, 64), rgb(176, 120, 36)
+	local ember, flame, hot, white = rgb(255, 150, 36), rgb(255, 112, 28), rgb(255, 206, 80), rgb(255, 244, 200)
+	local plume, plumeTip = rgb(222, 70, 40), rgb(255, 190, 60)
+	local list = {
+		{ "Base", 0.7, 0.1, 0.7, at(0, 0.05, 0, 0, 45, 0), goldDark },
+		{ "EmberCore", 0.44, 0.44, 0.44, at(0, 0.44, 0), ember, NEON },
+		{ "FlameLow", 0.32, 0.26, 0.32, at(0, 0.76, 0, 0, 20, 0), flame, NEON },
+		{ "FlameMid", 0.2, 0.26, 0.2, at(0, 0.98, 0, 0, 40, 0), hot, NEON },
+		{ "FlameTip", 0.1, 0.22, 0.1, at(0, 1.18, 0), white, NEON },
+		{ "Spark", 0.08, 0.08, 0.08, at(0.18, 1.1, 0.12), white, NEON },
+	}
+	for _, sx in { -1, 1 } do
+		for _, sz in { -1, 1 } do
+			local from, to = V(sx * 0.3, 0.08, sz * 0.3), V(sx * 0.2, 0.78, sz * 0.2)
+			table.insert(list, { "Talon", 0.1, 0.1, (to - from).Magnitude, CFrame.lookAt((from + to) / 2, to), gold })
+		end
+	end
+	for _, side in { -1, 1 } do
+		table.insert(list, { "Plume", 0.06, 0.5, 0.2, at(side * 0.34, 0.95, 0, 0, 0, -side * 18), plume })
+		table.insert(list, { "PlumeTip", 0.06, 0.16, 0.2, at(side * 0.42, 1.2, 0, 0, 0, -side * 18), plumeTip })
+	end
+	return list
+end
+
+-- Pearlescent rose-magenta roe clustered round a neon star, with gold sparkles (Mythic chase bait).
+-- Mythic rose-magenta (255/70/170), so it no longer sits next to Amethyst Lure's Epic purple.
 function BAIT_DESIGNS.StarlightRoe()
 	local star, ray, sparkle = rgb(255, 236, 160), rgb(255, 246, 204), rgb(255, 214, 90)
-	local roe = { rgb(150, 112, 255), rgb(112, 140, 255), rgb(196, 150, 255) }
+	local roe = { rgb(255, 110, 190), rgb(255, 150, 215), rgb(214, 120, 255) } -- was blue-violet 150/112/255, 112/140/255, 196/150/255
 	local list = {
 		{ "StarCore", 0.34, 0.34, 0.34, at(0, 0, 0), star, NEON },
 		{ "StarRay", 0.9, 0.12, 0.12, at(0, 0, 0), ray, NEON },

@@ -35,9 +35,22 @@ export type RarityRollContext = {
 	luck: number, -- total luck multiplier (rod x buffs x bait)
 	rarityMultipliers: { [Rarity]: number }?, -- bait odds multipliers
 	rarePlusBonus: number?, -- additive bonus applied to Rare+ weights (Lure Light, storms)
+	minRarity: Rarity?, -- bait floor: tiers below it get weight 0 (Phoenix Ember, Starlight Roe)
+	floorTilt: number?, -- bait floor: luck exponent for the tiers above the floor tier
 }
 
 local Creatures = {}
+
+-- Rarity floor (chase baits). Epic, Legendary and Mythic all scale by luck^1 and all take the
+-- Rare+ bonus, so after zeroing the tiers below a floor that factor divides out of the
+-- renormalised odds and every rod, weather and Index would see the same split (Epic floor
+-- 71.43 / 24.29 / 4.29, Legendary floor 85 / 15; reports/Epic and Legend bait design.md). The tilt
+-- puts luck back: every tier above the floor tier is multiplied by clamp(luck ^ floorTilt, 1, TiltCap),
+-- so a better rod shifts weight toward the top tiers, but never by more than x2 between adjacent
+-- tiers whatever the event, Index and friend stack (the cap is reached at luck 4 for a 0.5 tilt).
+Creatures.Floor = {
+	TiltCap = 2,
+}
 
 -- Weight roll tunables (GDD: 0.5x-4.0x, 0.5% Colossal 5.0x-8.0x).
 Creatures.Weight = {
@@ -348,11 +361,13 @@ local SPECIES: { Species } = {
 		palette = { primary = rgb(150, 30, 48), secondary = rgb(240, 170, 150), accent = rgb(90, 255, 220) },
 	},
 
-	-- Thermal (the Hot Springs, plan 3.2) ----------------------------------------------
+	-- Thermal (the Ember Grotto, plan 3.2; "Volcanic" to players) -----------------------
 	-- The third biome, opened by a Tide Reset, so these are run-2+ catches. baseGold sits
 	-- in the upper half of each rarity band (never above it): a reason to fish the new
 	-- water without out-earning the band a rod or slot price was balanced against.
-	-- Epic+ reuse existing auras, matched to the look (healing springs = Regeneration).
+	-- Themed on real hydrothermal-vent life (eelpouts on the smokers, the iron-scaled
+	-- scaly-foot snail). Epic+ reuse existing auras, matched to the look (mineral-rich
+	-- vent water = Regeneration). Ids are unchanged from the Hot Springs pass (saves).
 	{
 		id = "SulfurSprat",
 		name = "Sulfur Sprat",
@@ -361,7 +376,7 @@ local SPECIES: { Species } = {
 		baseWeight = 0.3,
 		baseGold = 4, -- band 2-5 (Freshwater 2, Saltwater 3)
 		length = 1.7,
-		description = "A tiny yellow sprat that only thrives in sulfur-rich pools.",
+		description = "A tiny yellow sprat that only thrives in sulfur-rich vent pools.",
 		palette = { primary = rgb(232, 206, 84), secondary = rgb(252, 244, 206), accent = rgb(150, 112, 40) },
 	},
 	{
@@ -372,31 +387,31 @@ local SPECIES: { Species } = {
 		baseWeight = 5,
 		baseGold = 14, -- band 8-18
 		length = 2.4,
-		description = "Basks on warm stones and vents steam through the ridges of its shell.",
+		description = "Basks on warm basalt and vents steam through the ridges of its shell.",
 		palette = { primary = rgb(186, 104, 64), secondary = rgb(238, 222, 190), accent = rgb(64, 190, 176) },
 	},
 	{
 		id = "GeyserEel",
-		name = "Geyser Eel",
+		name = "Smokestack Eelpout", -- id GeyserEel kept for saves
 		rarity = "Rare",
 		biome = "Thermal",
 		baseWeight = 16,
 		baseGold = 52, -- band 30-65
 		length = 5.6,
-		description = "Rides each vent eruption up to snatch prey from the surface.",
-		palette = { primary = rgb(72, 84, 102), secondary = rgb(222, 232, 238), accent = rgb(255, 128, 48) },
+		description = "A pale vent eelpout that patrols the black smokers for limpets and rides their plumes.",
+		palette = { primary = rgb(226, 170, 162), secondary = rgb(248, 230, 224), accent = rgb(255, 128, 48) },
 	},
 	{
 		id = "OpalPupfish",
-		name = "Opal Pupfish",
+		name = "Ironscale Pupfish", -- id OpalPupfish kept for saves
 		rarity = "Epic",
 		biome = "Thermal",
 		baseWeight = 0.8,
 		baseGold = 200, -- band 120-250
 		length = 2.2,
 		aura = "Regeneration",
-		description = "A pupfish with opal scales. The healing water around it lifts its neighbours.",
-		palette = { primary = rgb(150, 228, 220), secondary = rgb(246, 236, 255), accent = rgb(255, 150, 200) },
+		description = "Armoured in iron-sulfide scales like the vent snails. The mineral water around it lifts its neighbours.",
+		palette = { primary = rgb(58, 62, 74), secondary = rgb(150, 140, 120), accent = rgb(206, 176, 98) },
 	},
 	{
 		id = "CinderSturgeon",
@@ -407,7 +422,7 @@ local SPECIES: { Species } = {
 		baseGold = 900, -- band 500-1200
 		length = 7.0,
 		aura = "LureLight",
-		description = "An armoured giant whose scutes glow like banked coals, drawing rarer catches.",
+		description = "An armoured giant whose scutes glow like the magma cracks, drawing rarer catches.",
 		palette = { primary = rgb(52, 48, 54), secondary = rgb(120, 110, 112), accent = rgb(255, 112, 36) },
 	},
 	{
@@ -482,19 +497,31 @@ end
 
 -- Effective (unnormalised) drop weights.
 --   weight = base * luck ^ luckScaling * baitMultiplier * (1 + rarePlusBonus for Rare+)
+--   with a bait floor: 0 below the floor tier, x clamp(luck ^ floorTilt, 1, Floor.TiltCap) above it
 -- Luck never touches Common, lightly lifts Uncommon/Rare and fully scales Epic+,
 -- so a 5x luck rod turns a 0.3% Mythic into ~0.9% rather than breaking the table.
 function Creatures.GetRarityWeights(ctx: RarityRollContext): { [Rarity]: number }
 	local luck = math.max(ctx.luck, 0.1)
+	local floorOrder = if ctx.minRarity then Rarities.Get(ctx.minRarity).order else 0
+	local tilt = 1
+	if ctx.floorTilt and ctx.floorTilt > 0 then
+		tilt = math.clamp(math.pow(luck, ctx.floorTilt), 1, Creatures.Floor.TiltCap)
+	end
 	local weights: { [Rarity]: number } = {}
 	for _, rarity: Rarity in Rarities.Order do
 		local info = Rarities.Info[rarity]
-		local weight = info.dropWeight * math.pow(luck, info.luckScaling)
-		if ctx.rarityMultipliers and ctx.rarityMultipliers[rarity] then
-			weight *= ctx.rarityMultipliers[rarity]
-		end
-		if ctx.rarePlusBonus and Rarities.IsAtLeast(rarity, "Rare") then
-			weight *= 1 + ctx.rarePlusBonus
+		local weight = 0
+		if info.order >= floorOrder then
+			weight = info.dropWeight * math.pow(luck, info.luckScaling)
+			if ctx.rarityMultipliers and ctx.rarityMultipliers[rarity] then
+				weight *= ctx.rarityMultipliers[rarity]
+			end
+			if ctx.rarePlusBonus and Rarities.IsAtLeast(rarity, "Rare") then
+				weight *= 1 + ctx.rarePlusBonus
+			end
+			if info.order > floorOrder then
+				weight *= tilt
+			end
 		end
 		weights[rarity] = weight
 	end
@@ -535,6 +562,8 @@ export type RollFactors = {
 	indexLuckBonus: number, -- IndexService.GetPermanentLuckBonus (additive)
 	baitLuck: number, -- the bait's luck, or Baits.NoBaitLuck on a bare hook
 	rarityMultipliers: { [Rarity]: number }?, -- the bait's per-tier multipliers
+	minRarity: Rarity?, -- the bait's rarity floor
+	floorTilt: number?, -- the bait's luck tilt above that floor
 	socialLuck: number, -- SocialBonusService.GetLuckMultiplier
 	liveLuck: number, -- LiveConfigService.GetLuckMultiplier
 	pondRarePlusBonus: number, -- pond aura Rare+ bonus (additive)
@@ -552,6 +581,8 @@ function Creatures.ComposeRollContext(factors: RollFactors): RarityRollContext
 			* factors.liveLuck,
 		rarityMultipliers = factors.rarityMultipliers,
 		rarePlusBonus = factors.pondRarePlusBonus + factors.weatherRarePlusBonus,
+		minRarity = factors.minRarity,
+		floorTilt = factors.floorTilt,
 	}
 end
 

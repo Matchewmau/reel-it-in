@@ -12,9 +12,15 @@
 --   * a reset wipes Gold, slots (back to 3) and every creature; rods, stars, pity,
 --     Gold pulls bought, discovered species and the Mutation Index carry over, as in
 --     PrestigeService
---   * Pearls go into Rising Tide and Appraiser's Favour, cheapest level first: the two
---     upgrades this model can see (offline pay and the reel zone are not modelled, so
---     the run-2 speed-up here is the most Pearls can buy for active play)
+--   * Pearls go into Rising Tide, Appraiser's Favour and the Tidekeeper's Exchange items
+--     that speed a run up (Seed Purse, Deep Foundations), cheapest first
+--     once their Tide shelf is open: the purchases this model can see (offline pay, the
+--     reel zone, the Auto-Appraiser, the finish and the Geode Satchel are not modelled),
+--     so the speed-up here is the most Pearls can buy for active play
+--   * a reset starts with Seed Purse Gold (not counted as earned) and keeps Deep
+--     Foundations slots, as PrestigeService does; Keepsake Tank fish are trophies that
+--     earn nothing, so they are left out (first pass kept them earning: runs 4-6 fell to
+--     24-36 min)
 --   * a control row runs the same resets with the Pearls never spent, to show how much
 --     of the speed-up comes from kept rods and Index Luck rather than from Pearls
 -- Like longhorizon, it leaves out quests, dailies, Index Gold, bait and offline pay.
@@ -159,25 +165,40 @@ local function simulatePlayer(rng: any, resets: number, waitSeconds: number, spe
 		if not spendPearls then
 			return
 		end
+		-- Keepsakes are trophies (no income), so they are not a speed purchase here.
+		local speedKinds = { SeedPurse = true, Foundations = true }
 		while true do
-			local pickId, pickCost = nil, math.huge
+			local pickId, pickCost, pickShop = nil, math.huge, false
 			for _, id in { "RisingTide", "AppraisersFavour" } do
 				local def = Prestige.GetUpgrade(id)
 				local cost = def and Prestige.UpgradeCost(def, Prestige.GetUpgradeLevel(prestige, id))
 				if cost and cost < pickCost then
-					pickId, pickCost = id, cost
+					pickId, pickCost, pickShop = id, cost, false
+				end
+			end
+			for _, def in Prestige.Shop do
+				if speedKinds[def.kind] and prestige.level >= def.tideLevel then
+					local cost = Prestige.ShopCost(def, Prestige.GetShopLevel(prestige, def.id))
+					if cost and cost < pickCost then
+						pickId, pickCost, pickShop = def.id, cost, true
+					end
 				end
 			end
 			if not pickId or pickCost > prestige.currency then
 				return
 			end
 			prestige.currency -= pickCost
-			prestige.upgrades[pickId] = (prestige.upgrades[pickId] or 0) + 1
+			if pickShop then
+				prestige.shop[pickId] = (prestige.shop[pickId] or 0) + 1
+			else
+				prestige.upgrades[pickId] = (prestige.upgrades[pickId] or 0) + 1
+			end
 		end
 	end
 
 	for _ = 1, resets + 1 do
-		local gold, slots = 0, PondConfig.FreeSlots
+		-- Seed Purse Gold is not earned (no Pearls back); kept slots and keepsakes as the server.
+		local gold, slots = Prestige.StartingGold(prestige), PondConfig.FreeSlots + Prestige.KeptSlots(prestige)
 		local pond: { any } = {}
 		local income = 0
 		local combo = 0
@@ -223,7 +244,7 @@ local function simulatePlayer(rng: any, resets: number, waitSeconds: number, spe
 					local ratio, colossal = Creatures.RollWeightRatio(rng, rodStats.weight)
 					if rng:NextNumber() < 0.3 then
 						combo = ReelMastery.NextCombo(combo)
-						ratio = ReelMastery.ApplyPerfectRatio(ratio, colossal, ReelMastery.PerfectBonus(combo, false))
+						ratio = ReelMastery.ApplyPerfectRatio(ratio, colossal, ReelMastery.PerfectBonus(combo))
 					else
 						combo = 0
 					end
@@ -465,6 +486,139 @@ local function run(options: { players: number, resets: number, wait: number }?):
 		"TideReset and PrestigeUpgrade are GameEvents names",
 		GameEvents.NAMES.TideReset == true and GameEvents.NAMES.PrestigeUpgrade == true
 	)
+
+	-- Tidekeeper's Exchange (Prestige.Shop).
+	do
+		local Baits = requireNode(shared.Config.Baits)
+		local Monetization = requireNode(shared.Config.Monetization)
+		local allowedKinds = {
+			Keepsake = true,
+			SeedPurse = true,
+			Foundations = true,
+			AutoAppraiser = true,
+			Finish = true,
+			Exchange = true,
+		}
+		local idsOk, kindsOk, costsOk, shelvesOk, refsOk = true, true, true, true, true
+		local seen, kindSeen = {}, {}
+		for _, def in Prestige.Shop do
+			if seen[def.id] or Prestige.GetUpgrade(def.id) then
+				idsOk = false
+			end
+			seen[def.id] = true
+			-- One item per kind (Prestige.ShopValue reads the first of a kind).
+			if not allowedKinds[def.kind] or kindSeen[def.kind] then
+				kindsOk = false
+			end
+			kindSeen[def.kind] = true
+			local last = 0
+			for _, cost in def.costs do
+				if cost < 1 or cost < last or cost ~= math.floor(cost) then
+					costsOk = false
+				end
+				last = cost
+			end
+			if def.tideLevel < 1 then
+				shelvesOk = false
+			end
+			for baitId in def.baits or {} do
+				if not Baits.Get(baitId) then
+					refsOk = false
+				end
+			end
+			if def.rodSkin and not Monetization.GetRodSkin(def.rodSkin) then
+				refsOk = false
+			end
+		end
+		check("Exchange ids are unique and not upgrade ids", idsOk)
+		check("Exchange items are only keep / head-start / automation / cosmetic / bait kinds, one each", kindsOk)
+		check("Exchange costs are whole Pearls and never fall", costsOk)
+		check("every Exchange shelf needs at least Tide 1 (Pearls only exist after a reset)", shelvesOk)
+		check("Exchange baits and rod finish exist", refsOk)
+		-- Pearl items never sold for Robux: no Robux item grants an Exchange finish.
+		local robuxFinish = false
+		for _, item in Monetization.Items do
+			for _, def in Prestige.Shop do
+				if def.rodSkin and item.grants.rodSkin == def.rodSkin then
+					robuxFinish = true
+				end
+			end
+		end
+		check("no Robux item grants the Pearl-earned rod finish", not robuxFinish)
+		-- Auto-Appraiser never reaches Rare.
+		local appraiserTier = 0
+		for _, def in Prestige.Shop do
+			if def.kind == "AutoAppraiser" then
+				for _, value in def.values do
+					appraiserTier = math.max(appraiserTier, value)
+				end
+			end
+		end
+		check(
+			"the Auto-Appraiser sells at most Uncommons",
+			appraiserTier < Rarities.Info.Rare.order,
+			tostring(appraiserTier)
+		)
+		check(
+			"kept slots never reach the requirement (a run still buys the expensive slots)",
+			PondConfig.FreeSlots + Prestige.KeptSlots({ shop = { DeepFoundations = 99 } })
+				< Prestige.Requirement.GoldSlots - 2
+		)
+		-- Keepsake pick: best income first, deterministic on ties.
+		local creatures = {
+			a = {
+				uid = "a",
+				speciesId = Creatures.List[1].id,
+				weight = 1,
+				mutation = "Normal",
+				colossal = false,
+				caughtAt = 5,
+			},
+			b = {
+				uid = "b",
+				speciesId = Creatures.List[1].id,
+				weight = 1,
+				mutation = "Normal",
+				colossal = false,
+				caughtAt = 3,
+			},
+			c = {
+				uid = "c",
+				speciesId = Creatures.List[#Creatures.List].id,
+				weight = 400,
+				mutation = "Normal",
+				colossal = false,
+				caughtAt = 9,
+			},
+		}
+		local kept = Prestige.PickKeepsakes(creatures :: any, 2)
+		check(
+			"Keepsake Tank keeps the best income first, oldest catch on a tie",
+			#kept == 2 and kept[1].uid == "c" and kept[2].uid == "b"
+		)
+		-- Saves: old prestige tables gain an empty shop; bad shop data is repaired.
+		local repaired = Prestige.Sanitize({
+			level = 1,
+			currency = 3,
+			lifetimeSinceReset = 0,
+			upgrades = {},
+			shop = { KeepsakeTank = 99, Nope = 2, GeodeSatchel = 7.6 },
+			toggles = { AutoAppraiser = false, SeedPurse = false },
+		}, 0)
+		check(
+			"migration: Exchange levels clamp, unknown items drop, toggles only on toggle items",
+			repaired.shop.KeepsakeTank == 3
+				and repaired.shop.Nope == nil
+				and repaired.shop.GeodeSatchel == 7
+				and repaired.toggles.AutoAppraiser == false
+				and repaired.toggles.SeedPurse == nil
+		)
+		local fresh = Prestige.Sanitize({ level = 0, currency = 0, lifetimeSinceReset = 0, upgrades = {} }, 0)
+		check(
+			"migration: a save from before the Exchange gets an empty shop",
+			next(fresh.shop) == nil and next(fresh.toggles) == nil
+		)
+	end
 
 	-- 2. Multi-run simulation ---------------------------------------------------------------------
 	print(

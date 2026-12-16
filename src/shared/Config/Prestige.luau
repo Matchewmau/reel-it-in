@@ -19,6 +19,7 @@
 
 local Types = require(script.Parent.Parent.Types)
 local PondConfig = require(script.Parent.PondConfig)
+local Creatures = require(script.Parent.Creatures)
 
 type PrestigeState = Types.PrestigeState
 type CreatureInstance = Types.CreatureInstance
@@ -82,7 +83,7 @@ Prestige.ResetCooldownSeconds = 5
 -- Third biome ----------------------------------------------------------------------------
 -- Tide level needed to fish in (and fast-travel to) a biome / Travel destination. Keys are
 -- biome ids, which are also Travel destination ids. String-keyed so the gate compiles before
--- "Thermal" (the hot springs, plan 3.2) joins Types.Biome. Unlisted ids are always open.
+-- "Thermal" (the Ember Grotto, plan 3.2) joins Types.Biome. Unlisted ids are always open.
 Prestige.BiomeUnlocks = {
 	Thermal = 1,
 } :: { [string]: number }
@@ -154,6 +155,124 @@ for _, def in Prestige.Upgrades do
 	upgradesById[def.id] = def
 end
 
+-- The Tidekeeper's Exchange (second Pearl shop) --------------------------------------------
+-- The upgrades above are four flat multipliers; on their own every reset buys "the same, a
+-- bit faster", which is the complaint players have about thin prestige layers (research:
+-- reports/Volcanic vents and prestige shop.md). The Exchange sells the other kinds of
+-- permanent progress long-lived idle and Roblox games use, each a different category:
+--   Keep       Keepsake Tank: your best fish survive the tide (Grow a Garden / Cookie
+--              Clicker "permanent slot" pattern: a reset stops feeling like total loss)
+--   Head start Seed Purse: start each run with Gold (Cookie Clicker Starter Kit)
+--              Deep Foundations: pond slots 4-5 are kept (Grow a Garden's capacity shop)
+--   Automation Auto-Appraiser: plain repeat catches sell themselves (Antimatter Dimensions
+--              autobuyers, Pet Simulator 99 Auto Hatch)
+--   Cosmetic   Pearlescent rod finish: status only, never sold for Robux
+--   Sink       Geode Satchel: spare Pearls become Ember Grotto bait, so Pearls never pile up
+--              unused (Trimps' uncapped soak line), without touching any capped stat
+-- Shelves open by Tide level (Realm Grinder / Pet Simulator 99 rebirth milestones), so a
+-- second and third reset each bring something new rather than only bigger numbers.
+-- Fairness (Economy Designer + Experience Designer rules): nothing here changes Luck,
+-- rarity, weight or mutation odds, and Pearls are never sold for Robux.
+-- Prices are sized to a reset's ~21-27 Pearls (tools/sim/prestige.luau): every reset can
+-- buy at least one Exchange level or two upgrade levels, so each one is a choice.
+export type ShopKind = "Keepsake" | "SeedPurse" | "Foundations" | "AutoAppraiser" | "Finish" | "Exchange"
+
+export type ShopItemDef = {
+	id: string,
+	name: string,
+	kind: ShopKind,
+	description: string, -- what the item does, in plain words
+	tideLevel: number, -- shelf: the Tide level needed to buy it
+	costs: { number }, -- Pearls for level 1, 2, ...; a repeatable item uses costs[1] every time
+	values: { number }, -- what each level gives (fish kept, Gold, slots kept, rarity tier)
+	repeatable: boolean?, -- Exchange: buy any number of times
+	baits: { [string]: number }?, -- Exchange: baits granted per purchase
+	rodSkin: string?, -- Finish: the Monetization.RodSkins id it unlocks
+	toggle: boolean?, -- the player can switch it off (Auto-Appraiser)
+}
+
+Prestige.Shop = {
+	{
+		id = "KeepsakeTank",
+		name = "Keepsake Tank",
+		kind = "Keepsake",
+		description = "Your most valuable fish survive a Tide Reset as trophies",
+		-- 1 / 2 / 3 fish (by pond income), kept in the backpack as locked trophies that earn
+		-- nothing and can't be placed or sold. A reset no longer deletes the Mythic you are
+		-- proud of. They keep the collection, not the run: first pass put kept fish back in
+		-- the pond, and the sim showed them carrying most of a run's income (runs 4-6 at
+		-- 24-36 min vs 55-65 min without; the 30 min floor was missed).
+		tideLevel = 1,
+		costs = { 6, 15, 35 },
+		values = { 1, 2, 3 },
+	},
+	{
+		id = "SeedPurse",
+		name = "Seed Purse",
+		kind = "SeedPurse",
+		description = "Start every run with Gold",
+		-- 20k, 60k (most of slot 4), 150k (slot 4 and a pull). Not counted as earned, so it
+		-- never pays Pearls back (DataService.AddGold's countsAsEarned). First pass was
+		-- 25k / 100k / 400k: with Deep Foundations it put runs 5-6 at ~31 min, at the floor.
+		tideLevel = 1,
+		costs = { 5, 12, 30 },
+		values = { 20_000, 60_000, 150_000 },
+	},
+	{
+		id = "AutoAppraiser",
+		name = "Auto-Appraiser",
+		kind = "AutoAppraiser",
+		description = "Plain repeat catches sell themselves when they land",
+		-- Level 1 Commons, level 2 Commons and Uncommons. Only species you have already
+		-- discovered, never a mutation, Colossal or locked catch, so nothing new or rare is
+		-- ever sold. It pays the Appraiser price (with Appraiser's Favour).
+		tideLevel = 1,
+		costs = { 8, 20 },
+		values = { 1, 2 }, -- highest Rarities.Info[...].order sold
+		toggle = true,
+	},
+	{
+		id = "PearlescentFinish",
+		name = "Pearlescent Finish",
+		kind = "Finish",
+		description = "A pearl-white rod finish with a sea-green shimmer",
+		tideLevel = 2,
+		costs = { 30 },
+		values = { 1 },
+		rodSkin = "Pearlescent",
+	},
+	{
+		id = "DeepFoundations",
+		name = "Deep Foundations",
+		kind = "Foundations",
+		description = "Gold pond slots you keep through a Tide Reset",
+		-- Slot 4 (75k), then slot 5 (375k). The requirement is still all 8 Gold slots, so a
+		-- run must still buy slots 6-8 (3.42M, 32.5M, 257M: the real wall) every time.
+		tideLevel = 3,
+		costs = { 30, 90 }, -- first pass 25 / 60 (see Seed Purse)
+		values = { 1, 2 },
+	},
+	{
+		id = "GeodeSatchel",
+		name = "Geode Satchel",
+		kind = "Exchange",
+		description = "5 Mineral Geodes and 10 Vent Shrimp for the Ember Grotto",
+		-- 2 Pearls for 75k Gold worth of counter bait: a soak for spare Pearls, priced so it
+		-- never beats an upgrade level while one is open.
+		tideLevel = 1,
+		costs = { 2 },
+		values = { 1 },
+		repeatable = true,
+		baits = { MineralGeode = 5, VentShrimp = 10 },
+	},
+} :: { ShopItemDef }
+
+local shopById: { [string]: ShopItemDef } = {}
+for _, def in Prestige.Shop do
+	assert(#def.costs >= 1 and (def.repeatable == true or #def.costs == #def.values), `Prestige.Shop {def.id}`)
+	shopById[def.id] = def
+end
+
 -- State ------------------------------------------------------------------------------------
 
 function Prestige.Default(): PrestigeState
@@ -162,6 +281,8 @@ function Prestige.Default(): PrestigeState
 		currency = 0,
 		lifetimeSinceReset = 0,
 		upgrades = {},
+		shop = {},
+		toggles = {},
 		totalCurrencyEarned = 0,
 		lastResetAt = 0,
 	}
@@ -201,6 +322,34 @@ function Prestige.Sanitize(raw: any, lifetimeFallback: number): PrestigeState
 		end
 	end
 	raw.upgrades = upgrades
+	-- Exchange levels (saves from before the Exchange have none). Repeatable items keep a
+	-- purchase count, unclamped; the others clamp to their last level.
+	local shop: { [string]: number } = {}
+	if type(raw.shop) == "table" then
+		for id, value in raw.shop do
+			local def = if type(id) == "string" then shopById[id] else nil
+			if def then
+				local level = math.floor(cleanNumber(value, 0))
+				if def.repeatable ~= true then
+					level = math.min(level, #def.costs)
+				end
+				if level > 0 then
+					shop[id] = level
+				end
+			end
+		end
+	end
+	raw.shop = shop
+	local toggles: { [string]: boolean } = {}
+	if type(raw.toggles) == "table" then
+		for id, value in raw.toggles do
+			local def = if type(id) == "string" then shopById[id] else nil
+			if def and def.toggle == true and type(value) == "boolean" then
+				toggles[id] = value
+			end
+		end
+	end
+	raw.toggles = toggles
 	return raw :: PrestigeState
 end
 
@@ -275,6 +424,113 @@ end
 -- runs, is applied on top by the server).
 function Prestige.SellValue(state: { upgrades: { [string]: number } }?, creature: CreatureInstance): number
 	return math.max(1, math.floor(PondConfig.SellValue(creature) * Prestige.GetMultiplier(state, "SellPrice")))
+end
+
+-- Exchange ------------------------------------------------------------------------------------
+
+type ShopState = { shop: { [string]: number }, toggles: { [string]: boolean }? }
+
+function Prestige.GetShopItem(id: string): ShopItemDef?
+	return shopById[id]
+end
+
+-- Levels owned (a repeatable item: times bought).
+function Prestige.GetShopLevel(state: ShopState?, id: string): number
+	return if state and state.shop then (state.shop[id] or 0) else 0
+end
+
+-- Pearl price of the next purchase of `def` for a player who owns `level`; nil when maxed.
+function Prestige.ShopCost(def: ShopItemDef, level: number): number?
+	if def.repeatable == true then
+		return def.costs[1]
+	end
+	return def.costs[level + 1]
+end
+
+-- What the owned level of an item of `kind` gives (0 = none). One item per kind.
+function Prestige.ShopValue(state: ShopState?, kind: ShopKind): number
+	for _, def in Prestige.Shop do
+		if def.kind == kind then
+			local level = Prestige.GetShopLevel(state, def.id)
+			return if level > 0 then def.values[math.min(level, #def.values)] or 0 else 0
+		end
+	end
+	return 0
+end
+
+-- Whether a toggle item is switched on (owned and not switched off; on by default).
+function Prestige.IsToggleOn(state: ShopState?, id: string): boolean
+	if Prestige.GetShopLevel(state, id) <= 0 then
+		return false
+	end
+	local toggles = if state then state.toggles else nil
+	return not (toggles and toggles[id] == false)
+end
+
+-- Fish kept, starting Gold and Gold slots kept by a Tide Reset.
+function Prestige.KeptFish(state: ShopState?): number
+	return Prestige.ShopValue(state, "Keepsake")
+end
+
+function Prestige.StartingGold(state: ShopState?): number
+	return Prestige.ShopValue(state, "SeedPurse")
+end
+
+function Prestige.KeptSlots(state: ShopState?): number
+	return math.min(Prestige.ShopValue(state, "Foundations"), PondConfig.MaxGoldSlots - PondConfig.FreeSlots)
+end
+
+-- The `count` creatures a Keepsake Tank keeps, best first: highest pond income, then
+-- weight, then the oldest catch, then uid (a total order, so the Tide page preview always
+-- names the fish the server keeps). Any fish counts, slotted or not, locked or not.
+-- Kept fish are trophies (Types.CreatureInstance.keepsake): never in a pond, so their auras
+-- (Lure Light touches catch odds) never apply, and Pearls never buy odds.
+function Prestige.PickKeepsakes(creatures: { [string]: CreatureInstance }, count: number): { CreatureInstance }
+	local list: { CreatureInstance } = {}
+	if count <= 0 then
+		return list
+	end
+	for _, creature in creatures do
+		table.insert(list, creature)
+	end
+	table.sort(list, function(a: CreatureInstance, b: CreatureInstance): boolean
+		local ia, ib = Creatures.BaseIncome(a), Creatures.BaseIncome(b)
+		if ia ~= ib then
+			return ia > ib
+		end
+		if a.weight ~= b.weight then
+			return a.weight > b.weight
+		end
+		if a.caughtAt ~= b.caughtAt then
+			return a.caughtAt < b.caughtAt
+		end
+		return a.uid < b.uid
+	end)
+	local kept: { CreatureInstance } = {}
+	for index = 1, math.min(count, #list) do
+		table.insert(kept, list[index])
+	end
+	return kept
+end
+
+-- Highest Rarities order the Auto-Appraiser sells (0 = off or not owned).
+function Prestige.AutoAppraiseTier(state: ShopState?): number
+	for _, def in Prestige.Shop do
+		if def.kind == "AutoAppraiser" then
+			return if Prestige.IsToggleOn(state, def.id) then Prestige.ShopValue(state, "AutoAppraiser") else 0
+		end
+	end
+	return 0
+end
+
+-- Whether owning the Exchange's finish entitles the player to `skinId`.
+function Prestige.OwnsRodSkin(state: ShopState?, skinId: string): boolean
+	for _, def in Prestige.Shop do
+		if def.rodSkin == skinId and Prestige.GetShopLevel(state, def.id) > 0 then
+			return true
+		end
+	end
+	return false
 end
 
 -- Third biome gate ---------------------------------------------------------------------------

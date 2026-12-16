@@ -22,6 +22,7 @@ local Shared = ReplicatedStorage.Shared
 local Net = require(Shared.Net)
 local Admin = require(Shared.Config.Admin)
 local Creatures = require(Shared.Config.Creatures)
+local Baits = require(Shared.Config.Baits)
 local Mutations = require(Shared.Config.Mutations)
 local Format = require(Shared.Util.Format)
 
@@ -31,7 +32,7 @@ local AdminService = {}
 
 type Built = { command: string, options: { [string]: any }, describe: string }
 
-local HELP = "Admin: gold <amount> | fish <species> [weight x] [mutation] [slot] | slots <n> | clearpond"
+local HELP = "Admin: gold <amount> | fish <species> [weight x] [mutation] [slot] | bait <id> [amount] | slots <n> | clearpond"
 	.. " | weather <Clear/Rain/Storm> [seconds] | clock <hour> | tide <level> [pearls] | offline <gold>."
 	.. " Add @name to target another player. Amounts take k / m / b / t."
 
@@ -82,6 +83,10 @@ end
 local speciesIds: { string } = {}
 for _, species in Creatures.List do
 	table.insert(speciesIds, species.id)
+end
+local baitIds: { string } = {}
+for _, baitId in Baits.DisplayOrder do
+	table.insert(baitIds, baitId)
 end
 local mutationIds: { string } = {}
 for id in Mutations.Defs do
@@ -138,6 +143,19 @@ local function build(sub: string, args: { string }): (Built?, string?)
 			command = "GrantCreature",
 			options = { speciesId = speciesId, ratio = ratio, mutation = mutation, slot = slot },
 			describe = `{label} ({ratio}x, {mutation})` .. (if slot then ` in slot {slot}` else ""),
+		},
+			nil
+	elseif sub == "bait" then
+		local baitId = matchId(args[1], baitIds)
+		if not baitId then
+			return nil, `Usage: bait <id> [amount]. Baits: {table.concat(baitIds, ", ")}`
+		end
+		local amount = parseNumber(args[2]) or 5
+		local def = Baits.Get(baitId)
+		return {
+			command = "GrantBait",
+			options = { baitId = baitId, amount = amount },
+			describe = `{amount} x {if def then def.name else baitId}`,
 		},
 			nil
 	elseif sub == "slots" then

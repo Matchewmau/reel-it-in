@@ -43,8 +43,8 @@ Travel.Destinations = {
 		-- Opened by a Tide Reset: the server refuses the trip (reason BiomeLocked) until
 		-- then, and every travel button shows the server's message as-is.
 		id = "Thermal",
-		name = "The Hot Springs",
-		description = "Steaming mineral pools in the north-west of the Basin. Use Vent Shrimp or Mineral Geodes.",
+		name = "The Ember Grotto",
+		description = "A volcanic-vent cave in the north-west cliff. Use Vent Shrimp or Mineral Geodes.",
 	},
 } :: { Destination }
 

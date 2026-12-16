@@ -25,6 +25,7 @@ local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
 local DailyRewards = require(Shared.Config.DailyRewards) -- Phase 2.6
 local Prestige = require(Shared.Config.Prestige) -- Phase 3.1
+local Audio = require(Shared.Config.Audio) -- settings slider defaults
 
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 
@@ -76,15 +77,13 @@ local BOOLEAN_SETTING_KEYS: { [string]: boolean } = {
 	waypointBeam = true,
 	rareBanners = true,
 	lowVfx = true,
-	-- Phase 2.2
-	reelAssist = true,
 }
 
 local function defaultSettings(): PlayerSettings
 	return {
-		masterVolume = 0.8,
-		sfxVolume = 1.0,
-		ambienceVolume = 1.0,
+		masterVolume = Audio.DefaultVolumes.master,
+		sfxVolume = Audio.DefaultVolumes.sfx,
+		ambienceVolume = Audio.DefaultVolumes.musicAmbience,
 		sfxEnabled = true,
 		ambienceEnabled = true,
 		reducedMotion = false,
@@ -92,8 +91,6 @@ local function defaultSettings(): PlayerSettings
 		waypointBeam = true,
 		rareBanners = true,
 		lowVfx = false,
-		-- Phase 2.2
-		reelAssist = false, -- opt-in (Config/ReelMastery.Assist)
 	}
 end
 
@@ -130,6 +127,7 @@ local function defaultProfile(): Profile
 		cosmetics = { rodSkin = "" },
 		club = { lastBaitDay = 0 },
 		lastOffline = { gold = 0, at = 0, doubled = false },
+		merchant = { rotationId = 0, bought = 0 },
 	}
 end
 
@@ -214,6 +212,22 @@ local function reconcile(profile: Profile)
 			notify.promptedAt = 0
 		end
 	end
+	-- Bait Merchant purchase record (chase-bait stock cap): repair field by field.
+	do
+		local merchant: any = target.merchant
+		if type(merchant) ~= "table" then
+			merchant = {}
+			target.merchant = merchant
+		end
+		if type(merchant.rotationId) ~= "number" or merchant.rotationId ~= merchant.rotationId then
+			merchant.rotationId = 0
+		end
+		if type(merchant.bought) ~= "number" or merchant.bought ~= merchant.bought then
+			merchant.bought = 0
+		end
+		merchant.rotationId = math.max(0, math.floor(merchant.rotationId))
+		merchant.bought = math.max(0, math.floor(merchant.bought))
+	end
 	-- Phase 3.3: repair the monetization tables field by field.
 	do
 		local cosmetics: any = target.cosmetics
@@ -253,6 +267,8 @@ local function reconcile(profile: Profile)
 			currentSettings[key] = fallbackSettings[key]
 		end
 	end
+	-- The Reel Assist setting was removed on 2026-12-15; drop it from older saves.
+	currentSettings.reelAssist = nil
 
 	-- Seed Fish Index stats from existing discovered species and owned creatures
 	-- so players upgrading from older saves retain their bestiary history.

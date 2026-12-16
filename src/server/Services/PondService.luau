@@ -13,6 +13,7 @@ local Types = require(Shared.Types)
 local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
 local Creatures = require(Shared.Config.Creatures)
+local Rarities = require(Shared.Config.Rarities)
 local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
@@ -311,6 +312,32 @@ function PondService.AutoSellOverflow(player: Player, newUid: string): AutoSale?
 	return { uid = pick.uid, speciesId = pick.speciesId, gold = paid }
 end
 
+-- Tidekeeper's Exchange Auto-Appraiser: sells a fresh catch on landing when it is a plain
+-- repeat of a low tier (Prestige.AutoAppraiseTier: Common, or Common + Uncommon). Never a
+-- new species, a mutation, a Colossal or a locked fish. Called by FishingService before the
+-- Catch event (like AutoSellOverflow), and paid like a sale at the Appraiser. Returns the
+-- same shape as AutoSellOverflow, or nil when it kept the fish.
+function PondService.AutoAppraise(player: Player, creature: Types.CreatureInstance, isNew: boolean): { [string]: any }?
+	local profile = DataService.Get(player)
+	if not profile or isNew or creature.locked == true or creature.colossal or creature.mutation ~= "Normal" then
+		return nil
+	end
+	local tier = Prestige.AutoAppraiseTier(profile.prestige)
+	local species = Creatures.Get(creature.speciesId)
+	if tier <= 0 or not species or Rarities.Info[species.rarity].order > tier then
+		return nil
+	end
+	if not profile.creatures[creature.uid] or findSlotOf(profile, creature.uid) then
+		return nil
+	end
+	profile.creatures[creature.uid] = nil
+	local paid = LiveConfigService.ScaleGold(Prestige.SellValue(profile.prestige, creature))
+	DataService.AddGold(player, paid)
+	DataService.MarkDirty(player)
+	GameEvents.Fire(player, "AutoSell", 1, { gold = paid, speciesId = creature.speciesId, source = "AutoAppraiser" })
+	return { uid = creature.uid, speciesId = creature.speciesId, gold = paid, appraiser = true }
+end
+
 -- Aura ticks ----------------------------------------------------------------------
 
 local function tickAuras(player: Player, state: State, profile: Profile, now: number)
@@ -375,6 +402,9 @@ local function handlePlace(player: Player, uid: any, slot: any): { [string]: any
 	if not profile.creatures[uid] then
 		return fail("You don't own that creature.")
 	end
+	if profile.creatures[uid].keepsake == true then
+		return fail("Keepsakes are trophies: show them off, they don't go in the pond.")
+	end
 	if slot < 1 or slot > PondService.GetMaxSlots(player) then
 		return fail("That slot is locked.")
 	end
@@ -438,7 +468,9 @@ local function handleEquipBestPond(player: Player): { [string]: any }
 	local maxSlots = PondService.GetMaxSlots(player)
 	local all: { CreatureInstance } = {}
 	for _, creature in profile.creatures do
-		table.insert(all, creature)
+		if creature.keepsake ~= true then
+			table.insert(all, creature)
+		end
 	end
 
 	table.sort(all, function(a: CreatureInstance, b: CreatureInstance): boolean
@@ -539,6 +571,9 @@ local function handleToggleLock(player: Player, uid: any): { [string]: any }
 		return fail("You don't own that creature.")
 	end
 
+	if creature.keepsake == true then
+		return fail("Keepsakes stay locked.")
+	end
 	local nextLocked = not (creature.locked == true)
 	creature.locked = if nextLocked then true else nil
 	DataService.MarkDirty(player)

@@ -7,9 +7,15 @@
 	fishing spot. The Player Hub and market sit in the middle. Three sunken
 	ponds line each side (P1-P3 east, P4-P6 west), each joined to the hub by a
 	straight boardwalk and to its neighbours by a circulation loop.
-	North-west, between Pond 4 and The Falls, the Hot Springs (v4, plan 3.2):
-	three terraced mineral pools (the Thermal fishing water) on a travertine
-	ledge, reached by a boardwalk that leaves the circulation loop.
+	North-west, between Pond 4 and The Falls, the Ember Grotto (v5; replaces the
+	v4 open-air Hot Springs): a volcanic-vent cave carved into the cliff ring.
+	A basalt-column mouth (Fingal's Cave) opens on a single high chamber with a
+	roof-collapse skylight, three teal vent pools (the Thermal fishing water,
+	biome id unchanged) and one landmark straight ahead of the mouth: a black-
+	smoker chimney rising from the main pool. Magma channels glow along the back
+	wall, apart from the water. A boardwalk leaves the circulation loop for the
+	mouth. The Tide 1 gate is drawn by the client (GrottoController puts a local
+	"cooled lava" plug at SealSpot); the server refuses casts and travel anyway.
 
 	HOW TO RUN (edit mode, never during a playtest):
 	  * Studio MCP: pass this whole file to the `execute_luau` tool, or
@@ -38,7 +44,11 @@
 	      ...ProximityPrompt                  attribute Action = "Bless"
 	      .Spawn                              where the owner (and visitors) arrive
 	  Workspace.Map.TravelPoints.<id>         fast-travel markers: Hub, Freshwater, Saltwater, Thermal
-	  Workspace.Map.HotSprings                the pools (Water = fishable), vents and sign;
+	  Workspace.Map.EmberGrotto               the cave (Model, Atomic):
+	      .Interior                           invisible chamber volume ("am I inside the cave")
+	      .SealSpot                           invisible mouth-sized box where the client
+	                                          draws the Tide-gate lava plug
+	      .Vents                              the pools (Water = fishable), chimney, crystals;
 	                                          the client's travel postcard (PlacePreview)
 	  Workspace.Map.Vendors.<Vendor>          ProximityPrompt attribute OpenPanel = HUD tab
 	  Fishable water is CanCollide = false and queryable (the bobber raycast
@@ -48,13 +58,23 @@
 	  Ponds.Pond<n>, FishingZones and TravelPoints are Persistent Models (always on
 	  every client: ~80 parts the HUD, waypoint, audio and pond visuals read from
 	  anywhere on the map); Vendors.<Vendor> are Atomic (prompt, sign and PrimaryPart
-	  arrive together). Everything else streams per part.
-]]
+	  arrive together). EmberGrotto is Atomic too: the shell, its lights and emitters,
+	  Interior and SealSpot arrive together, so the client never sees a cave without a
+	  roof or a plug without its spot; it is a visited place, so it is not Persistent.
+	  Its fishing zone and travel point stay in the Persistent FishingZones /
+	  TravelPoints models. Everything else streams per part.
+
+	The grotto's floor and apron sit 0.3 studs above the basin (the pond-rim height):
+	a step nobody notices, and no coplanar faces where the rotated cave floor
+	overlaps the axis-aligned grass tiles. Walls and the roof collide and are opaque
+	(they stop the camera); everything small inside is non-colliding.]]
 
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
 local Workspace = game:GetService("Workspace")
 
-local VERSION = 4 -- v3 -> v4: the Hot Springs (Thermal zone, travel point, boardwalk)
+-- v3 -> v4: the Hot Springs (Thermal zone, travel point, boardwalk)
+-- v4 -> v5: the Ember Grotto replaces the Hot Springs (cave, rotated Thermal zone)
+local VERSION = 5
 
 -- Layout (studs). North is -Z, east is +X. Ground level is y = 0. ---------------------
 local CELL = 4 -- terrain grid size
@@ -85,19 +105,6 @@ local RIVER = {
 	{ 58, 50, 18 },
 	{ 34, 78, 16 },
 }
--- The Hot Springs (Thermal): pools { x, z, radius } inside a travertine rim, and the
--- loop angle its boardwalk leaves from. Clear of Pond 4's rim (x <= -82, z >= -142 is
--- its corner), The Falls zone (x >= -33 with padding) and the cliff ledges (r < 226).
-local SPRINGS = {
-	pools = {
-		{ x = -64, z = -180, radius = 16 }, -- main pool
-		{ x = -88, z = -158, radius = 9 }, -- upper terrace
-		{ x = -50, z = -204, radius = 8 }, -- lower terrace
-	},
-	rim = 4, -- travertine ledge round each pool (walkable, like a pond rim)
-	loopAngle = 250, -- where the boardwalk leaves the circulation loop
-	waterColor = Color3.fromRGB(96, 214, 206),
-}
 local RIVER_BED_Y = -2.5
 local RIVER_SURFACE_Y = -1.2
 local RAIL_HEIGHT = 3.2
@@ -105,6 +112,42 @@ local RAIL_PIECE = 14
 local BARRIER_HEIGHT = 14 -- invisible wall above the deck (jump height is ~7.2)
 local ABYSS_RAIL = ABYSS.radius + 3.5 -- outside the stair-stepped edge of the hole
 local CLIFF = { segments = 44, thickness = 44, height = 78, variance = 16 }
+-- The Ember Grotto (Thermal), laid out in its own frame: local -Z faces the hub (the
+-- mouth side), +X is the Pond 4 side, y = 0 is the basin floor. The axis runs through
+-- cliff segment 30 (245.45 deg), so segments 28 and 32 butt into the side walls
+-- symmetrically (their corners land ~4 studs inside a wall) and 29-31, which cross the
+-- chamber, are left out. Measured clearances: front-west corner ~26 studs from Pond 4's
+-- rim, front-east corner ~14 studs from the Falls shelves, Thermal zone (+6) ~18 studs off
+-- the Falls zone (+6). Centre r 270 rather than 258: the face then stands 22 studs proud
+-- of the cliff instead of 34 and the chamber sits mostly behind the ring.
+local GROTTO = {
+	segment = 30, -- cliff segment the cave axis runs through
+	radius = 270, -- hub to chamber centre
+	halfX = 42, -- chamber half-width (local X)
+	halfZ = 40, -- chamber half-depth (local Z)
+	wall = 18, -- shell thickness: front, sides and back
+	lining = 1.5, -- basalt facing on every inner wall and the mouth tunnel
+	floorY = 0.3, -- top of the cave floor and apron (pond-rim height, see the header)
+	roofY = 46, -- underside of the roof: headroom for the third-person camera
+	topY = CLIFF.height - 1.5, -- top of the shell, under the lowest cliff top (no coplanar caps)
+	apron = 8, -- rock shelf in front of the face, over the stepped grass edge
+	mouth = { width = 28, height = 30 }, -- opening in the front wall (linings make it 25 x 28.5)
+	skylight = { x = -4, z = 12, half = 9 }, -- roof-collapse hole over the main pool and chimney
+	shaftTilt = 12, -- degrees: the light shaft leans toward the mouth so it lands on the pool
+	plug = { z = -49, depth = 4 }, -- SealSpot, mid-tunnel (the front wall spans z -58..-40)
+	columnRadius = 2.25, -- basalt columns; one size, reused
+	faceColumns = { 46, 40, 34, 27, 19 }, -- heights stepping down either side of the mouth
+	pools = { -- local x, z, water radius
+		{ x = 0, z = 10, radius = 14 }, -- main pool: the chimney rises from its back half
+		{ x = 25, z = -12, radius = 8 },
+		{ x = -25, z = -2, radius = 8.5 },
+	},
+	curb = { height = 1.2, thickness = 1.6, sides = 10 }, -- raised basalt rim: water reads by shape
+	waterDepth = 0.9, -- surface 0.3 under the curb top
+	chimney = { x = 0, z = 16 }, -- the landmark, dead ahead of the mouth
+	travel = { x = 0, z = -32 }, -- arrival: 8 studs inside the chamber, facing the chimney
+	loopAngle = 250, -- where the boardwalk leaves the circulation loop
+}
 
 local COLOR = {
 	Grass = Color3.fromRGB(104, 172, 88),
@@ -125,10 +168,25 @@ local COLOR = {
 	Foam = Color3.fromRGB(236, 248, 255),
 	Shrine = Color3.fromRGB(120, 230, 255),
 	Sign = Color3.fromRGB(28, 40, 72),
-	Travertine = Color3.fromRGB(232, 212, 172),
-	SpringBed = Color3.fromRGB(196, 150, 96),
-	Sinter = Color3.fromRGB(214, 160, 92),
-	SpringGlow = Color3.fromRGB(120, 255, 226),
+	-- Ember Grotto: dark blue-grey basalt, orange glow, teal water, sulfur yellow, pale
+	-- carbonate. Warm = vents and magma, cool = water, crystals and the way out; no
+	-- meaning rides on red vs green.
+	Basalt = Color3.fromRGB(58, 62, 78),
+	BasaltDark = Color3.fromRGB(40, 44, 58),
+	Sulfide = Color3.fromRGB(36, 36, 44), -- black-smoker chimney
+	SulfideLight = Color3.fromRGB(54, 52, 62),
+	Magma = Color3.fromRGB(236, 84, 18), -- deep orange: lighter Neon oranges bloom to yellow (playtest 2026-12-17)
+	MagmaLight = Color3.fromRGB(255, 140, 64),
+	LavaCrust = Color3.fromRGB(150, 66, 38),
+	VentWater = Color3.fromRGB(52, 176, 206), -- teal-blue: never reads as lava
+	VentGlow = Color3.fromRGB(130, 240, 255),
+	Carbonate = Color3.fromRGB(236, 232, 222),
+	Sulfur = Color3.fromRGB(228, 206, 92),
+	Crystal = Color3.fromRGB(86, 226, 206),
+	CrystalDark = Color3.fromRGB(46, 148, 150),
+	SkyShaft = Color3.fromRGB(214, 230, 255),
+	CoolLight = Color3.fromRGB(184, 208, 255),
+	SignText = Color3.fromRGB(255, 196, 140),
 }
 
 local existing = Workspace:FindFirstChild("Map")
@@ -283,28 +341,63 @@ local function pondAt(x, z, half)
 	return nil
 end
 
--- "pool" inside a hot-spring pool, "rim" on its travertine ledge, else nil.
-local function springAt(x, z)
-	local onRim = false
-	for _, pool in SPRINGS.pools do
-		local d = math.sqrt((x - pool.x) ^ 2 + (z - pool.z) ^ 2)
-		if d < pool.radius then
-			return "pool"
-		elseif d < pool.radius + SPRINGS.rim then
-			onRim = true
+-- The Ember Grotto's frame (see GROTTO): centred on its cliff segment, local -Z at the hub.
+local grottoAngle = GROTTO.segment / CLIFF.segments * 360
+local grottoFrame = CFrame.lookAt(radial(grottoAngle) * GROTTO.radius, Vector3.new(0, 0, 0))
+local grottoOuterX = GROTTO.halfX + GROTTO.wall
+local grottoOuterZ = GROTTO.halfZ + GROTTO.wall
+
+-- Plan-view (x/z) overlap of two boxes, each a level CFrame plus local half-sizes on X
+-- and Z (separating-axis test on the four edge directions).
+local function planCorners(cframe, halfX, halfZ)
+	local corners = {}
+	for _, sign in { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } } do
+		table.insert(corners, cframe * Vector3.new(sign[1] * halfX, 0, sign[2] * halfZ))
+	end
+	return corners
+end
+local function planOverlap(cframeA, halfAX, halfAZ, cframeB, halfBX, halfBZ)
+	local a, b = planCorners(cframeA, halfAX, halfAZ), planCorners(cframeB, halfBX, halfBZ)
+	for _, cframe in { cframeA, cframeB } do
+		for _, axis in
+			{ cframe:VectorToWorldSpace(Vector3.new(1, 0, 0)), cframe:VectorToWorldSpace(Vector3.new(0, 0, 1)) }
+		do
+			local minA, maxA, minB, maxB = math.huge, -math.huge, math.huge, -math.huge
+			for _, p in a do
+				local d = p.X * axis.X + p.Z * axis.Z
+				minA, maxA = math.min(minA, d), math.max(maxA, d)
+			end
+			for _, p in b do
+				local d = p.X * axis.X + p.Z * axis.Z
+				minB, maxB = math.min(minB, d), math.max(maxB, d)
+			end
+			if maxA <= minB or maxB <= minA then
+				return false
+			end
 		end
 	end
-	return if onRim then "rim" else nil
+	return true
 end
 
--- The springs boardwalk: from the circulation loop to the main pool's rim.
-local springsPathFrom = radial(SPRINGS.loopAngle) * LOOP_RADIUS
-local springsPathTo
-do
-	local main = SPRINGS.pools[1]
-	local center = Vector3.new(main.x, 0, main.z)
-	springsPathTo = center + (springsPathFrom - center).Unit * (main.radius + SPRINGS.rim)
+-- Cliff pieces that would stand in the chamber or the mouth are left out of the ring:
+-- the grotto's own shell closes the gap. `halfX`, `halfZ` are the piece's plan half-sizes.
+local grottoMouthCenterZ = -(grottoOuterZ + GROTTO.apron + GROTTO.halfZ) / 2
+local function blocksGrotto(cframe, halfX, halfZ)
+	return planOverlap(cframe, halfX, halfZ, grottoFrame, GROTTO.halfX + 1, GROTTO.halfZ + 1)
+		or planOverlap(
+			cframe,
+			halfX,
+			halfZ,
+			grottoFrame * CFrame.new(0, 0, grottoMouthCenterZ),
+			GROTTO.mouth.width / 2 + 4,
+			(grottoOuterZ + GROTTO.apron - GROTTO.halfZ) / 2
+		)
 end
+
+-- The grotto boardwalk: from the circulation loop to the front of the apron (it runs
+-- 3 studs under the apron, so there is no sliver of grass between them).
+local grottoPathFrom = radial(GROTTO.loopAngle) * LOOP_RADIUS
+local grottoPathTo = grottoFrame * Vector3.new(0, 0, -(grottoOuterZ + GROTTO.apron - 3))
 
 local function abyssDistance(x, z)
 	return math.sqrt((x - ABYSS.x) ^ 2 + (z - ABYSS.z) ^ 2)
@@ -329,7 +422,7 @@ local function onPath(x, z)
 			return true
 		end
 	end
-	if segmentDistance(x, z, springsPathFrom.X, springsPathFrom.Z, springsPathTo.X, springsPathTo.Z) <= half then
+	if segmentDistance(x, z, grottoPathFrom.X, grottoPathFrom.Z, grottoPathTo.X, grottoPathTo.Z) <= half then
 		return true
 	end
 	return segmentDistance(x, z, 0, HUB_RADIUS - 4, 0, ABYSS.z - ABYSS.radius) <= half
@@ -339,7 +432,7 @@ end
 --   "none" outside the basin   "void" the Abyss        "pond" a pond hole
 --   "rim" stone pond surround  "bridge" boardwalk over water
 --   "path" boardwalk on land   "water" river / lagoon  "sand" hub plaza   "grass"
---   "spring" a hot-spring pool (built in Map.HotSprings)   "springrim" its ledge
+-- The Ember Grotto lays its own floor 0.3 studs above whatever is under it.
 local function classify(x, z)
 	local r = math.sqrt(x * x + z * z)
 	if r > BASIN_RADIUS + CELL then
@@ -351,19 +444,12 @@ local function classify(x, z)
 	if pondAt(x, z, POND_HALF) then
 		return "pond"
 	end
-	local spring = springAt(x, z)
-	if spring == "pool" then
-		return "spring"
-	end
 	local wet = inRiver(x, z) or inLagoon(x, z)
 	if onPath(x, z) then
 		return if wet then "bridge" else "path"
 	end
 	if pondAt(x, z, POND_RIM) then
 		return "rim"
-	end
-	if spring == "rim" then
-		return "springrim"
 	end
 	if wet then
 		return "water"
@@ -450,13 +536,10 @@ local function layer(name, kinds, bottomY, topY, color, props)
 end
 
 local SOIL_BOTTOM = -18
-layer("Soil", { grass = true, sand = true, rim = true, path = true, springrim = true }, SOIL_BOTTOM, -1, COLOR.Dirt)
+layer("Soil", { grass = true, sand = true, rim = true, path = true }, SOIL_BOTTOM, -1, COLOR.Dirt)
 layer("Grass", { grass = true }, -1, 0, COLOR.Grass)
 layer("Sand", { sand = true }, -1, 0, COLOR.Sand)
 layer("PondRim", { rim = true }, -1, 0.3, COLOR.Stone)
--- Named PondRim on purpose: the hot-spring ledge is the same kind of walkable stone
--- surround (BuildEnvironment and the dry runs read terrain tiles by name).
-layer("PondRim", { springrim = true }, -1, 0.3, COLOR.Travertine)
 layer("Boardwalk", { path = true, bridge = true }, -1, 0.15, COLOR.Wood)
 layer("RiverBed", { water = true, bridge = true }, SOIL_BOTTOM, RIVER_BED_Y, COLOR.RiverBed)
 layer("Water", { water = true, bridge = true }, RIVER_BED_Y, RIVER_SURFACE_Y, COLOR.Fresh, {
@@ -616,44 +699,300 @@ do
 	railRing(abyssCenter, ABYSS_RAIL)
 end
 
--- The Hot Springs (Thermal fishing) -------------------------------------------------------
--- The pool cells are left out of the terrain layers; each pool is a mineral bed and a
--- fishable water disc a little wider than the hole, so the stepped cell edges hide under
--- the travertine ledge. A sinter vent glows in each pool. Everything here is a direct
--- child of the model: the client copies them for the travel menu postcard.
+-- The Ember Grotto (Thermal fishing) ------------------------------------------------------
+-- A cave behind the cliff ring, built in grottoFrame (local -Z faces the hub). The shell
+-- (floor, cliff-coloured walls, basalt linings, roof, grass cap) is a direct child of
+-- Map.EmberGrotto; the set pieces a visitor looks at (pools, chimney, magma channels,
+-- crystals) are direct children of EmberGrotto.Vents, which the travel postcard copies.
+-- Budget (asserted by dryrun.luau): <= 400 parts, <= 8 lights, <= 6 particle emitters,
+-- every light unshadowed, every emitter under the 100/s mobile cap.
 
-local springs = model("HotSprings", map)
+local grotto = model("EmberGrotto", map, Enum.ModelStreamingMode.Atomic)
+local vents = model("Vents", grotto)
+local grottoPartsBefore = partCount
+local grottoLights, grottoEmitters = 0, 0
 do
-	local VENT = { Material = Enum.Material.SmoothPlastic, CastShadow = false }
-	for index, pool in SPRINGS.pools do
-		local center = Vector3.new(pool.x, 0, pool.z)
-		local reach = pool.radius + 3
-		disc(
-			springs,
-			"Bed",
-			reach,
-			RIVER_BED_Y - SOIL_BOTTOM,
-			center + Vector3.new(0, (RIVER_BED_Y + SOIL_BOTTOM) / 2, 0),
-			COLOR.SpringBed
+	local G = GROTTO
+	local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+	local SPARKLE_TEXTURE = "rbxasset://textures/particles/sparkles_main.dds"
+	-- Small set dressing: no collision, invisible to raycasts and the camera, no shadow.
+	local DECOR = { CanCollide = false, CanQuery = false, CastShadow = false }
+	local NEON = { Material = Enum.Material.Neon, CanCollide = false, CanQuery = false, CastShadow = false }
+	local BASALT = { Material = Enum.Material.Basalt }
+	local HIDDEN = { Transparency = 1, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false }
+
+	-- A box centred at local (x, y, z), optionally turned `yaw` degrees about local Y.
+	local function box(parent, name, size, x, y, z, color, props, yaw)
+		local cframe = grottoFrame * CFrame.new(x, y, z)
+		if yaw then
+			cframe *= CFrame.Angles(0, math.rad(yaw), 0)
+		end
+		return part(parent, name, size, cframe, color, props)
+	end
+	-- A box spanning local x0..x1, y0..y1, z0..z1.
+	local function span(parent, name, x0, x1, y0, y1, z0, z1, color, props)
+		return box(
+			parent,
+			name,
+			Vector3.new(x1 - x0, y1 - y0, z1 - z0),
+			(x0 + x1) / 2,
+			(y0 + y1) / 2,
+			(z0 + z1) / 2,
+			color,
+			props
 		)
-		-- Fishable water: non-colliding and queryable so bobbers land on it.
+	end
+	-- A vertical cylinder standing on local y0.
+	local function column(parent, name, radius, height, x, y0, z, color, props)
+		return disc(parent, name, radius, height, grottoFrame * Vector3.new(x, y0 + height / 2, z), color, props)
+	end
+	local function light(parent, color, range, brightness)
+		local pointLight = Instance.new("PointLight")
+		pointLight.Color = color
+		pointLight.Range = range
+		pointLight.Brightness = brightness
+		pointLight.Shadows = false -- shadows are off below quality 4 anyway; the roof does the dark
+		pointLight.Parent = parent
+		grottoLights += 1
+		return pointLight
+	end
+	local function emitter(parent, name, props)
+		local particles = Instance.new("ParticleEmitter")
+		particles.Name = name
+		for key, value in props do
+			particles[key] = value
+		end
+		particles.Parent = parent
+		grottoEmitters += 1
+		return particles
+	end
+
+	local floorMidY = (SOIL_BOTTOM + G.floorY) / 2
+	-- An Attachment at local (x, y, z) on the floor slab (which shares the grotto frame).
+	local floor
+	local function anchorAt(name, x, y, z)
+		local attachment = Instance.new("Attachment")
+		attachment.Name = name
+		attachment.Position = Vector3.new(x, y - floorMidY, z)
+		attachment.Parent = floor
+		return attachment
+	end
+
+	local halfMouth = G.mouth.width / 2
+	local mouthTop = G.floorY + G.mouth.height
+	local tunnelX = halfMouth - G.lining -- the mouth tunnel's basalt sides
+	local tunnelTop = mouthTop - G.lining
+	local innerX, innerZ = G.halfX - G.lining, G.halfZ - G.lining
+
+	-- Floor and apron. Solid down to the soil line, because past r ~240 nothing is under them.
+	floor = span(
+		grotto,
+		"GrottoFloor",
+		-grottoOuterX,
+		grottoOuterX,
+		SOIL_BOTTOM,
+		G.floorY,
+		-grottoOuterZ,
+		grottoOuterZ,
+		COLOR.Basalt,
+		BASALT
+	)
+	grotto.PrimaryPart = floor
+	span(
+		grotto,
+		"GrottoApron",
+		-grottoOuterX,
+		grottoOuterX,
+		SOIL_BOTTOM,
+		G.floorY,
+		-grottoOuterZ - G.apron,
+		-grottoOuterZ,
+		COLOR.StoneDark,
+		{ Material = Enum.Material.Slate }
+	)
+
+	-- Shell: cliff-coloured outside so it reads as part of the ring, full cliff height.
+	local wallTop = G.topY
+	span(grotto, "GrottoWall", halfMouth, grottoOuterX, SOIL_BOTTOM, wallTop, -grottoOuterZ, -G.halfZ, COLOR.Cliff)
+	span(grotto, "GrottoWall", -grottoOuterX, -halfMouth, SOIL_BOTTOM, wallTop, -grottoOuterZ, -G.halfZ, COLOR.Cliff)
+	span(grotto, "GrottoWall", -halfMouth, halfMouth, mouthTop, wallTop, -grottoOuterZ, -G.halfZ, COLOR.CliffDark)
+	span(grotto, "GrottoWall", G.halfX, grottoOuterX, SOIL_BOTTOM, wallTop, -G.halfZ, grottoOuterZ, COLOR.CliffDark)
+	span(grotto, "GrottoWall", -grottoOuterX, -G.halfX, SOIL_BOTTOM, wallTop, -G.halfZ, grottoOuterZ, COLOR.CliffDark)
+	span(grotto, "GrottoWall", -G.halfX, G.halfX, SOIL_BOTTOM, wallTop, G.halfZ, grottoOuterZ, COLOR.Cliff)
+
+	-- Basalt linings: the chamber's inner faces, then the mouth tunnel's sides and ceiling.
+	local LINING = BASALT
+	span(grotto, "GrottoLining", -G.halfX, G.halfX, G.floorY, G.roofY, innerZ, G.halfZ, COLOR.Basalt, LINING)
+	span(grotto, "GrottoLining", innerX, G.halfX, G.floorY, G.roofY, -G.halfZ, innerZ, COLOR.BasaltDark, LINING)
+	span(grotto, "GrottoLining", -G.halfX, -innerX, G.floorY, G.roofY, -G.halfZ, innerZ, COLOR.BasaltDark, LINING)
+	span(grotto, "GrottoLining", halfMouth, innerX, G.floorY, G.roofY, -G.halfZ, -innerZ, COLOR.Basalt, LINING)
+	span(grotto, "GrottoLining", -innerX, -halfMouth, G.floorY, G.roofY, -G.halfZ, -innerZ, COLOR.Basalt, LINING)
+	span(grotto, "GrottoLining", -halfMouth, halfMouth, mouthTop, G.roofY, -G.halfZ, -innerZ, COLOR.Basalt, LINING)
+	span(
+		grotto,
+		"GrottoLining",
+		tunnelX,
+		halfMouth,
+		G.floorY,
+		mouthTop,
+		-grottoOuterZ,
+		-G.halfZ,
+		COLOR.BasaltDark,
+		LINING
+	)
+	span(
+		grotto,
+		"GrottoLining",
+		-halfMouth,
+		-tunnelX,
+		G.floorY,
+		mouthTop,
+		-grottoOuterZ,
+		-G.halfZ,
+		COLOR.BasaltDark,
+		LINING
+	)
+	span(
+		grotto,
+		"GrottoLining",
+		-tunnelX,
+		tunnelX,
+		tunnelTop,
+		mouthTop,
+		-grottoOuterZ,
+		-G.halfZ,
+		COLOR.BasaltDark,
+		LINING
+	)
+
+	-- Roof with its one collapse hole, and a grass cap over the shell (the cliff-top colour).
+	local sky = G.skylight
+	local sx0, sx1, sz0, sz1 = sky.x - sky.half, sky.x + sky.half, sky.z - sky.half, sky.z + sky.half
+	span(grotto, "GrottoRoof", -G.halfX, G.halfX, G.roofY, wallTop, -G.halfZ, sz0, COLOR.BasaltDark, BASALT)
+	span(grotto, "GrottoRoof", -G.halfX, G.halfX, G.roofY, wallTop, sz1, G.halfZ, COLOR.BasaltDark, BASALT)
+	span(grotto, "GrottoRoof", sx1, G.halfX, G.roofY, wallTop, sz0, sz1, COLOR.BasaltDark, BASALT)
+	span(grotto, "GrottoRoof", -G.halfX, sx0, G.roofY, wallTop, sz0, sz1, COLOR.BasaltDark, BASALT)
+	local capTop = wallTop + 2
+	span(grotto, "GrottoTop", -grottoOuterX, grottoOuterX, wallTop, capTop, -grottoOuterZ, sz0, COLOR.Grass)
+	span(grotto, "GrottoTop", -grottoOuterX, grottoOuterX, wallTop, capTop, sz1, grottoOuterZ, COLOR.Grass)
+	span(grotto, "GrottoTop", sx1, grottoOuterX, wallTop, capTop, sz0, sz1, COLOR.Grass)
+	span(grotto, "GrottoTop", -grottoOuterX, sx0, wallTop, capTop, sz0, sz1, COLOR.Grass)
+
+	-- The skylight's pale shaft, leaning toward the mouth so it lands on the main pool.
+	do
+		local tilt = math.rad(G.shaftTilt)
+		local rise = G.roofY - G.floorY
+		local shaft = part(
+			grotto,
+			"LightShaft",
+			Vector3.new(sky.half * 2 - 4, rise / math.cos(tilt), sky.half * 2 - 4),
+			grottoFrame
+				* CFrame.new(sky.x, (G.roofY + G.floorY) / 2, sky.z - rise / 2 * math.tan(tilt))
+				* CFrame.Angles(tilt, 0, 0),
+			COLOR.SkyShaft,
+			{
+				Material = Enum.Material.Neon,
+				-- 0.93: at 0.88 the shaft washed the dark chimney out to pale grey (playtest).
+				Transparency = 0.93,
+				CanCollide = false,
+				CanQuery = false,
+				CanTouch = false,
+				CastShadow = false,
+			}
+		)
+		light(shaft, COLOR.CoolLight, 46, 1.2) -- cool: daylight through the roof
+	end
+
+	-- Fingal's Cave: basalt columns fan down either side of the mouth, line the tunnel and
+	-- hang over the opening. One radius throughout, so the cylinders instance.
+	local radius = G.columnRadius
+	local faceZ = -grottoOuterZ - 1 -- mostly in front of the face, standing on the apron
+	for _, side in { -1, 1 } do
+		for index, height in G.faceColumns do
+			column(
+				grotto,
+				"BasaltColumn",
+				radius,
+				height,
+				side * (halfMouth + radius + (index - 1) * radius * 2),
+				G.floorY,
+				faceZ,
+				if index % 2 == 0 then COLOR.BasaltDark else COLOR.Basalt,
+				BASALT
+			)
+		end
+		for _, z in { -grottoOuterZ + 4, -G.halfZ - 4 } do -- either side of the plug
+			column(
+				grotto,
+				"BasaltColumn",
+				radius,
+				tunnelTop - G.floorY,
+				side * tunnelX,
+				G.floorY,
+				z,
+				COLOR.Basalt,
+				BASALT
+			)
+		end
+	end
+	local lintelHeight = G.faceColumns[1] - G.mouth.height
+	for index = -2, 2 do
+		column(
+			grotto,
+			"BasaltColumn",
+			radius,
+			lintelHeight,
+			index * radius * 2,
+			mouthTop,
+			faceZ,
+			if index % 2 == 0 then COLOR.Basalt else COLOR.BasaltDark,
+			BASALT
+		)
+	end
+
+	-- Sign over the mouth, above the hanging columns, readable from the boardwalk.
+	local signY = G.floorY + G.faceColumns[1] + 5
+	local board =
+		box(grotto, "Sign", Vector3.new(G.mouth.width - 2, 4.5, 0.6), 0, signY, -grottoOuterZ - 0.3, COLOR.Sign)
+	label(board, "Title", "EMBER GROTTO", Enum.NormalId.Front, COLOR.SignText)
+
+	-- Vent pools: a raised basalt curb (the shape says "water", whatever the colour), teal
+	-- water that is non-colliding and queryable so bobbers land on it, a pale glow bed
+	-- seen through the surface, and steam rising off it.
+	for index, pool in G.pools do
+		local curb = G.curb
+		local ring = pool.radius + curb.thickness / 2
+		local length = 2 * math.pi * (pool.radius + curb.thickness) / curb.sides + 0.3
+		local center = grottoFrame * Vector3.new(pool.x, G.floorY + curb.height / 2, pool.z)
+		for step = 0, curb.sides - 1 do
+			local a = step / curb.sides * 2 * math.pi
+			local at = grottoFrame
+				* Vector3.new(pool.x + math.cos(a) * ring, G.floorY + curb.height / 2, pool.z + math.sin(a) * ring)
+			part(
+				vents,
+				"Curb",
+				Vector3.new(length, curb.height, curb.thickness),
+				CFrame.lookAt(at, center),
+				if step % 2 == 0 then COLOR.Basalt else COLOR.BasaltDark,
+				{ Material = Enum.Material.Basalt, CastShadow = false }
+			)
+		end
 		disc(
-			springs,
+			vents,
 			"Water",
-			reach,
-			RIVER_SURFACE_Y - RIVER_BED_Y,
-			center + Vector3.new(0, (RIVER_SURFACE_Y + RIVER_BED_Y) / 2, 0),
-			SPRINGS.waterColor,
+			pool.radius + 0.4,
+			G.waterDepth,
+			grottoFrame * Vector3.new(pool.x, G.floorY + 0.02 + G.waterDepth / 2, pool.z),
+			COLOR.VentWater,
 			{ Transparency = 0.25, CanCollide = false, CastShadow = false }
 		)
-		-- A glow on the bed (the water's warmth), seen through the surface.
-		disc(
-			springs,
-			"Glow",
+		local glow = disc(
+			vents,
+			"GlowBed",
 			pool.radius * 0.45,
-			0.4,
-			center + Vector3.new(0, RIVER_BED_Y + 0.3, 0),
-			COLOR.SpringGlow,
+			0.2,
+			grottoFrame * Vector3.new(pool.x, G.floorY + 0.14, pool.z),
+			COLOR.VentGlow,
 			{
 				Material = Enum.Material.Neon,
 				Transparency = 0.35,
@@ -662,44 +1001,259 @@ do
 				CastShadow = false,
 			}
 		)
-		-- Sinter vent: a stepped mineral mound breaking the surface off-centre.
-		local ventAt = center + radial(index * 120 + 30) * (pool.radius * 0.35)
-		part(
-			springs,
-			"Vent",
-			Vector3.new(4, 2.6, 4),
-			CFrame.new(ventAt.X, RIVER_BED_Y + 1.3, ventAt.Z),
-			COLOR.Sinter,
-			VENT
-		)
-		part(
-			springs,
-			"Vent",
-			Vector3.new(2.4, 1.4, 2.4),
-			CFrame.new(ventAt.X, RIVER_BED_Y + 3.3, ventAt.Z),
-			COLOR.Travertine,
-			VENT
-		)
+		-- Discs are cylinders turned 90 degrees about Z, so their local +X (Right) is up.
+		emitter(glow, "Steam", {
+			Texture = SMOKE_TEXTURE,
+			EmissionDirection = Enum.NormalId.Right,
+			Color = ColorSequence.new(Color3.fromRGB(236, 240, 244)),
+			Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1.5), NumberSequenceKeypoint.new(1, 6) }),
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(0.2, 0.7),
+				NumberSequenceKeypoint.new(1, 1),
+			}),
+			Lifetime = NumberRange.new(3, 5),
+			Rate = if index == 1 then 4 else 3,
+			Speed = NumberRange.new(2, 3.5),
+			SpreadAngle = Vector2.new(20, 20),
+			Rotation = NumberRange.new(0, 360),
+			RotSpeed = NumberRange.new(-15, 15),
+			LightEmission = 0.3,
+			LightInfluence = 0.5,
+		})
+		-- The two small pools each have a vent mound with a magma seam (and its light).
+		if index > 1 then
+			local side = if pool.x > 0 then -1 else 1
+			local vx, vz = pool.x + side * pool.radius * 0.4, pool.z + pool.radius * 0.3
+			box(vents, "VentMound", Vector3.new(3, 1.6, 3), vx, G.floorY + 0.8, vz, COLOR.Sulfide, DECOR, 20)
+			local seam =
+				box(vents, "VentSeam", Vector3.new(2.2, 0.3, 2.2), vx, G.floorY + 1.75, vz, COLOR.Magma, NEON, 20)
+			light(seam, COLOR.MagmaLight, 22, 1.4)
+		end
 	end
 
-	-- Entrance sign over the boardwalk, 30 studs short of the ledge: far enough behind the
-	-- Thermal travel point (10 short) that the arrival camera looks past it, not into it.
-	local toPool = (springsPathTo - springsPathFrom).Unit
-	local gate = springsPathTo - toPool * 30
-	local facing = CFrame.lookAt(gate, gate - toPool) -- local -Z faces back down the boardwalk
-	for _, sign in { -1, 1 } do
-		part(
-			springs,
-			"SignPost",
-			Vector3.new(1.2, 10, 1.2),
-			facing * CFrame.new(sign * (PATH_WIDTH / 2 - 1), 5, 0),
-			COLOR.WoodDark
+	-- The landmark: a black-smoker chimney in the main pool, dead ahead of the mouth, its
+	-- smoke rising out through the skylight (and above the cliff line, seen from the hub).
+	do
+		local cx, cz = G.chimney.x, G.chimney.z
+		box(vents, "ChimneyBase", Vector3.new(9, 5, 9), cx, G.floorY + 2.5, cz, COLOR.Sulfide, BASALT)
+		local seam = box(vents, "VentSeam", Vector3.new(9.6, 0.5, 9.6), cx, G.floorY + 5.25, cz, COLOR.Magma, NEON)
+		light(seam, COLOR.MagmaLight, 44, 2.2)
+		-- Tapering tiers (width, height, yaw): non-colliding, out of reach, so they never pop the camera.
+		local y = G.floorY + 5.5
+		local top
+		for index, tier in { { 7.4, 10, 9 }, { 6, 10, -7 }, { 4.8, 8, 12 }, { 3.6, 6, -5 } } do
+			local width, height = tier[1], tier[2]
+			top = box(
+				vents,
+				"Chimney",
+				Vector3.new(width, height, width),
+				cx,
+				y + height / 2,
+				cz,
+				if index % 2 == 0 then COLOR.SulfideLight else COLOR.Sulfide,
+				{ Material = Enum.Material.Basalt, CanCollide = false, CanQuery = false },
+				tier[3]
+			)
+			-- A glowing crack down the face that looks at the mouth.
+			part(
+				vents,
+				"MagmaCrack",
+				Vector3.new(0.7, height * 0.7, 0.3),
+				top.CFrame * CFrame.new((if index % 2 == 0 then -1 else 1) * width * 0.18, 0, -(width / 2 + 0.1)),
+				COLOR.Magma,
+				NEON
+			)
+			y += height
+		end
+		emitter(top, "Smoke", {
+			Texture = SMOKE_TEXTURE,
+			EmissionDirection = Enum.NormalId.Top,
+			Color = ColorSequence.new(Color3.fromRGB(46, 44, 52)),
+			Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 2.5), NumberSequenceKeypoint.new(1, 10) }),
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.4),
+				NumberSequenceKeypoint.new(0.7, 0.65),
+				NumberSequenceKeypoint.new(1, 1),
+			}),
+			Lifetime = NumberRange.new(6, 8),
+			Rate = 5,
+			Speed = NumberRange.new(7, 9),
+			SpreadAngle = Vector2.new(8, 8),
+			Acceleration = Vector3.new(0, 0.5, 0),
+			Rotation = NumberRange.new(0, 360),
+			RotSpeed = NumberRange.new(-20, 20),
+			LightEmission = 0,
+			LightInfluence = 1,
+		})
+	end
+
+	-- A pale carbonate tower (a "white smoker"): the second landmark, back on the west side.
+	do
+		local y = G.floorY
+		local collide = true
+		for _, tier in { { 5, 8, 0 }, { 3.8, 8, 10 }, { 2.6, 6, -8 } } do
+			box(
+				vents,
+				"CarbonateTower",
+				Vector3.new(tier[1], tier[2], tier[1]),
+				24,
+				y + tier[2] / 2,
+				26,
+				COLOR.Carbonate,
+				if collide then nil else { CanCollide = false, CanQuery = false },
+				tier[3]
+			)
+			collide = false
+			y += tier[2]
+		end
+	end
+
+	-- Magma channels along the back and side walls: cracked crust with a neon thread,
+	-- flush with the floor (non-colliding) and at least 6 studs from any pool.
+	do
+		local channels = {
+			{ -34, 34, 32.5, 36.5 }, -- back
+			{ 32.5, 36.5, 4, 32.5 }, -- west
+			{ -36.5, -32.5, 14, 32.5 }, -- east
+		}
+		for index, channel in channels do
+			local x0, x1, z0, z1 = channel[1], channel[2], channel[3], channel[4]
+			span(vents, "LavaChannel", x0, x1, G.floorY - 0.3, G.floorY + 0.06, z0, z1, COLOR.LavaCrust, {
+				Material = Enum.Material.CrackedLava,
+				CanCollide = false,
+				CanQuery = false,
+				CastShadow = false,
+			})
+			local alongX = x1 - x0 > z1 - z0
+			local thread = box(
+				vents,
+				"MagmaThread",
+				if alongX then Vector3.new(x1 - x0 - 2, 0.2, 1.2) else Vector3.new(1.2, 0.2, z1 - z0 - 2),
+				(x0 + x1) / 2,
+				G.floorY + 0.12,
+				(z0 + z1) / 2,
+				COLOR.Magma,
+				NEON
+			)
+			if index == 1 then
+				light(thread, COLOR.Magma, 40, 1.6)
+				emitter(thread, "Embers", {
+					Texture = SPARKLE_TEXTURE,
+					EmissionDirection = Enum.NormalId.Top,
+					Color = ColorSequence.new(Color3.fromRGB(255, 150, 60), Color3.fromRGB(255, 220, 120)),
+					Size = NumberSequence.new({
+						NumberSequenceKeypoint.new(0, 0.35),
+						NumberSequenceKeypoint.new(1, 0.1),
+					}),
+					Transparency = NumberSequence.new({
+						NumberSequenceKeypoint.new(0, 0),
+						NumberSequenceKeypoint.new(1, 1),
+					}),
+					Lifetime = NumberRange.new(1.5, 3),
+					Rate = 5,
+					Speed = NumberRange.new(2, 5),
+					SpreadAngle = Vector2.new(30, 30),
+					Acceleration = Vector3.new(0, 2, 0),
+					LightEmission = 1, -- additive: stays bright in the dark
+					LightInfluence = 0,
+				})
+			end
+		end
+		-- Glowing cracks climbing the walls above the channels.
+		local face = innerZ - 0.15
+		box(grotto, "MagmaCrack", Vector3.new(0.8, 22, 0.3), -16, G.floorY + 11, face, COLOR.Magma, NEON)
+		box(grotto, "MagmaCrack", Vector3.new(0.7, 15, 0.3), 20, G.floorY + 7.5, face, COLOR.Magma, NEON)
+		box(grotto, "MagmaCrack", Vector3.new(0.3, 18, 0.8), innerX - 0.15, G.floorY + 9, 20, COLOR.Magma, NEON)
+		box(grotto, "MagmaCrack", Vector3.new(0.3, 12, 0.7), -innerX + 0.15, G.floorY + 6, 24, COLOR.Magma, NEON)
+	end
+
+	-- Teal mineral crystals: two clusters by the mouth (they catch the cool light on the
+	-- way in) and one at the back. Cool, like the water, but spiky, so they read apart.
+	for index, cluster in { { 35, -32 }, { -35, -30 }, { -30, 30 } } do
+		local x, z = cluster[1], cluster[2]
+		local tall = box(vents, "Crystal", Vector3.new(1.4, 7, 1.4), x, G.floorY + 3.2, z, COLOR.Crystal, {
+			Material = Enum.Material.Neon,
+			CanCollide = false,
+			CanQuery = false,
+			CastShadow = false,
+		}, 15 * index)
+		tall.CFrame *= CFrame.Angles(math.rad(8), 0, math.rad(-6))
+		box(vents, "Crystal", Vector3.new(1.2, 4.5, 1.2), x + 1.8, G.floorY + 2, z + 0.8, COLOR.CrystalDark, DECOR, 30)
+		box(vents, "Crystal", Vector3.new(1, 3, 1), x - 1.4, G.floorY + 1.3, z + 1.4, COLOR.Crystal, DECOR, -25)
+		if index == 1 then
+			light(tall, COLOR.Crystal, 18, 1)
+		end
+	end
+
+	-- Sulfur crust round the pools and roof-fall rubble under the skylight.
+	for _, crust in
+		{ { -13, -7, 4, 2.5, 20 }, { 13, -1, 3.5, 2.2, -35 }, { 34, -22, 3, 2, 10 }, { -33, 8, 3.6, 2.4, 60 } }
+	do
+		box(
+			grotto,
+			"SulfurCrust",
+			Vector3.new(crust[3], 0.2, crust[4]),
+			crust[1],
+			G.floorY + 0.05,
+			crust[2],
+			COLOR.Sulfur,
+			DECOR,
+			crust[5]
 		)
 	end
-	local board = part(springs, "Sign", Vector3.new(PATH_WIDTH, 2.6, 0.5), facing * CFrame.new(0, 9.5, 0), COLOR.Sign)
-	label(board, "Title", "HOT SPRINGS", Enum.NormalId.Front, Color3.fromRGB(255, 200, 150))
-	label(board, "TitleBack", "HOT SPRINGS", Enum.NormalId.Back, Color3.fromRGB(255, 200, 150))
+	box(
+		grotto,
+		"Rubble",
+		Vector3.new(4, 3, 3.5),
+		-14,
+		G.floorY + 1.5,
+		-12,
+		COLOR.BasaltDark,
+		{ CastShadow = false },
+		25
+	)
+	box(grotto, "Rubble", Vector3.new(3, 2, 2.5), 12, G.floorY + 1, -20, COLOR.Basalt, { CastShadow = false }, -40)
+
+	-- Lights and drift at the mouth: cool light inside the opening marks the way out (warm
+	-- = vents, cool = exit), and a little steam rolls out of the top of the mouth.
+	light(anchorAt("MouthLight", 0, G.floorY + 18, -G.halfZ + 2), COLOR.CoolLight, 32, 0.9)
+	emitter(anchorAt("MouthDrift", 0, tunnelTop - 4, -G.halfZ - 2), "MouthSteam", {
+		Texture = SMOKE_TEXTURE,
+		EmissionDirection = Enum.NormalId.Front, -- the floor's -Z: out toward the hub
+		Color = ColorSequence.new(Color3.fromRGB(230, 226, 220)),
+		Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 3), NumberSequenceKeypoint.new(1, 8) }),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.25, 0.75),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		Lifetime = NumberRange.new(5, 7),
+		Rate = 2,
+		Speed = NumberRange.new(1.5, 2.5),
+		SpreadAngle = Vector2.new(15, 15),
+		Acceleration = Vector3.new(0, 1.2, 0),
+		Rotation = NumberRange.new(0, 360),
+		LightEmission = 0.2,
+		LightInfluence = 0.6,
+	})
+
+	-- Invisible volumes for the client: the chamber (from just behind the plug to the back
+	-- wall, floor to roof) and the mouth-sized spot where a locked player's lava plug goes.
+	local plugFront = G.plug.z + G.plug.depth / 2
+	span(grotto, "Interior", -G.halfX, G.halfX, G.floorY, G.roofY, plugFront, G.halfZ, COLOR.Basalt, HIDDEN)
+	box(
+		grotto,
+		"SealSpot",
+		Vector3.new(tunnelX * 2, tunnelTop - G.floorY, G.plug.depth),
+		0,
+		(G.floorY + tunnelTop) / 2,
+		G.plug.z,
+		COLOR.Basalt,
+		HIDDEN
+	)
 end
+local grottoParts = partCount - grottoPartsBefore
 
 -- Encircling cliff walls + The Falls -----------------------------------------------------
 
@@ -718,6 +1272,10 @@ do
 			else CLIFF.height + math.floor((math.sin(index * 2.7) * 0.5 + 0.5) * CLIFF.variance)
 		local base = direction * centerRadius
 		local cframe = CFrame.lookAt(base, base + direction)
+		-- Segments that would stand in the Ember Grotto are left out; its shell closes the ring.
+		if blocksGrotto(cframe, length / 2, CLIFF.thickness / 2) then
+			continue
+		end
 		part(
 			cliffs,
 			"Cliff",
@@ -734,7 +1292,8 @@ do
 			if isFalls then { Material = Enum.Material.Neon, Transparency = 0.2 } else nil
 		)
 		-- A stepped ledge at the foot of each wall breaks up the sheer face.
-		if not isFalls then
+		local ledgeAt = cframe * CFrame.new(0, 0, CLIFF.thickness / 2 + 3)
+		if not isFalls and not blocksGrotto(ledgeAt, length / 2, 5) then
 			local ledge = 18 + (index % 3) * 10
 			part(
 				cliffs,
@@ -815,8 +1374,10 @@ partCount += 1
 -- A Persistent Model (not a Folder) so the zones stay on every client with streaming on:
 -- the HUD cast check and the waypoint/audio fallbacks read them from anywhere.
 local zones = model("FishingZones", map, Enum.ModelStreamingMode.Persistent)
-local function zone(name, biome, size, position)
-	local z = part(zones, name, size, CFrame.new(position), COLOR.Fresh, {
+-- `cframe` overrides `position` for a turned zone. FishingService and every client test
+-- zones in the part's own space, so turned zones work everywhere.
+local function zone(name, biome, size, position, cframe)
+	local z = part(zones, name, size, cframe or CFrame.new(position), COLOR.Fresh, {
 		Transparency = 1,
 		CanCollide = false,
 		CanQuery = false,
@@ -830,8 +1391,16 @@ zone("FreshwaterFalls", "Freshwater", Vector3.new(70, 24, 110), Vector3.new(8, 8
 zone("FreshwaterRiver", "Freshwater", Vector3.new(60, 24, 150), Vector3.new(60, 8, -36))
 zone("FreshwaterLagoon", "Freshwater", Vector3.new(64, 24, 110), Vector3.new(LAGOON.x, 8, LAGOON.z))
 zone("SaltwaterAbyss", "Saltwater", Vector3.new(136, 24, 134), Vector3.new(ABYSS.x, 8, ABYSS.z + 2))
--- x -100..-40 keeps the zone (+6 padding) off The Falls zone (x >= -27, -33 padded).
-zone("ThermalSprings", "Thermal", Vector3.new(60, 24, 68), Vector3.new(-70, 8, -180))
+-- The Ember Grotto's chamber, turned with the cave. Its front edge is the inner face of the
+-- front wall, so the +6 padding reaches 6 studs into the mouth tunnel and no further (the
+-- lava plug sits 7-11 studs in); it stays ~18 studs off The Falls zone, both padded.
+zone(
+	"ThermalGrotto",
+	"Thermal",
+	Vector3.new(GROTTO.halfX * 2, 24, GROTTO.halfZ * 2),
+	nil,
+	grottoFrame * CFrame.new(0, 8, 0)
+)
 
 -- Fast-travel arrival markers (TravelService). Named by Travel.luau destination id;
 -- the character arrives above the marker, facing the marker's -Z.
@@ -856,12 +1425,12 @@ end
 travelPoint("Hub", Vector3.new(0, 0, 16), Vector3.new(0, 0, -30))
 travelPoint("Freshwater", Vector3.new(46, 0, 6), Vector3.new(70, 0, 6))
 travelPoint("Saltwater", Vector3.new(0, 0, ABYSS.z - ABYSS.radius - 9), abyssCenter)
-do
-	-- On the springs boardwalk, 10 studs short of the ledge, facing the main pool.
-	local main = SPRINGS.pools[1]
-	local toPool = (springsPathTo - springsPathFrom).Unit
-	travelPoint("Thermal", springsPathTo - toPool * 10, Vector3.new(main.x, 0, main.z))
-end
+-- Just inside the grotto's mouth, facing the chimney (the camera settles in the tunnel).
+travelPoint(
+	"Thermal",
+	grottoFrame * Vector3.new(GROTTO.travel.x, 0, GROTTO.travel.z),
+	grottoFrame * Vector3.new(GROTTO.chimney.x, 0, GROTTO.chimney.z)
+)
 
 -- Vendors: a market row along the north side of the plaza, facing the centre. --------
 
@@ -1049,5 +1618,5 @@ if recording then
 end
 
 print(
-	`[BuildGreybox] Built Workspace.Map v{VERSION} "The Basin": {partCount} parts, {#POND_ANGLES} sunken ponds, the Abyss, The Falls + river, the Hot Springs, 3 vendors, 5 fishing zones, 4 travel points.`
+	`[BuildGreybox] Built Workspace.Map v{VERSION} "The Basin": {partCount} parts, {#POND_ANGLES} sunken ponds, the Abyss, The Falls + river, the Ember Grotto ({grottoParts} parts, {grottoLights} lights, {grottoEmitters} emitters), 3 vendors, 5 fishing zones, 4 travel points.`
 )

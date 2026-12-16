@@ -33,9 +33,14 @@ Admin.CooldownSeconds = 0.5
 -- DevService commands an admin may run on a live server. Left out on purpose: Receipt,
 -- SetEntitlement and SetPolicy fake Robux purchases, passes and PolicyService answers;
 -- they stay Studio-only through the DevCommand remote.
+-- GrantBait caps: one grant, and the stack it can reach (the same 9999 the shops use).
+Admin.MaxBaitGrant = 999
+Admin.MaxBaitStack = 9999
+
 Admin.LiveCommands = {
 	GrantGold = true,
 	GrantCreature = true,
+	GrantBait = true,
 	SetSlots = true,
 	ClearPond = true,
 	SetWeather = true,

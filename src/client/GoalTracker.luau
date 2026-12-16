@@ -181,6 +181,12 @@ end
 
 -- Guide ------------------------------------------------------------------------------
 
+-- The one-tap action for a guide step by Quests.Guide id (the handbook's do-it button).
+function GoalTracker.GuideAction(questId: string): Action?
+	local spec = GUIDE_STEPS[questId]
+	return if spec then spec.action else nil
+end
+
 -- The active guide step, or nil when the chain is complete (or no snapshot yet).
 function GoalTracker.GuideStep(snapshot: Snapshot?): GuideStepInfo?
 	if not snapshot or not snapshot.quests then

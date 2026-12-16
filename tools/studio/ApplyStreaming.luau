@@ -17,6 +17,8 @@
 	  Map.Ponds.Pond<n>                     Persistent
 	  Map.FishingZones, Map.TravelPoints    Persistent (converted from Folder to Model)
 	  Map.Vendors.<Vendor>                  Atomic
+	  Map.EmberGrotto                       Atomic (the cave streams in whole: no floor
+	                                        without walls, no pool without its zone's room)
 	  Map.Decor animated models, Decor.Npcs Atomic
 	  Map.Decor CliffTops/CliffFaces/Forest SLIM level of detail (beta; skipped if unsupported)
 ]]
@@ -88,6 +90,10 @@ if map then
 		for _, vendor in vendors:GetChildren() do
 			mode(vendor, Enum.ModelStreamingMode.Atomic)
 		end
+	end
+	local grotto = map:FindFirstChild("EmberGrotto")
+	if grotto and grotto:IsA("Model") then
+		mode(grotto, Enum.ModelStreamingMode.Atomic)
 	end
 	local decor = map:FindFirstChild("Decor")
 	if decor then

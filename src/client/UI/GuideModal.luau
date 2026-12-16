@@ -1,111 +1,196 @@
 --!strict
--- Multi-page nautical "ANGLER'S HANDBOOK — LEARN THE ROPES" interactive guide modal.
--- Features 6 illustrated cards with spinning 3D previews, clickable page dots,
--- Prev/Next navigation, and quick "Go There" teleport shortcuts.
+-- "LEARN THE ROPES": the handbook is the starter quest. One page per step of the guide chain
+-- (Quests.Guide, same order and ids), each with a few short lines of how-to with the key words
+-- highlighted, the step's reward, its state (done / now / up next) and, on the current step,
+-- the one-tap action that does it (GoalTracker.GuideAction). The step track along the bottom
+-- doubles as the quest's progress. Rewards and completion stay server-side (QuestService);
+-- this module only reads the snapshot.
+--
+-- 2026-12-15 (owner): the six long reference chapters were too wordy and separate from the
+-- guide quest. Each page now teaches the one thing its step needs, in two or three lines.
 --
 -- Built on the shared pop-up shell (UI/Modal.luau): Abyss body with Brass trim, a Driftwood
--- sign header, Coral close top-right; this module adds a Deep reading well. Each chapter
--- keeps its own accent, taken from a token or a rarity colour. PREV / NEXT / Go There are
--- Lagoon (navigation); DONE on the last page is Kelp.
+-- sign header, Coral close top-right; this module adds a Deep reading well. PREV / NEXT are
+-- Lagoon (navigation); the step action and DONE on the last page are Kelp (go).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
-local Net = require(Shared.Net)
+local Types = require(Shared.Types)
+local Quests = require(Shared.Config.Quests)
+local Baits = require(Shared.Config.Baits)
+local Mutations = require(Shared.Config.Mutations)
+local Rods = require(Shared.Config.Rods)
+local Format = require(Shared.Util.Format)
 
+local ClientState = require(script.Parent.Parent.ClientState)
+local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local Kit = require(script.Parent.Kit)
 local Modal = require(script.Parent.Modal)
 local ModelPreview = require(script.Parent.ModelPreview)
+local MutationIcon = require(script.Parent.MutationIcon)
 
 export type Handle = {
+	-- Opens on `page`, else the page SetPage picked, else the current quest step.
 	Open: (page: number?) -> (),
 	Close: () -> (),
 	IsOpen: () -> boolean,
+	-- Picks the page the next Open() (with no page) shows, without opening the handbook.
+	SetPage: (page: number) -> (),
 }
 
+export type Options = {
+	onAction: (action: GoalTracker.Action) -> (), -- runs a step's do-it button (HUDController.RunAction)
+}
+
+-- Copy markup: *word* = a thing to find or press (light Lagoon), $word$ = Gold (Sun).
 type GuidePage = {
-	tag: string,
+	questId: string, -- a Quests.Guide id: the step this page teaches
 	title: string,
 	body: string,
-	tip: string,
 	accent: Color3,
 	preview: ModelPreview.Spec,
-	teleportKind: string?,
-	teleportLabel: string?,
+	mutationRow: boolean?, -- show every mutation's icon and income multiplier under the body
 }
+
+type StepState = "Done" | "Now" | "Next"
 
 local C = Kit.Color
 local T = Kit.Tokens
 local MODAL_ZINDEX = 45 -- same layer as before the shell (under Odds at 50)
 local NAV_BUTTON_HEIGHT = 38 -- desktop PREV / NEXT; phones rise to the touch floor
-local GO_BUTTON_HEIGHT = 46 -- desktop "Go There" (its caption may wrap to two lines)
+local ACTION_BUTTON_HEIGHT = 40 -- desktop step action; phones rise to the touch floor
+local KEY_COLOR = C.Lagoon:Lerp(C.Foam, 0.45) -- *word*: light enough on the Deep well
+local GOLD_COLOR = C.Sun -- $word$: Gold only
+local KNOT_SIZE = 22 -- step track markers (numbered: the steps are a real sequence)
+local KNOT_SIZE_NOW = 30 -- the current step's knot is wider, so state is not colour alone
+local KNOT_SIZE_COMPACT = 28 -- phones: ~20 px at the compact scale (PREV / NEXT keep the 44 pt floor)
+local KNOT_SIZE_NOW_COMPACT = 38
 
--- Chapter accents: one token (or rarity colour) per chapter, matched to its subject.
 local PAGES: { GuidePage } = {
 	{
-		tag = "CHAPTER I  •  WATERS",
-		title = "Casting & Biomes",
-		body = "The Basin has two fishing waters to start:\n• River & The Falls = Freshwater (Minnow, Koi, Axolotl, Jade River Dragon)\n• The Abyss = Saltwater (Clownfish, Goblin Shark, Angler, Leviathan)\nA third, the steaming Hot Springs (Thermal), opens later.\n\nWalk up to the shoreline and press [E] CAST (or tap CAST on mobile) to drop your line.",
-		tip = "PRO TIP: Use the right-side Teleport bar anytime to zip straight between waters.",
-		accent = C.Lagoon, -- water (was 68,192,248)
+		questId = "FirstCatch",
+		title = "Catch your first fish",
+		body = "Go to the *River* and press *CAST*.\nOn a bite, *hold* to push the green zone right and *let go* to drift left. Keep the fish inside until the bar fills.",
+		accent = C.Lagoon,
 		preview = { kind = "Creature", id = "SpottedKoi", mutation = "Normal" },
-		teleportKind = "Freshwater",
-		teleportLabel = "Go to River",
 	},
 	{
-		tag = "CHAPTER II  •  TACKLE",
-		title = "Bait Biome Rules",
-		body = "Every bait is tuned to a water type:\n• Freshwater Baits: Earthworm & Glowing Firefly only work in Freshwater.\n• Saltwater Baits: Krill Paste & Squid Ink Capsule only work in The Abyss.\n• Thermal Baits: Vent Shrimp & Mineral Geode only work in the Hot Springs.\n• Starlight Roe works in ANY water: Mythic ×4!\n\nYour equipped bait even dangles right on your rod tip as you fish.",
-		tip = "PRO TIP: Check the Baits tab for the rotating 20% OFF Merchant Special!",
-		accent = C.Brass, -- tackle box (was 246,174,72)
-		preview = { kind = "Bait", id = "GlowingFirefly" },
-		teleportKind = "Hub",
-		teleportLabel = "Visit Bait Merchant",
-	},
-	{
-		tag = "CHAPTER III  •  TECHNIQUE",
-		title = "Reeling Mastery",
-		body = "When a fish bites, the tension track appears near the bottom of your screen:\n• HOLD click, tap, or Space to push your green catch zone right.\n• RELEASE to let it drift back left.\n• Keep the fish marker inside the green zone until progress hits 100% — then watch your catch leap straight out of the water into your hands!",
-		tip = "PRO TIP: Higher-rarity rods widen your green catch zone up to +55%!",
-		accent = C.Kelp, -- the green catch zone (was 58,224,122)
-		preview = { kind = "Creature", id = "AbyssalAngler", mutation = "Normal" },
-		teleportKind = "Saltwater",
-		teleportLabel = "Go to The Abyss",
-	},
-	{
-		tag = "CHAPTER IV  •  TYCOON",
-		title = "Pond Tycoon & Auras",
-		body = "Slot your heaviest and rarest fish into My Pond to earn passive Gold every second — even while offline (25% rate for up to 2 hours!).\n\nTap ⚡ EQUIP BEST in Backpack or My Pond to automatically slot your highest-earning catches. Epic, Legendary, and Mythic fish also radiate powerful Pond Auras!",
-		tip = "PRO TIP: Visit a neighbour's pond and feed it for a shared +15% Luck blessing!",
-		accent = C.Sun, -- Gold income (was 255,208,68)
+		questId = "FirstPlace",
+		title = "Stock your pond",
+		body = "Fish in *My Pond* earn $Gold every second$, even while you're away.\nBackpack > *Place*, or tap *Equip Best*.",
+		accent = C.Sun,
 		preview = { kind = "Creature", id = "CrystalAxolotl", mutation = "Normal" },
-		teleportKind = "MyPond",
-		teleportLabel = "Go to My Pond",
 	},
 	{
-		tag = "CHAPTER V  •  PHENOMENA",
-		title = "Weather & Mutations",
-		body = "Keep an eye on the sky and the top Weather Banner! Rare mutations multiply a creature's income dramatically:\n• Albino (1.5x) & Golden (2.5x) — anytime\n• Bioluminescent (4x) — Night, Squid Ink Capsule, or Abyssal Trident\n• Storm-Charged (6x) — Rain & Thunderstorms\n• Void-Touched (10x) — Starlight Roe or Chronos Sovereign Rod",
-		tip = "PRO TIP: Storms double mutation odds AND boost Rare+ catch rates!",
-		accent = Kit.RarityColor("Epic"), -- storm violet (was 186,114,255)
+		questId = "CatchFive",
+		title = "Match your bait",
+		body = "Bait only works in its own water:\n*Earthworm* in the River, *Krill Paste* in The Abyss.\n*Chase baits* work anywhere.",
+		accent = C.Brass,
+		preview = { kind = "Bait", id = "GlowingFirefly" },
+	},
+	{
+		questId = "FillPond",
+		title = "Find the big earners",
+		body = "*Heavy*, *rare* and *mutated* fish earn the most.\n*Rain* and *Storms* raise mutation odds.",
+		accent = Kit.RarityColor("Epic"),
 		preview = { kind = "Creature", id = "ThunderheadCatfish", mutation = "StormCharged" },
-		teleportKind = nil,
-		teleportLabel = nil,
+		mutationRow = true,
 	},
 	{
-		tag = "CHAPTER VI  •  MASTERY",
-		title = "Rods, Fusion & Fish Index",
-		body = "Spend Gold at the Rod Gacha Shrine to unlock stronger rods with higher Luck, Weight power, and wider catch bars (Epic+ guaranteed within 40 pulls).\n\nFuse shards directly in the Rods tab to ascend owned rods from ★1 up to ★5, and fill out every species in the Fish Index (seasonal ones return every other week) for permanent Luck bonuses and Gold milestones!",
-		tip = "PRO TIP: Every rod star above ★1 adds +8% Luck and +4% Weight power!",
-		-- The Mythic rod in the preview; was 255,110,126, too close to Coral (alerts only).
+		questId = "FirstSale",
+		title = "Sell the spares",
+		body = "The *Appraiser* buys any fish you don't need.\n*Epic+* and *Colossal* catches lock themselves, so they never sell by accident.",
+		accent = C.Kelp,
+		preview = { kind = "Creature", id = "AbyssalAngler", mutation = "Golden" },
+	},
+	{
+		questId = "FirstWish",
+		title = "Pull a rod",
+		body = `Better rods at the *Shrine* bring more *Luck*, heavier fish and a wider catch zone.\n*Epic or better* is guaranteed within *{Rods.Gacha.PityThreshold} pulls*.`,
 		accent = Kit.RarityColor("Mythic"),
 		preview = { kind = "Rod", id = "ChronosSovereignRod" },
-		teleportKind = "Hub",
-		teleportLabel = "Go to Shrine",
+	},
+	{
+		questId = "ExpandPond",
+		title = "Grow your pond",
+		body = "Buy a slot in *My Pond*: more fish, more $Gold per second$.\nThen fill the *Fish Index* for permanent *Luck*.",
+		accent = C.Sun,
+		preview = { kind = "Creature", id = "JadeRiverDragon", mutation = "Golden" },
 	},
 }
 
+-- Quests.Guide index for each page (the chain's order is the page order; checked below).
+local STEP_INDEX: { [string]: number } = {}
+for index, def in Quests.Guide do
+	STEP_INDEX[def.id] = index
+end
+for page, spec in PAGES do
+	assert(STEP_INDEX[spec.questId] == page, `GuideModal page {page} is not guide step {spec.questId}`)
+end
+assert(#PAGES == #Quests.Guide, "GuideModal needs one page per Quests.Guide step")
+
 local GuideModal = {}
+
+-- "Step 3: Match your bait" for a page, for hints that point at the handbook.
+function GuideModal.ChapterName(page: number): string?
+	local spec = PAGES[page]
+	return if spec then `Step {page}: {spec.title}` else nil
+end
+
+local function escape(text: string): string
+	return (string.gsub(string.gsub(string.gsub(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"))
+end
+
+-- *word* / $word$ markup to RichText (copy is authored here; escaped first all the same).
+local function highlight(text: string): string
+	local out = escape(text)
+	out = string.gsub(out, "%*(.-)%*", `<font color="#{KEY_COLOR:ToHex()}"><b>%1</b></font>`)
+	out = string.gsub(out, "%$(.-)%$", `<font color="#{GOLD_COLOR:ToHex()}"><b>%1</b></font>`)
+	return out
+end
+
+-- Which step the player is on: 1..n, or n + 1 once the chain is done; nil before a snapshot.
+local function currentStep(snapshot: Types.Snapshot?): number?
+	if not snapshot or not snapshot.quests then
+		return nil
+	end
+	local step = GoalTracker.GuideStep(snapshot)
+	return if step then step.index else #PAGES + 1
+end
+
+local function stateOf(page: number, current: number?): StepState
+	if current == nil then
+		return "Next"
+	elseif page < current then
+		return "Done"
+	elseif page == current then
+		return "Now"
+	end
+	return "Next"
+end
+
+-- Reward line. The current step shows the server's own figure (it pays the larger of the
+-- flat Gold and N seconds of pond income); other steps show the flat floor.
+local function rewardText(page: number, state: StepState, snapshot: Types.Snapshot?): string
+	if state == "Done" then
+		return "Reward collected"
+	end
+	local def = Quests.Guide[page]
+	if state == "Now" and snapshot then
+		local step = GoalTracker.GuideStep(snapshot)
+		if step and step.quest.reward ~= "" then
+			return `Reward: {step.quest.reward}`
+		end
+	end
+	local parts = { `{Format.Number(def.rewardGold)}+ Gold` }
+	local bait = def.rewardBait
+	if bait then
+		local baitDef = Baits.Get(bait.id)
+		table.insert(parts, `{bait.amount} {if baitDef then baitDef.name else bait.id}`)
+	end
+	return `Reward: {table.concat(parts, " + ")}`
+end
 
 -- A centred caption over a role button (kept as a child label so existing names hold).
 local function buttonCaption(button: TextButton, props: { [string]: any }): TextLabel
@@ -126,28 +211,78 @@ local function buttonCaption(button: TextButton, props: { [string]: any }): Text
 	return label
 end
 
-function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: string?) -> ())?): Handle
+-- Every mutation, mildest first, as icon + "x1.5" (multipliers read from Config/Mutations).
+local function buildMutationRow(parent: Instance, compact: boolean, order: number): Frame
+	local row = Kit.Frame({
+		Name = "MutationRow",
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, if compact then 24 else 26),
+		LayoutOrder = order,
+		ZIndex = 49,
+		Parent = parent,
+	})
+	local layout = Kit.List(row, Enum.FillDirection.Horizontal, if compact then 6 else 9)
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	local iconSize = if compact then 20 else 22
+	local ids = Mutations.RollOrder
+	for i = #ids, 1, -1 do
+		local id: Types.MutationId = ids[i]
+		local item = Kit.Frame({
+			Name = id,
+			BackgroundTransparency = 1,
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.fromOffset(0, iconSize),
+			LayoutOrder = #ids - i,
+			ZIndex = 49,
+			Parent = row,
+		})
+		local itemLayout = Kit.List(item, Enum.FillDirection.Horizontal, 3)
+		itemLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		local icon = MutationIcon.Create(id, iconSize, 50)
+		if icon then
+			icon.LayoutOrder = 1
+			icon.Parent = item
+		end
+		local mult = Kit.Label({
+			Name = "Multiplier",
+			Text = `x{Mutations.GetMultiplier(id)}`,
+			Font = Kit.FontHeavy,
+			TextSize = T.Text.Caption,
+			TextColor3 = C.Foam,
+			TextWrapped = false,
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.fromOffset(0, iconSize),
+			LayoutOrder = 2,
+			ZIndex = 50,
+			Parent = item,
+		})
+		Kit.TextStroke(mult, C.Ink, 1.1)
+	end
+	return row
+end
+
+function GuideModal.Create(parentGui: ScreenGui, opts: Options): Handle
 	local compact = Kit.IsCompact()
 	local currentPage = 1
+	local pendingPage: number? = nil
 	local activePreview: ViewportFrame? = nil
-	local teleporting = false
+	local previewKey = ""
 
-	-- The shared shell (UI/Modal) owns the scrim, sign, close button, Escape / ButtonB, focus,
-	-- the panel-in pop and one-at-a-time. The body is a fixed layout: reading well + nav bar.
 	local modal = Modal.Create(parentGui, {
 		name = "Guide",
-		title = "ANGLER'S HANDBOOK",
-		tagline = "LEARN THE ROPES",
+		title = "LEARN THE ROPES",
+		tagline = "STARTER QUEST",
 		titleAlign = "Center",
 		size = {
-			desktop = UDim2.fromScale(0.76, 0.74),
+			desktop = UDim2.fromScale(0.76, 0.7),
 			compact = UDim2.fromScale(0.88, 0.84),
-			max = Vector2.new(560, 446),
+			max = Vector2.new(540, 340), -- was 560 x 446 for the long chapters
 		},
 		zIndex = MODAL_ZINDEX,
 		body = "Frame",
 	})
 	local body = modal.Body
+	local tagline = modal.Window:FindFirstChild("Tagline") :: TextLabel?
 
 	-- Inner Deep reading well
 	-- Nav buttons render at 44 pt or more on phones (Kit.Compact.TouchFloor, decision D6).
@@ -164,7 +299,7 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 	Kit.Gradient(contentStage, C.Deep, C.Deep:Lerp(C.Ink, 0.45))
 	local stageStroke = Kit.Stroke(contentStage, C.Ink, 2)
 
-	-- Illustrated 3D medallion on left (desktop) or compact top-left
+	-- 3D medallion: left column on desktop, top-left on phones.
 	local artSize = if compact then 82 else 118
 	local medallion = Kit.Frame({
 		Name = "Illustration",
@@ -187,26 +322,28 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		Parent = medallion,
 	})
 
-	local pageNumBadge = Kit.Label({
-		Name = "PageBadge",
-		Text = "1 / 6",
+	-- Done stamp over the medallion's corner (a check, in Kelp, on finished steps).
+	local doneStamp = Kit.Label({
+		Name = "DoneStamp",
+		Text = "✓",
 		Font = Kit.FontHeavy,
-		TextSize = T.Text.Caption,
+		TextSize = 18,
 		TextColor3 = C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		TextWrapped = false,
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, 10),
-		Size = UDim2.fromOffset(60, 22),
-		BackgroundColor3 = C.Ink,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(1, -4, 0, 4),
+		Size = UDim2.fromOffset(28, 28),
+		BackgroundColor3 = C.Kelp,
 		BackgroundTransparency = 0,
-		ZIndex = 50,
+		Visible = false,
+		ZIndex = 51,
 		Parent = medallion,
 	})
-	Kit.Corner(pageNumBadge, T.Radius.S)
-	Kit.Stroke(pageNumBadge, C.Brass, T.Stroke.Hairline)
+	Kit.Corner(doneStamp, 14)
+	Kit.Stroke(doneStamp, C.Ink, 2)
+	Kit.TextStroke(doneStamp, C.KelpDark, 1.2)
 
-	-- Scrollable text column on the right of the illustration
+	-- Text column right of the medallion (scrolls on small phones rather than shrinking text).
 	local textLeft = artSize + 24
 	local textScroll = Instance.new("ScrollingFrame")
 	textScroll.Name = "BodyScroll"
@@ -216,32 +353,63 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 	textScroll.Size = UDim2.new(1, -(textLeft + 12), 1, -20)
 	textScroll.CanvasSize = UDim2.new()
 	textScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	textScroll.ScrollBarThickness = 6 -- visible enough to say "this scrolls" at Body size
+	textScroll.ScrollBarThickness = 6
 	textScroll.ScrollBarImageColor3 = C.Brass
 	textScroll.ScrollingDirection = Enum.ScrollingDirection.Y
 	textScroll.ZIndex = 48
 	textScroll.Parent = contentStage
-	Kit.List(textScroll, Enum.FillDirection.Vertical, 7)
+	Kit.List(textScroll, Enum.FillDirection.Vertical, 8)
 	Kit.Padding(textScroll, 2, 2)
 
-	local chapterLabel = Kit.Label({
-		Name = "Chapter",
-		Text = "",
-		Font = Kit.FontHeavy,
-		TextSize = T.Text.Caption,
-		TextColor3 = C.Brass,
-		Size = UDim2.new(1, 0, 0, 18),
+	-- "STEP 3 OF 7" with the step's state chip at the right end.
+	local stepRow = Kit.Frame({
+		Name = "StepRow",
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 20),
 		LayoutOrder = 1,
 		ZIndex = 49,
 		Parent = textScroll,
 	})
-	Kit.TextStroke(chapterLabel, C.Ink, 1.1)
+	local stepLabel = Kit.Label({
+		Name = "Step",
+		Text = "",
+		Font = Kit.FontHeavy,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Mist,
+		TextWrapped = false,
+		Size = UDim2.new(1, -96, 1, 0),
+		ZIndex = 49,
+		Parent = stepRow,
+	})
+	Kit.TextStroke(stepLabel, C.Ink, 1.1)
+	local stateChip = Kit.Label({
+		Name = "StateChip",
+		Text = "",
+		Font = Kit.FontHeavy,
+		TextSize = T.Text.Caption,
+		TextColor3 = C.Foam,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.fromScale(1, 0.5),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 20),
+		BackgroundTransparency = 0,
+		BackgroundColor3 = C.Lagoon,
+		ZIndex = 50,
+		Parent = stepRow,
+	})
+	local chipCorner = Instance.new("UICorner")
+	chipCorner.CornerRadius = UDim.new(0.5, 0)
+	chipCorner.Parent = stateChip
+	Kit.Padding(stateChip, 8, 0)
+	local chipTextStroke = Kit.TextStroke(stateChip, C.Ink, 1.1)
 
 	local pageTitle = Kit.Label({
 		Name = "PageTitle",
 		Text = "",
 		Font = Kit.FontHeavy,
-		TextSize = if compact then 19 else 23,
+		TextSize = if compact then 20 else 24,
 		TextColor3 = C.Foam,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
@@ -254,11 +422,12 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 	local bodyLabel = Kit.Label({
 		Name = "Body",
 		Text = "",
+		RichText = true,
 		Font = Kit.FontBody,
-		-- Reading text: Body on desktop. Phones stay above the Caption floor (16 renders at
-		-- ~11.5 px at the 0.72 compact scale) and the column scrolls instead of shrinking.
+		-- Reading text: Body on desktop; phones stay above the Caption floor and scroll.
 		TextSize = if compact then 16 else T.Text.Body,
-		TextColor3 = C.Foam,
+		TextColor3 = C.Mist:Lerp(C.Foam, 0.5),
+		LineHeight = 1.12,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 3,
@@ -266,55 +435,56 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		Parent = textScroll,
 	})
 
-	local tipBox = Kit.Frame({
-		Name = "TipBox",
+	local mutationRow = buildMutationRow(textScroll, compact, 4)
+
+	-- Reward line: a quiet Shoal strip; the Gold figure is Sun (it is Gold).
+	local rewardBox = Kit.Frame({
+		Name = "RewardBox",
 		BackgroundColor3 = C.Shoal,
+		BackgroundTransparency = 0.25,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		LayoutOrder = 4,
+		LayoutOrder = 5,
 		ZIndex = 49,
 		Parent = textScroll,
 	})
-	Kit.Corner(tipBox, T.Radius.S)
-	local tipStroke = Kit.Stroke(tipBox, C.Brass, T.Stroke.Hairline)
-	Kit.Padding(tipBox, 9, 6)
-
-	local tipLabel = Kit.Label({
-		Name = "TipText",
+	Kit.Corner(rewardBox, T.Radius.S)
+	Kit.Padding(rewardBox, 9, 5)
+	local rewardLabel = Kit.Label({
+		Name = "RewardText",
 		Text = "",
-		Font = Kit.Font,
+		Font = Kit.FontHeavy,
 		TextSize = T.Text.Caption,
-		TextColor3 = C.Foam,
+		TextColor3 = C.Sun,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		ZIndex = 50,
-		Parent = tipBox,
+		Parent = rewardBox,
 	})
+	Kit.TextStroke(rewardLabel, C.Ink, 1.1)
 
-	-- Optional "Go There" button below medallion (left column) or inside textScroll on compact.
-	-- Travel is navigation, so Lagoon. On desktop the caption may wrap to two lines.
-	local goButtonHeight = Modal.ActionHeight(GO_BUTTON_HEIGHT)
-	local goButton = Kit.RoleButton({
-		Name = "GoThereButton",
+	-- The current step's do-it button, under the medallion on every layout so it never
+	-- scrolls out of view (on phones it used to sit last in the text column). Kelp: it starts
+	-- the step.
+	local actionHeight = Modal.ActionHeight(ACTION_BUTTON_HEIGHT)
+	local actionButton = Kit.RoleButton({
+		Name = "StepAction",
 		Text = "",
-		Size = if compact then UDim2.new(1, 0, 0, goButtonHeight) else UDim2.fromOffset(artSize, goButtonHeight),
-		Position = if compact then UDim2.fromOffset(0, 0) else UDim2.fromOffset(12, artSize + 30),
-		LayoutOrder = 5,
+		Size = UDim2.fromOffset(artSize, actionHeight),
+		Position = UDim2.fromOffset(12, artSize + (if compact then 18 else 22)),
 		Visible = false,
 		ZIndex = 50,
-		Parent = if compact then textScroll else contentStage,
-	}, "Lagoon", goButtonHeight)
-
-	local goLabel = buttonCaption(goButton, {
+		Parent = contentStage,
+	}, "Kelp", actionHeight)
+	local actionLabel = buttonCaption(actionButton, {
 		Name = "Caption",
-		Text = "Go There",
-		TextSize = if compact then 16 else T.Text.Caption,
-		TextWrapped = not compact,
+		Text = "",
+		TextSize = 16,
 		Position = UDim2.fromOffset(4, 0),
 		Size = UDim2.new(1, -8, 1, 0),
 	})
 
-	-- Bottom navigation bar: Prev + Page Dots + Next
+	-- Bottom bar: PREV, the step track, NEXT.
 	local navBar = Kit.Frame({
 		Name = "NavBar",
 		BackgroundTransparency = 1,
@@ -325,7 +495,9 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		Parent = body,
 	})
 
-	local navBtnW = if compact then 96 else 112
+	local navBtnW = if compact then 84 else 104
+	local knotSize = if compact then KNOT_SIZE_COMPACT else KNOT_SIZE
+	local knotSizeNow = if compact then KNOT_SIZE_NOW_COMPACT else KNOT_SIZE_NOW
 
 	local prevBtn = Kit.RoleButton({
 		Name = "PrevButton",
@@ -349,101 +521,144 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 	}, "Lagoon", navBtnH)
 	local nextLabel = buttonCaption(nextBtn, { Text = "NEXT ▶" })
 
-	local dotsHolder = Kit.Frame({
-		Name = "PageDots",
+	local track = Kit.Frame({
+		Name = "StepTrack",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(180, 28),
+		Size = UDim2.new(1, -(navBtnW * 2 + 12), 0, knotSize + 6),
 		ZIndex = 49,
 		Parent = navBar,
 	})
-	local dotsLayout = Kit.List(dotsHolder, Enum.FillDirection.Horizontal, 7)
-	dotsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	dotsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	local trackLayout = Kit.List(track, Enum.FillDirection.Horizontal, if compact then 3 else 5)
+	trackLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	trackLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 
-	local dotButtons: { TextButton } = {}
-	local dotStrokes: { UIStroke } = {}
+	type Knot = { button: TextButton, label: TextLabel, stroke: UIStroke }
+	local knots: { Knot } = {}
 
-	local close = modal.Close
-
-	-- However it closes (X, scrim, Escape, ButtonB, DONE, a bite, another pop-up opening),
-	-- the spinning preview goes with it.
 	modal.OnClose(function()
 		if activePreview then
 			activePreview:Destroy()
 			activePreview = nil
 		end
+		previewKey = ""
 	end)
 
 	local function renderPage(pageIdx: number)
 		currentPage = math.clamp(pageIdx, 1, #PAGES)
 		local spec = PAGES[currentPage]
+		local snapshot = ClientState.Snapshot
+		local current = currentStep(snapshot)
+		local state: StepState = stateOf(currentPage, current)
 
-		chapterLabel.Text = spec.tag
-		chapterLabel.TextColor3 = spec.accent:Lerp(C.Foam, 0.25)
+		local doneCount = if current then math.min(current - 1, #PAGES) else 0
+		if tagline then
+			tagline.Text = if doneCount >= #PAGES
+				then "STARTER QUEST COMPLETE"
+				else `STARTER QUEST  {doneCount} / {#PAGES} DONE`
+		end
+
+		stepLabel.Text = `STEP {currentPage} OF {#PAGES}`
 		pageTitle.Text = spec.title
-		bodyLabel.Text = spec.body
-		tipLabel.Text = spec.tip
-		tipStroke.Color = spec.accent:Lerp(C.Brass, 0.5)
+		bodyLabel.Text = highlight(spec.body)
+		mutationRow.Visible = spec.mutationRow == true
+		rewardLabel.Text = rewardText(currentPage, state, snapshot)
+		rewardLabel.TextColor3 = if state == "Done" then C.Mist else C.Sun
+
+		-- State chip: words and colour together (Done Kelp, Now Lagoon, Up next Shoal).
+		if state == "Done" then
+			stateChip.Text = "DONE ✓"
+			stateChip.BackgroundColor3 = C.KelpDark
+		elseif state == "Now" then
+			stateChip.Text = "YOUR STEP"
+			stateChip.BackgroundColor3 = C.LagoonDark
+		else
+			stateChip.Text = "UP NEXT"
+			stateChip.BackgroundColor3 = C.Shoal
+		end
+		chipTextStroke.Color = C.Ink
+		doneStamp.Visible = state == "Done"
+
 		stageStroke.Color = spec.accent:Lerp(C.Ink, 0.45)
 		medallionGrad.Color = ColorSequence.new(spec.accent:Lerp(C.Deep, 0.55), C.Ink)
 		medallionStroke.Color = spec.accent:Lerp(C.Brass, 0.4)
-		pageNumBadge.Text = `{currentPage} / {#PAGES}`
 		textScroll.CanvasPosition = Vector2.zero
 
-		if activePreview then
-			activePreview:Destroy()
-			activePreview = nil
-		end
-		local viewport = ModelPreview.Create(spec.preview)
-		viewport.Size = UDim2.fromScale(1, 1)
-		viewport.Parent = previewMount
-		ModelPreview.SetSpin(viewport, true)
-		activePreview = viewport
-
-		local hasTeleport = spec.teleportKind ~= nil
-		goButton.Visible = hasTeleport
-		if hasTeleport then
-			goLabel.Text = spec.teleportLabel or "Go There"
+		local key = `{spec.preview.kind}:{spec.preview.id}`
+		if key ~= previewKey or not activePreview then
+			if activePreview then
+				activePreview:Destroy()
+				activePreview = nil
+			end
+			local viewport = ModelPreview.Create(spec.preview)
+			viewport.Size = UDim2.fromScale(1, 1)
+			viewport.Parent = previewMount
+			ModelPreview.SetSpin(viewport, true)
+			activePreview = viewport
+			previewKey = key
 		end
 
-		-- First page: PREV greys out (Disabled) and stops taking taps.
+		-- The do-it button only on the step the player is on.
+		local action = if state == "Now" then GoalTracker.GuideAction(spec.questId) else nil
+		actionButton.Visible = action ~= nil
+		if action then
+			actionLabel.Text = action.label
+		end
+
 		local canGoBack = currentPage > 1
 		prevBtn.Interactable = canGoBack
 		Kit.SetRole(prevBtn, if canGoBack then "Lagoon" else "Disabled")
 		prevLabel.TextColor3 = if canGoBack then C.Foam else C.Mist
 
-		-- Last page: NEXT becomes DONE, a Kelp "go" button that closes the handbook.
 		local isLast = currentPage >= #PAGES
 		nextLabel.Text = if isLast then "DONE ✓" else "NEXT ▶"
 		Kit.SetRole(nextBtn, if isLast then "Kelp" else "Lagoon")
 
-		for i, dot in dotButtons do
-			local active = i == currentPage
-			dot.Size = UDim2.fromOffset(if active then 22 else 11, 11)
-			-- Navigation state is Lagoon (Brass is trim only and reads as Sun/Gold); the active
-			-- dot is also wider, so colour is not the only cue.
-			dot.BackgroundColor3 = if active then C.Lagoon else C.Shoal
-			dotStrokes[i].Color = if active then C.Lagoon:Lerp(C.Foam, 0.6) else C.Ink
+		-- Step track: done = Kelp with a check, the player's step = Lagoon and wider, the page
+		-- being read = a Foam ring.
+		for i, knot in knots do
+			local knotState = stateOf(i, current)
+			local reading = i == currentPage
+			knot.button.Size = UDim2.fromOffset(if knotState == "Now" then knotSizeNow else knotSize, knotSize)
+			knot.button.BackgroundColor3 = if knotState == "Done"
+				then C.Kelp
+				elseif knotState == "Now" then C.Lagoon
+				else C.Shoal
+			knot.label.Text = if knotState == "Done" then "✓" else tostring(i)
+			knot.label.TextColor3 = if knotState == "Next" then C.Mist else C.Foam
+			knot.stroke.Color = if reading then C.Foam else C.Ink
+			knot.stroke.Thickness = if reading then 2.2 else 1.4
 		end
 	end
 
 	for i = 1, #PAGES do
-		local dot = Kit.Button({
-			Name = "Dot" .. i,
+		local knot = Kit.Button({
+			Name = "Step" .. i,
 			Text = "",
 			BackgroundColor3 = C.Shoal,
-			Size = UDim2.fromOffset(11, 11),
+			Size = UDim2.fromOffset(knotSize, knotSize),
 			LayoutOrder = i,
 			ZIndex = 50,
-			Parent = dotsHolder,
+			Parent = track,
 		})
-		Kit.Corner(dot, 6)
-		local stroke = Kit.Stroke(dot, C.Ink, 1.4)
-		table.insert(dotButtons, dot)
-		table.insert(dotStrokes, stroke)
-		dot.Activated:Connect(function()
+		Kit.Corner(knot, knotSize // 2)
+		local stroke = Kit.Stroke(knot, C.Ink, 1.4)
+		local label = Kit.Label({
+			Name = "Number",
+			Text = tostring(i),
+			Font = Kit.FontHeavy,
+			TextSize = if compact then 16 else 13,
+			TextColor3 = C.Foam,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextWrapped = false,
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = 51,
+			Parent = knot,
+		})
+		Kit.TextStroke(label, C.Ink, 1)
+		table.insert(knots, { button = knot, label = label, stroke = stroke })
+		knot.Activated:Connect(function()
 			renderPage(i)
 		end)
 	end
@@ -458,40 +673,53 @@ function GuideModal.Create(parentGui: ScreenGui, onToast: ((text: string, kind: 
 		if currentPage < #PAGES then
 			renderPage(currentPage + 1)
 		else
-			close()
+			modal.Close()
 		end
 	end)
 
-	goButton.Activated:Connect(function()
-		local spec = PAGES[currentPage]
-		local kind = spec.teleportKind
-		if teleporting or not kind then
+	actionButton.Activated:Connect(function()
+		local action = GoalTracker.GuideAction(PAGES[currentPage].questId)
+		if action and stateOf(currentPage, currentStep(ClientState.Snapshot)) == "Now" then
+			modal.Close()
+			opts.onAction(action)
+		end
+	end)
+
+	-- A step completed while the handbook is open: move on to the new current step if the
+	-- player was reading the one they just finished, otherwise just repaint the states.
+	local lastStep = currentStep(ClientState.Snapshot)
+	ClientState.OnState(function(snapshot: Types.Snapshot)
+		local step = currentStep(snapshot)
+		if step == lastStep then
 			return
 		end
-		teleporting = true
-		task.spawn(function()
-			local response = Net.Invoke("Teleport", kind)
-			teleporting = false
-			if response.ok then
-				close()
-				if onToast then
-					onToast(`Arrived at {tostring(response.name)}.`, "good")
-				end
+		local previous = lastStep
+		lastStep = step
+		if modal.IsOpen() then
+			if previous and step and currentPage == previous and step <= #PAGES then
+				renderPage(step)
 			else
-				if onToast then
-					onToast(tostring(response.error or "Couldn't teleport right now."), "bad")
-				end
+				renderPage(currentPage)
 			end
-		end)
+		end
 	end)
 
 	return {
 		Open = function(page: number?)
-			renderPage(page or currentPage)
+			local step = currentStep(ClientState.Snapshot)
+			local fallback: number = if step and step <= #PAGES then step else currentPage
+			local target: number = page or pendingPage or fallback
+			pendingPage = nil
+			renderPage(target)
 			modal.Open()
 		end,
-		Close = close,
+		Close = modal.Close,
 		IsOpen = modal.IsOpen,
+		SetPage = function(page: number)
+			if not modal.IsOpen() then
+				pendingPage = math.clamp(page, 1, #PAGES)
+			end
+		end,
 	}
 end
 

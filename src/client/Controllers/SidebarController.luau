@@ -13,7 +13,7 @@
 --      al., CHI 2012: context-sensitive guidance beats on-demand help).
 -- On phones the column ends Kit.Compact.ThumbstickClearance above the bottom; if the card
 -- would cross that line, its detail text is dropped (the action button always stays). QUESTS,
--- the trophy and the card's action are TOUCH_FLOOR tall on phones (D6: 44 pt at the 0.72 floor).
+-- the trophy and the card's action are COMPACT_ROW_HEIGHT tall on phones (Kit.HudRow).
 --
 -- The Quests pop-up (own ScreenGui above the HUD) holds GUIDE (seven chain dots above the
 -- current step), NEXT GOALS (after the guide) and DAILY QUESTS (with the reset time in plain
@@ -71,13 +71,16 @@ local GUIDE_COUNT = #Quests.Guide -- chain dots in the pop-up's GUIDE section
 -- D6 touch floor (report "HUD content and popup panels", decision D6): 44 pt / 0.72 compact
 -- UIScale floor = 61.1, so 62 design px (Kit.Compact.TouchFloor).
 local TOUCH_FLOOR = Kit.Compact.TouchFloor
+-- The column's own buttons on phones (QUESTS, trophy, the card action): smaller than the
+-- touch floor so the column covers less of the scene (Kit.HudRow.CompactHeight). The pop-up
+-- keeps TOUCH_FLOOR.
+local COMPACT_ROW_HEIGHT = Kit.HudRow.CompactHeight
 
 -- Column layout (design px; report "HUD content and popup panels" step 3 layout table).
 local DESKTOP_ORIGIN = Vector2.new(20, 16)
 local COMPACT_ORIGIN = Vector2.new(10, 10)
-local DESKTOP_ROW_HEIGHT = 40 -- QUESTS / trophy row on desktop
-local DESKTOP_QUESTS_WIDTH = 160
-local COMPACT_QUESTS_WIDTH = 156
+local DESKTOP_ROW_HEIGHT = Kit.HudRow.Height -- QUESTS / trophy row on desktop (same as CLAIM / ?)
+local ROW_LABEL_STROKE = 1.3 -- QUESTS text outline, the same as the HUD's CLAIM label
 local DESKTOP_CARD_ACTION = 36 -- pinned card action button on desktop
 local DESKTOP_BOTTOM_RESERVE = 148 -- keeps the column off the CAST button / dock on desktop
 local DESKTOP_COLUMN_GAP = 8
@@ -364,12 +367,29 @@ end
 -- Drops the pinned card's detail line when the column would run into the reserved bottom
 -- area (thumbstick on phones, CAST / dock on desktop). It is retried when the card's title
 -- changes or the viewport resizes, never on a content-size change, so it cannot oscillate.
+local function columnOrigin(): Vector2
+	return if compact then COMPACT_ORIGIN else DESKTOP_ORIGIN
+end
+
+local function columnReserve(): number
+	return if compact then Kit.Compact.ThumbstickClearance else DESKTOP_BOTTOM_RESERVE
+end
+
+-- Design-px height of the column's ScreenGui (the whole viewport under the top bar).
+local function designHeight(scale: number): number
+	local gui = column.Parent :: ScreenGui?
+	return if gui then gui.AbsoluteSize.Y / scale else 0
+end
+
+-- The most room the column can have: from the top origin down to the bottom reserve. The
+-- detail line is judged against this, not the band position, so moving the column down to
+-- the mid band never costs the card its detail.
 local function fitColumn()
 	if not column or not columnScale then
 		return
 	end
 	local scale = if columnScale.Scale > 0 then columnScale.Scale else 1
-	local available = column.AbsoluteSize.Y / scale
+	local available = designHeight(scale) - columnOrigin().Y - columnReserve()
 	if nextCardDetail.Visible and fixedHeight(scale) > available + 0.5 then
 		detailSuppressed = true
 		nextCardDetail.Visible = false
@@ -403,14 +423,39 @@ local function layoutDock()
 		return
 	end
 	local scale = if columnScale.Scale > 0 then columnScale.Scale else 1
-	local available = column.AbsoluteSize.Y / scale
+	local available = designHeight(scale) - column.Position.Y.Offset - columnReserve()
 	dockRoom = math.floor(available - fixedHeight(scale) - columnGap())
 	dockBody.Size = UDim2.new(1, -8, 0, math.max(dockRoom, 0))
 	applyMode()
 end
 
+-- Popup (default): the column starts on the HUD's mid band (Kit.HudBand), level with the
+-- TELEPORT stack, and rises only as far as it must to clear the bottom reserve. Sidebar: the
+-- docked list needs the height, so the column stays at the top origin.
+local function placeColumn()
+	if not column or not columnScale then
+		return
+	end
+	local scale = if columnScale.Scale > 0 then columnScale.Scale else 1
+	local origin = columnOrigin()
+	local reserve = columnReserve()
+	local height = designHeight(scale)
+	local top = origin.Y
+	if hudMode ~= "Sidebar" then
+		top = Kit.BandTop(height, origin.Y, height - reserve - fixedHeight(scale))
+	end
+	if column.Position.Y.Offset ~= top or column.Position.X.Offset ~= origin.X then
+		column.Position = UDim2.fromOffset(origin.X, top)
+	end
+	local size = UDim2.new(0, WIDTH + 8, 1, -(top + reserve))
+	if column.Size ~= size then
+		column.Size = size
+	end
+end
+
 local function relayout()
 	fitColumn()
+	placeColumn()
 	layoutDock()
 end
 
@@ -805,7 +850,7 @@ local function renderNextCard(snapshot: Types.Snapshot?)
 	end
 	local step = GoalTracker.GuideStep(snapshot)
 	if step and not step.quest.done then
-		local prefix = `<font color="{richColor(C.Brass)}"><b>GUIDE {step.index}/{step.count}</b></font>`
+		local prefix = `<font color="{richColor(C.Brass)}"><b>LEARN THE ROPES {step.index}/{step.count}</b></font>`
 		setNextCard(`{prefix} - {escapeRich(step.quest.title)}`, step.hint, step.action)
 		return
 	end
@@ -854,10 +899,10 @@ local function buildColumn()
 		Name = "QuestsButton",
 		Text = "QUESTS",
 		TextSize = CAPTION,
-		Size = UDim2.fromOffset(DESKTOP_QUESTS_WIDTH, DESKTOP_ROW_HEIGHT),
+		Size = UDim2.new(1, -(DESKTOP_ROW_HEIGHT + DESKTOP_COLUMN_GAP), 0, DESKTOP_ROW_HEIGHT),
 		LayoutOrder = 1,
 		Parent = topRow,
-	}, "Lagoon", TOUCH_FLOOR)
+	}, "Lagoon", COMPACT_ROW_HEIGHT)
 	questsButton.Activated:Connect(function()
 		SidebarController.Toggle()
 	end)
@@ -875,7 +920,7 @@ local function buildColumn()
 		Size = UDim2.fromOffset(DESKTOP_ROW_HEIGHT, DESKTOP_ROW_HEIGHT),
 		LayoutOrder = 2,
 		Parent = topRow,
-	}, "Lagoon", TOUCH_FLOOR)
+	}, "Lagoon", COMPACT_ROW_HEIGHT)
 	trophyButton.Activated:Connect(function()
 		local current = handlers
 		if current then
@@ -949,7 +994,7 @@ local function buildColumn()
 		Size = UDim2.new(1, 0, 0, DESKTOP_CARD_ACTION),
 		LayoutOrder = 3,
 		Parent = nextCardContent,
-	}, "Kelp", TOUCH_FLOOR)
+	}, "Kelp", COMPACT_ROW_HEIGHT)
 	nextCardButton.Activated:Connect(function()
 		runAction(nextCardAction)
 	end)
@@ -972,21 +1017,23 @@ local function buildColumn()
 
 	local function layoutColumn()
 		compact = Kit.IsCompact()
-		local origin = if compact then COMPACT_ORIGIN else DESKTOP_ORIGIN
-		local reserve = if compact then Kit.Compact.ThumbstickClearance else DESKTOP_BOTTOM_RESERVE
-		column.Position = UDim2.fromOffset(origin.X, origin.Y)
-		column.Size = UDim2.new(0, WIDTH + 8, 1, -(origin.Y + reserve))
 		columnLayout.Padding = UDim.new(0, columnGap())
 
-		-- Phones: QUESTS, the trophy (matches QUESTS) and the card action at the touch floor;
-		-- the utility row keeps the HUD's own height.
-		local rowHeight = if compact then TOUCH_FLOOR else DESKTOP_ROW_HEIGHT
+		-- Phones: QUESTS, the trophy (matches QUESTS) and the card action at Kit.HudRow's
+		-- compact height, the same as the HUD's CLAIM / "?" row.
+		local rowHeight = if compact then COMPACT_ROW_HEIGHT else DESKTOP_ROW_HEIGHT
 		topRow.Size = UDim2.new(1, -8, 0, rowHeight)
-		questsButton.Size = UDim2.fromOffset(if compact then COMPACT_QUESTS_WIDTH else DESKTOP_QUESTS_WIDTH, rowHeight)
+		-- QUESTS fills the row beside the square trophy, exactly like CLAIM beside "?" below it.
+		questsButton.Size = UDim2.new(1, -(rowHeight + DESKTOP_COLUMN_GAP), 0, rowHeight)
 		questsButton.TextSize = if compact then T.Text.Body else CAPTION
+		-- Kit re-derives the outline from TextSize (above); match the CLAIM label's weight instead.
+		local outline = questsButton:FindFirstChild("TextOutline")
+		if outline and outline:IsA("UIStroke") then
+			outline.Thickness = ROW_LABEL_STROKE
+		end
 		trophyButton.Size = UDim2.fromOffset(rowHeight, rowHeight)
 		trophyButton.TextSize = if compact then T.Text.Title else T.Text.Button
-		nextCardButton.Size = UDim2.new(1, 0, 0, if compact then TOUCH_FLOOR else DESKTOP_CARD_ACTION)
+		nextCardButton.Size = UDim2.new(1, 0, 0, if compact then COMPACT_ROW_HEIGHT else DESKTOP_CARD_ACTION)
 		local padY = if compact then COMPACT_CARD_PAD_Y else DESKTOP_CARD_PAD_Y
 		nextCardPadding.PaddingTop = UDim.new(0, padY)
 		nextCardPadding.PaddingBottom = UDim.new(0, padY)
@@ -998,6 +1045,12 @@ local function buildColumn()
 	end
 	column:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutColumn)
 	columnScale:GetPropertyChangedSignal("Scale"):Connect(layoutColumn)
+	-- Kit.IsCompact reads the camera, which can report the real (phone) viewport after the gui
+	-- and scale have settled; without this the column kept its desktop layout on a phone.
+	local camera = workspace.CurrentCamera
+	if camera then
+		camera:GetPropertyChangedSignal("ViewportSize"):Connect(layoutColumn)
+	end
 	for _, item: GuiObject in { topRow, utilitySlot, nextCard } :: { GuiObject } do
 		item:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
 		item:GetPropertyChangedSignal("Visible"):Connect(relayout)
@@ -1018,7 +1071,7 @@ local function buildSections()
 	Kit.List(sectionsHost, Enum.FillDirection.Vertical, 10)
 
 	-- GUIDE: chain dots, then the current step (the pinned card's superset).
-	local guide, guideRows, note = section(sectionsHost, "Guide", "GUIDE", 1, C.Brass)
+	local guide, guideRows, note = section(sectionsHost, "Guide", "LEARN THE ROPES", 1, C.Brass)
 	guidePanel = guide
 	guideList = guideRows
 	guideNote = note
@@ -1195,7 +1248,7 @@ end
 local function readHudMode()
 	local value = player:GetAttribute("HudQuestsMode")
 	hudMode = if value == "Sidebar" then "Sidebar" else "Popup"
-	applyMode()
+	relayout() -- the mode decides the column's top (placeColumn), then applies the dock
 end
 
 -- Public API ---------------------------------------------------------------------------

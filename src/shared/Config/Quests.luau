@@ -52,7 +52,7 @@ Quests.DailyCount = 3
 Quests.Guide = {
 	{
 		id = "FirstCatch",
-		title = "Catch your first creature (Travel > Freshwater River)",
+		title = "Catch your first fish", -- was "Catch your first creature (Travel > Freshwater River)"
 		event = "Catch",
 		goal = 1,
 		rewardGold = 2_500,
@@ -60,7 +60,7 @@ Quests.Guide = {
 	},
 	{
 		id = "FirstPlace",
-		title = "Place a creature in your pond (Backpack > Place)",
+		title = "Place a fish in your pond", -- was "... (Backpack > Place)"
 		event = "PondSlotted",
 		goal = 1,
 		rewardGold = 2_500,
@@ -68,7 +68,7 @@ Quests.Guide = {
 	},
 	{
 		id = "CatchFive",
-		title = "Catch 5 creatures",
+		title = "Catch 5 fish",
 		event = "Catch",
 		goal = 5,
 		rewardGold = 7_500,
@@ -85,7 +85,7 @@ Quests.Guide = {
 	},
 	{
 		id = "FirstSale",
-		title = "Sell a creature (Backpack > Sell)",
+		title = "Sell a fish", -- was "... (Backpack > Sell)"
 		event = "Sell",
 		goal = 1,
 		rewardGold = 5_000,
@@ -93,7 +93,7 @@ Quests.Guide = {
 	},
 	{
 		id = "FirstWish",
-		title = "Pull a rod at the Rod Gacha Shrine",
+		title = "Pull a rod at the Shrine",
 		event = "RodPull",
 		goal = 1,
 		rewardGold = 10_000,
@@ -102,12 +102,14 @@ Quests.Guide = {
 	},
 	{
 		id = "ExpandPond",
-		title = "Unlock a new pond slot (My Pond)",
+		title = "Unlock a pond slot", -- was "... (My Pond)"
 		event = "BuySlot",
 		goal = 1,
 		rewardGold = 15_000,
 		rewardIncomeSeconds = 90, -- was flat only
-		rewardBait = { id = "StarlightRoe", amount = 1 },
+		-- was 1 Starlight Roe. A Roe now forces Legendary+ and one at minute 4 pulled slot 6 from ~19 to
+		-- ~11 min in longhorizon (reports/Epic and Legend bait design.md); Amethyst Lures do not move pacing.
+		rewardBait = { id = "AmethystLure", amount = 3 },
 	},
 } :: { QuestDef }
 
@@ -193,7 +195,7 @@ Quests.Daily = {
 		goalIncomeSeconds = 300,
 		rewardGold = 5_000,
 		rewardIncomeSeconds = 60,
-		rewardBait = { id = "StarlightRoe", amount = 1 },
+		rewardBait = { id = "AmethystLure", amount = 3 }, -- was 1 Starlight Roe (see ExpandPond)
 	},
 	{
 		id = "DailyWish",

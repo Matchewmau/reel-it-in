@@ -9,7 +9,7 @@
 --     per-rarity Strength (Commons get 40% of the personality, Legendary+ all of it);
 --   * it never touches zoneSize, gainRate, drainRate or startProgress, so the catch
 --     zone, the bar fill and Rarities.MinReelTime (the anti-cheat floor) stay purely
---     rarity + rod + assist driven;
+--     rarity + rod driven;
 --   * fish speed may move at most `MaxSpeedDeviation` from the rarity's base
 --     (checked by tools/sim/economy.luau).
 --
@@ -40,7 +40,7 @@ export type ReelProfile = {
 }
 
 -- What the client needs beyond ReelDifficulty to animate the marker. Every field is
--- already scaled by rarity strength and the reel assist.
+-- already scaled by rarity strength.
 export type ReelMotion = {
 	profile: string,
 	name: string,
@@ -151,7 +151,7 @@ ReelProfiles.Defs = {
 		speedScale = 0.95,
 	}),
 	-- Builds pressure, then erupts to an edge: hold still, then chase a long dash.
-	-- A Lurker's patience with a Diver's destination, for the Hot Springs (plan 3.2).
+	-- A Lurker's patience with a Diver's destination, for the Ember Grotto (plan 3.2).
 	Geyser = with("Geyser", "GEYSER", "Simmers... then erupts to the edge.", {
 		speedScale = 1.05,
 		pauseChance = 0.4,
@@ -192,7 +192,7 @@ ReelProfiles.BySpecies = {
 	MaelstromKraken = "Thrasher", -- every arm pulls a different way
 	SulfurSprat = "Darter", -- tiny and skittish, like the minnow
 	SteamshellTerrapin = "Lurker", -- pulls into its shell, then kicks off
-	GeyserEel = "Geyser", -- rides vent eruptions
+	GeyserEel = "Geyser", -- rides the smoker plumes
 	OpalPupfish = "Zigzag", -- territorial pupfish dart side to side
 	CinderSturgeon = "Thrasher", -- armoured bulk shaking on the line
 	SunforgeCoelacanth = "Geyser", -- molten core, slow build then a surge
@@ -215,18 +215,17 @@ local function towards(neutral: number, value: number, k: number): number
 	return neutral + (value - neutral) * k
 end
 
--- Applies a species' personality to its rarity's (already rod/beginner/assist
--- adjusted) reel. `calm` (0..1) further damps the personality, for the reel assist.
+-- Applies a species' personality to its rarity's (already rod/beginner adjusted)
+-- reel.
 -- Returns a new ReelDifficulty and the motion block for the Bite payload.
 -- gainRate, drainRate, startProgress and zoneSize are copied unchanged.
 function ReelProfiles.Build(
 	speciesId: string,
 	rarity: Rarity,
-	reel: Rarities.ReelDifficulty,
-	calm: number?
+	reel: Rarities.ReelDifficulty
 ): (Rarities.ReelDifficulty, ReelMotion)
 	local def = ReelProfiles.ForSpecies(speciesId)
-	local k = ReelProfiles.Strength(rarity) * (1 - math.clamp(calm or 0, 0, 1))
+	local k = ReelProfiles.Strength(rarity)
 	local dev = ReelProfiles.MaxSpeedDeviation
 
 	local out = table.clone(reel)

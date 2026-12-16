@@ -62,20 +62,23 @@ local function tierLabel(rarity: Rarity, pct: number): string
 end
 
 -- Adds one tier row per rarity plus a Total row. Returns the sum of the shown
--- (rounded) figures, for the rounding note.
+-- (rounded) figures, for the rounding note. A tier at exactly 0% (the tiers below a
+-- floor bait's floor, which cannot bite at all) gets no row: it adds nothing to the total.
 local function addTierLines(lines: { OddsLine }, odds: { [Rarity]: number }): number
 	local total = 0
 	local shownTotal = 0
 	for _, rarity: Rarity in Rarities.Order do
 		local pct = odds[rarity]
-		table.insert(lines, {
-			label = tierLabel(rarity, pct),
-			pct = pct,
-			color = Kit.RarityColor(rarity),
-			rarity = rarity,
-		})
-		total += pct
-		shownTotal += shownPct(pct)
+		if pct > 0 then
+			table.insert(lines, {
+				label = tierLabel(rarity, pct),
+				pct = pct,
+				color = Kit.RarityColor(rarity),
+				rarity = rarity,
+			})
+			total += pct
+			shownTotal += shownPct(pct)
+		end
 	end
 	table.insert(lines, { label = "Total", pct = total, color = C.Mist })
 	return shownTotal
@@ -114,7 +117,8 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 	for _, rarity: Rarity in Rarities.Order do
 		local rawIds = speciesByTier[rarity]
 		local ids: { string } = {}
-		if type(rawIds) == "table" then
+		-- A tier at 0% (below a floor bait's floor) lists no species.
+		if type(rawIds) == "table" and odds[rarity] > 0 then
 			for _, id in rawIds do
 				if type(id) == "string" then
 					table.insert(ids, id)
