@@ -204,6 +204,12 @@ function Mutations.GetChance(id: MutationId, ctx: RollContext): number
 	return math.clamp(chance * weatherMult * affinity * (1 + ctx.mutationBonus), 0, Mutations.MaxChance)
 end
 
+-- The relative "+X% Mutation" of one cast: the rod's and the bait's (its tier perk) multiply, then
+-- the live-event multiplier. Shared by the cast and tools/sim/economy.luau.
+function Mutations.CombineBonus(rodBonus: number, baitBonus: number, liveMultiplier: number): number
+	return (1 + rodBonus) * (1 + baitBonus) * liveMultiplier - 1
+end
+
 -- Rod and bait mutation affinities multiply together; unlocks are OR-ed. One definition for the
 -- cast (FishingService.handleCast) and for tools/sim/economy.luau, so the sim checks the real merge.
 function Mutations.MergeAffinity(a: { [MutationId]: number }?, b: { [MutationId]: number }?): { [MutationId]: number }

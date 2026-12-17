@@ -10,18 +10,33 @@ local roblox = require("@lune/roblox")
 
 local Loader = {}
 
--- Minimal stand-in for Roblox's Random, backed by math.random.
+-- Minimal stand-in for Roblox's Random. Unseeded it is backed by math.random; seeded
+-- (`Random.new(seed)`, e.g. the Merchant's per-rotation roll) it is a deterministic Park-Miller
+-- generator, so the same seed always gives the same sequence, as on Roblox.
 local RandomShim = {}
 RandomShim.__index = RandomShim
-function RandomShim.new()
-	return setmetatable({}, RandomShim)
+local LCG_MOD = 2_147_483_647
+function RandomShim.new(seed: number?)
+	local self = setmetatable({}, RandomShim) :: any
+	if seed ~= nil then
+		self._state = (math.floor(math.abs(seed)) % (LCG_MOD - 1)) + 1
+	end
+	return self
+end
+function RandomShim:_next(): number
+	local s = self :: any
+	if s._state == nil then
+		return math.random()
+	end
+	s._state = (s._state * 48_271) % LCG_MOD
+	return (s._state - 1) / (LCG_MOD - 1)
 end
 function RandomShim:NextNumber(min: number?, max: number?): number
 	local lo, hi = min or 0, max or 1
-	return lo + math.random() * (hi - lo)
+	return lo + self:_next() * (hi - lo)
 end
 function RandomShim:NextInteger(min: number, max: number): number
-	return math.random(min, max)
+	return min + math.min(math.floor(self:_next() * (max - min + 1)), max - min)
 end
 Loader.Random = RandomShim
 

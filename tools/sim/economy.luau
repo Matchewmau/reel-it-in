@@ -233,40 +233,32 @@ do
 	check("★1 -> ★5 takes 2+4+8+16 = 30 duplicates", dupes == 30, tostring(dupes))
 end
 
--- 5a. Gold prices that scale (Phase 1.4) ------------------------------------------------
+-- 5a. Gold prices: flat rod pulls with a free welcome pull (2026-12-18) ------------------------
 
-print("\n== Scaling Gold prices ==")
+print("\n== Rod pull prices (flat) ==")
 do
 	local gacha = Rods.Gacha
-	check("the first Gold pull costs the base price", Rods.GetPullCost(0) == gacha.PullCost)
-	local monotonic, capped = true, true
-	local previous = 0
-	for n = 0, 2000 do
-		local cost = Rods.GetPullCost(n)
-		if cost < previous then
-			monotonic = false
-		end
-		if cost > gacha.PullCostCap then
-			capped = false
-		end
-		previous = cost
+	check(
+		"a player's first single Gold pull is the free welcome pull, and only that one",
+		Rods.GetPullCost(0) == 0
+			and Rods.IsWelcomePull(0, 1)
+			and not Rods.IsWelcomePull(0, gacha.MultiCount)
+			and not Rods.IsWelcomePull(1, 1)
+	)
+	local flat = true
+	for n = 1, 2000 do
+		flat = flat and Rods.GetPullCost(n) == gacha.PullCost
 	end
-	check("pull price never falls as Gold pulls are bought", monotonic)
-	check("pull price never exceeds the ceiling", capped and Rods.GetPullCost(10_000) == gacha.PullCostCap)
-
+	check("every later Gold pull costs the same flat price, however many were bought", flat)
 	local multiOk = true
-	for _, n in { 0, 37, 150, 900 } do
-		local sum = 0
-		for offset = 0, gacha.MultiCount - 1 do
-			sum += Rods.GetPullCost(n + offset)
-		end
-		local multi = Rods.GetMultiCost(n)
-		-- Within rounding (3 significant figures) of the discounted sum, never above the sum.
-		if multi > sum or math.abs(multi - sum * (1 - gacha.MultiDiscount)) > sum * 0.006 then
-			multiOk = false
-		end
+	local expectedMulti = gacha.PullCost * gacha.MultiCount * (1 - gacha.MultiDiscount)
+	for _, n in { 0, 1, 37, 150, 900 } do
+		multiOk = multiOk and Rods.GetMultiCost(n) == Rods.GetMultiCost(0)
 	end
-	check(`a {gacha.MultiCount}-pull costs the next {gacha.MultiCount} prices less the discount`, multiOk)
+	check(
+		`a {gacha.MultiCount}-pull is always {gacha.MultiCount} flat prices less the discount`,
+		multiOk and math.abs(Rods.GetMultiCost(0) - expectedMulti) <= expectedMulti * 0.006
+	)
 	check(
 		"only 1 and MultiCount pulls have a price",
 		Rods.GetPullBatchCost(0, 1) ~= nil
@@ -274,6 +266,26 @@ do
 			and Rods.GetPullBatchCost(0, 2) == nil
 			and Rods.GetPullBatchCost(0, 0) == nil
 	)
+	-- The welcome pull is a new rod: never below WelcomeMinRarity, the disclosure says so too.
+	local minRarity = Rods.WelcomeMinRarity()
+	local below = 0
+	for _ = 1, 20_000 do
+		local rodId = Rods.RollPull(rng, 0, false, minRarity)
+		if not Rarities.IsAtLeast(Rods.Defs[rodId].rarity, minRarity) then
+			below += 1
+		end
+	end
+	local welcomeOdds, welcomeOk = 0, true
+	for _, entry in Rods.GetPullOdds(0, false, minRarity) do
+		welcomeOdds += entry.pct
+		welcomeOk = welcomeOk and Rarities.IsAtLeast(entry.rarity, minRarity)
+	end
+	check(
+		`the welcome pull is always {minRarity} or better (20k rolls) and its odds say so`,
+		below == 0 and welcomeOk and near(welcomeOdds, 100, 1e-9),
+		tostring(below)
+	)
+	check("the rod shrine is expensive: one pull costs more than pond slot 5", gacha.PullCost > PondConfig.SlotCosts[5])
 
 	-- Fusion: a shard costs more with every star and every rarity tier, and taking
 	-- every rod to max stars must outlast the slot ladder by a wide margin.
@@ -294,10 +306,9 @@ do
 	end
 	print(
 		string.format(
-			"  first pull %d | pull #100 %d | ceiling %d | all slots %d | all rods to ★%d by fusion %d",
-			Rods.GetPullCost(0),
-			Rods.GetPullCost(99),
-			gacha.PullCostCap,
+			"  pull %d (welcome pull free) | 10-pull %d | all slots %d | all rods to ★%d by fusion %d",
+			gacha.PullCost,
+			Rods.GetMultiCost(1),
 			slotTotal,
 			Rods.Stars.Max,
 			fuseTotal
@@ -662,19 +673,67 @@ end
 
 -- 5b. Quests -------------------------------------------------------------------------------
 
-print("\n== Bait Merchant featured deal ==")
+print("\n== Bait Merchant random deal ==")
 do
-	local poolOk, priceOk = true, true
-	for _, entry in Baits.Merchant.Pool do
-		local def = Baits.Defs[entry.baitId]
-		if not def or entry.basePrice <= 0 then
-			poolOk = false
-		elseif def.price and def.price ~= entry.basePrice then
-			priceOk = false
+	-- 4 weeks of rotations: every deal is a counter bait of Common, Uncommon or Rare at its counter
+	-- price less the discount, never the same bait twice in a row, deterministic, and a player
+	-- without the Ember Grotto never gets a Thermal bait.
+	local ROTATIONS = 4 * 7 * 24 * 4
+	local start = 1_900_000 -- any rotation number: the roll is a function of it alone
+	local tierCount: { [string]: number } = {}
+	local seenBait: { [string]: boolean } = {}
+	local shapeOk, repeatOk, stableOk, lockedOk, capOk = true, true, true, true, true
+	local previous: string? = nil
+	for rotation = start, start + ROTATIONS - 1 do
+		local deal = Baits.GetMerchantDeal(rotation, true)
+		local def = Baits.Defs[deal.baitId]
+		shapeOk = shapeOk
+			and def ~= nil
+			and def.price ~= nil
+			and not Rarities.IsAtLeast(def.rarity, "Epic")
+			and deal.basePrice == def.price
+			and deal.salePrice == Baits.MerchantSalePrice(def.price)
+			and deal.salePrice < deal.basePrice
+		capOk = capOk and deal.maxBundles == Baits.Merchant.MaxBundles[def.rarity] and deal.maxBundles >= 1
+		repeatOk = repeatOk and deal.baitId ~= previous
+		previous = deal.baitId
+		stableOk = stableOk and Baits.GetMerchantDeal(rotation, true).baitId == deal.baitId
+		local locked = Baits.GetMerchantDeal(rotation, false)
+		local lockedDef = Baits.Defs[locked.baitId]
+		lockedOk = lockedOk and lockedDef.biome ~= "Thermal" and lockedDef.rarity == def.rarity
+		if def.biome ~= "Thermal" then
+			lockedOk = lockedOk and locked.baitId == deal.baitId
+		end
+		tierCount[def.rarity] = (tierCount[def.rarity] or 0) + 1
+		seenBait[deal.baitId] = true
+	end
+	check("every deal is a Common, Uncommon or Rare counter bait at its counter price less the discount", shapeOk)
+	check("each deal's stock cap is its tier's", capOk)
+	check("the Merchant never features the same bait two rotations in a row", repeatOk)
+	check("the deal is the same every time it is asked for (every server agrees)", stableOk)
+	check("a player without the Ember Grotto gets the same tier from a water they can fish", lockedOk)
+	local everyBait = true
+	for _, id in Baits.DisplayOrder do
+		local def = Baits.Defs[id]
+		if def.price and not Rarities.IsAtLeast(def.rarity, "Epic") then
+			everyBait = everyBait and seenBait[id] == true
 		end
 	end
-	check("every featured-deal bait exists and has a positive price", poolOk)
-	check("featured-deal base price matches the counter price where one exists", priceOk)
+	check("every Common, Uncommon and Rare counter bait comes up in 4 weeks", everyBait)
+	local weightTotal = 0
+	for _, tier in Baits.MerchantTiers do
+		weightTotal += Baits.Merchant.TierWeights[tier]
+	end
+	local shareOk = true
+	local parts = {}
+	for _, tier in Baits.MerchantTiers do
+		local share = (tierCount[tier] or 0) / ROTATIONS
+		local expected = Baits.Merchant.TierWeights[tier] / weightTotal
+		shareOk = shareOk and math.abs(share - expected) < 0.03
+		table.insert(parts, string.format("%s %.1f%%", tier, share * 100))
+	end
+	print("  tier share over 4 weeks: " .. table.concat(parts, " | "))
+	check("the deal's tier follows Merchant.TierWeights (within 3 pp over 4 weeks)", shareOk)
 	check(
 		"featured-deal discount is a real discount (0-100%)",
 		Baits.Merchant.Discount > 0 and Baits.Merchant.Discount < 1
@@ -2077,27 +2136,66 @@ do
 	end
 	check("floorTilt needs a minRarity; weightPowerMult is at least 1", fieldsOk)
 
+	-- The two bait rules (2026-12-18): tier perks never fall as rarity rises and every bait carries
+	-- at least its tier's; Rare-or-better bait has its floor one tier below its own rarity.
+	local perksRise, perksApplied, floorRule = true, true, true
+	for index = 2, #Rarities.Order do
+		local lower = Baits.TierPerks[Rarities.Order[index - 1]]
+		local upper = Baits.TierPerks[Rarities.Order[index]]
+		perksRise = perksRise
+			and upper.mutationBonus > lower.mutationBonus
+			and upper.weightPowerMult > lower.weightPowerMult
+			and upper.fishSlow > lower.fishSlow
+	end
+	for _, def in Baits.Defs do
+		local perk = Baits.TierPerks[def.rarity]
+		perksApplied = perksApplied
+			and (def.mutationBonus or 0) >= perk.mutationBonus
+			and (def.weightPowerMult or 1) >= perk.weightPowerMult
+			and (def.fishSlow or 0) >= perk.fishSlow
+		local order = Rarities.Get(def.rarity).order
+		if order >= Rarities.Get("Rare").order then
+			floorRule = floorRule and def.minRarity == Rarities.Order[order - 1] and (def.floorTilt or 0) > 0
+		else
+			floorRule = floorRule and def.minRarity == nil
+		end
+	end
+	check("every tier perk (mutation, weight, slower fish) grows with bait rarity", perksRise)
+	check("every bait carries at least its tier's perks", perksApplied)
+	check("floor rule: Rare+ bait never hooks more than one tier below its rarity (and tilts)", floorRule)
+	check(
+		"fish slow-down stays a help, not a free catch (Mythic tier at most 25%)",
+		Baits.TierPerks.Mythic.fishSlow <= 0.25
+	)
+	local amethystLow = odds("AmethystLure", 1)
+	check(
+		"Amethyst Lure can no longer hook a Common or Uncommon (owner report)",
+		amethystLow.Common == 0 and amethystLow.Uncommon == 0
+	)
+
 	-- All three work in every water, are never sold at the counter or in the crate, and are
 	-- never the Club's daily bait.
 	local shapeOk, crateOk = true, true
 	for _, id in chase do
 		local def = Baits.Defs[id]
 		shapeOk = shapeOk and def.biome == nil and def.price == nil and Baits.IsChaseBait(def)
+		local inCrate = false
 		for _, entry in Baits.Crate.Entries do
-			crateOk = crateOk and entry.baitId ~= id
+			inCrate = inCrate or entry.baitId == id
 		end
+		crateOk = crateOk and not inCrate -- false as soon as one chase bait is in the crate
 		shapeOk = shapeOk and Monetization.Club.DailyBait[id] == nil
 		for _, biome in Biomes.Order do
 			shapeOk = shapeOk and Baits.IsCompatible(id, biome)
 		end
 	end
 	check("chase baits work in every water, have no counter price and are not Club baits", shapeOk)
-	check("no chase bait is in the Bait Crate", crateOk)
-	local crateChaseFree = true
+	check("the chase baits are in the Bait Crate (their supply since 2026-12-18)", not crateOk)
+	local crateThermalFree = true
 	for _, entry in Baits.Crate.Entries do
-		crateChaseFree = crateChaseFree and not Baits.IsChaseBait(Baits.Defs[entry.baitId])
+		crateThermalFree = crateThermalFree and Baits.Defs[entry.baitId].biome ~= "Thermal"
 	end
-	check("the Bait Crate holds no Epic-or-better bait", crateChaseFree)
+	check("the Bait Crate holds no Thermal bait (the Ember Grotto opens at Tide 1)", crateThermalFree)
 	check(
 		"no chase bait is refunded after a lost fish (the bite reveals the rarity)",
 		not Rarities.RefundsLostFishBait(Baits.Defs.AmethystLure.rarity)
@@ -2129,7 +2227,13 @@ do
 
 	-- The roll itself never draws below the floor (Monte Carlo on the most boosted stack).
 	local belowFloor = 0
-	for _, id in { "PhoenixEmber", "StarlightRoe" } do
+	local floored = {}
+	for _, id in Baits.DisplayOrder do
+		if Baits.Defs[id].minRarity then
+			table.insert(floored, id)
+		end
+	end
+	for _, id in floored do
 		local def = Baits.Defs[id]
 		local ctx = Creatures.ComposeRollContext({
 			rodLuck = Rods.GetStats("ChronosSovereignRod", Rods.Stars.Max).luck,
@@ -2151,7 +2255,11 @@ do
 			end
 		end
 	end
-	check("RollRarity never draws a tier below a bait's floor (200k rolls)", belowFloor == 0, tostring(belowFloor))
+	check(
+		`RollRarity never draws a tier below a bait's floor ({#floored} floor baits x 100k rolls)`,
+		belowFloor == 0,
+		tostring(belowFloor)
+	)
 
 	-- Tilt: without it the rod cancels out of a floor entirely (the reason it exists); with it
 	-- the top tiers grow with luck, never by more than TiltCap between adjacent tiers, and the
@@ -2198,14 +2306,17 @@ do
 		ladderOk = ladderOk
 			and amethyst.Rare > phoenix.Rare
 			and amethyst.Rare > roe.Rare
-			and phoenix.Epic > amethyst.Epic
+			-- Past Luck 20 (a stacked live event at best) Amethyst's Rare share is so small that its
+			-- untilted Epic share passes Phoenix's; Phoenix still tops Legendary + Mythic there.
+			and (luck > 20 or phoenix.Epic > amethyst.Epic)
+			and phoenix.Legendary + phoenix.Mythic > amethyst.Legendary + amethyst.Mythic
 			and phoenix.Epic > roe.Epic
 			and roe.Legendary > phoenix.Legendary
 			and roe.Legendary > amethyst.Legendary
 			and roe.Mythic > phoenix.Mythic
 			and phoenix.Mythic > amethyst.Mythic
 	end
-	check("Amethyst tops Rare, Phoenix tops Epic, Roe tops Legendary and Mythic at every luck", ladderOk)
+	check("Amethyst tops Rare, Phoenix tops Epic (to Luck 20) and Legendary+, Roe tops Legendary and Mythic", ladderOk)
 	local amethyst1 = odds("AmethystLure", 1)
 	check(
 		"Amethyst Lure (starter rod): high Rare / Epic / Legendary-and-higher chance",
@@ -2217,13 +2328,21 @@ do
 		roe1.Mythic > 0.1 and roe1.Legendary > roe1.Mythic
 	)
 
-	-- Supply: Merchant deals only. Units per hour per player implied by the pool's caps.
-	local rotationsPerHour = 3600 / Baits.Merchant.RotationSeconds
+	-- Supply: the Bait Crate's stock. Crates per hour per player x the consolidated Epic+ rate (pity
+	-- included) x each chase bait's share of the chase weights (the pity crate keeps the same shares).
+	local cratesPerHour = Baits.Crate.StockPerRotation * 3600 / Baits.Merchant.RotationSeconds
+	local chaseWeight = 0
+	for _, entry in Baits.Crate.Entries do
+		if Baits.IsChaseBait(Baits.Defs[entry.baitId]) then
+			chaseWeight += entry.weight
+		end
+	end
 	local unitsPerHour: { [string]: number } = {}
-	for _, entry in Baits.Merchant.Pool do
-		local def = Baits.Defs[entry.baitId]
-		local units = def.bundle * (entry.maxBundles or Baits.Merchant.MaxBundles)
-		unitsPerHour[entry.baitId] = (unitsPerHour[entry.baitId] or 0) + units * rotationsPerHour / #Baits.Merchant.Pool
+	for _, entry in Baits.Crate.Entries do
+		if Baits.IsChaseBait(Baits.Defs[entry.baitId]) then
+			unitsPerHour[entry.baitId] = (unitsPerHour[entry.baitId] or 0)
+				+ cratesPerHour * Baits.ConsolidatedCrateChaseRate() * entry.weight / chaseWeight * entry.amount
+		end
 	end
 	local supplyOk = true
 	local parts = {}
@@ -2232,23 +2351,67 @@ do
 		supplyOk = supplyOk and perHour > 0 and perHour <= SUPPLY_CEILING[id]
 		table.insert(parts, string.format("%s %.2f/h", id, perHour))
 	end
-	check("Merchant supply per player stays under the sweep's ceilings", supplyOk, table.concat(parts, ", "))
-	local capsOk = true
-	for _, entry in Baits.Merchant.Pool do
+	check("Bait Crate supply per player stays under the sweep's ceilings", supplyOk, table.concat(parts, ", "))
+	check(
+		"the Bait Crate has a per-rotation stock and a pity",
+		Baits.Crate.StockPerRotation >= 1
+			and Baits.Crate.PityThreshold >= 2
+			and Baits.Crate.MultiCount <= Baits.Crate.StockPerRotation
+	)
+
+	-- Crate pity: the disclosure matches the roll, and the long-run rate matches the formula.
+	local crateWorst, crateFloorOk = 0, true
+	for _, entry in Baits.GetCrateOdds(Baits.Crate.PityThreshold - 1) do
+		crateFloorOk = crateFloorOk and Baits.IsChaseBait(Baits.Defs[entry.baitId])
+	end
+	local counts: { [string]: number } = {}
+	local CRATES = 300_000
+	for _ = 1, CRATES do
+		local entry = Baits.RollCrate(rng, 0)
+		counts[entry.baitId] = (counts[entry.baitId] or 0) + 1
+	end
+	for _, entry in Baits.GetCrateOdds(0) do
+		crateWorst = math.max(crateWorst, math.abs((counts[entry.baitId] or 0) / CRATES * 100 - entry.pct))
+	end
+	local cratePity, chaseHits = 0, 0
+	for _ = 1, CRATES do
+		local entry, newPity = Baits.RollCrate(rng, cratePity)
+		cratePity = newPity
 		if Baits.IsChaseBait(Baits.Defs[entry.baitId]) then
-			capsOk = capsOk and entry.maxBundles ~= nil and entry.maxBundles <= Baits.Merchant.MaxBundles
+			chaseHits += 1
 		end
 	end
-	check("every chase-bait Merchant entry carries its own stock cap", capsOk)
+	print(
+		string.format(
+			"  crate chase bait: %.2f%% before pity, consolidated %.2f%% (observed %.2f%%)",
+			Baits.CrateChaseChance() * 100,
+			Baits.ConsolidatedCrateChaseRate() * 100,
+			chaseHits / CRATES * 100
+		)
+	)
+	check("the pity crate holds only Epic-or-better bait", crateFloorOk)
+	check(
+		"disclosed crate odds match RollCrate (max error < 0.25 pp)",
+		crateWorst < 0.25,
+		string.format("%.3f", crateWorst)
+	)
+	check(
+		"consolidated crate chase rate matches simulation",
+		near(chaseHits / CRATES, Baits.ConsolidatedCrateChaseRate(), 0.003)
+	)
 	local rewardsOk = true
 	for _, list in { Quests.Guide, Quests.Daily } do
 		for _, def in list do
 			if def.rewardBait then
-				rewardsOk = rewardsOk and Baits.Defs[def.rewardBait.id].minRarity == nil
+				local floor = Baits.Defs[def.rewardBait.id].minRarity
+				rewardsOk = rewardsOk and (floor == nil or not Rarities.IsAtLeast(floor, "Epic"))
 			end
 		end
 	end
-	check("no quest hands out a floor bait (a Roe at minute 4 pulled slot 6 from 19 to 11 min)", rewardsOk)
+	check(
+		"no quest hands out an Epic-floor bait or better (a Roe at minute 4 pulled slot 6 from 19 to 11 min)",
+		rewardsOk
+	)
 end
 
 -- 6d. Every bait's weight and mutation effects ------------------------------------------------
@@ -2278,7 +2441,12 @@ do
 
 	local function mutationChance(id: string, rodDef: any, bait: any, weather: string, night: boolean): number
 		local ctx: Mutations.RollContext = {
-			mutationBonus = (Rods.GetStats(rodDef.id, 1)).mutationBonus,
+			-- The cast's own merge: rod x bait tier bonus (Mutations.CombineBonus), no live event.
+			mutationBonus = Mutations.CombineBonus(
+				(Rods.GetStats(rodDef.id, 1)).mutationBonus,
+				if bait then bait.mutationBonus or 0 else 0,
+				1
+			),
 			isNight = night,
 			weather = weather :: any,
 			affinity = Mutations.MergeAffinity(rodDef.mutationAffinity, if bait then bait.mutationAffinity else nil),
@@ -2295,7 +2463,7 @@ do
 		local def = Baits.Defs[baitId]
 		local power = starter.weight * (def.weightPowerMult or 1)
 		local mean, low = weightStats(power, def.minWeightRatio)
-		local hasWeight = def.weightPowerMult ~= nil or def.minWeightRatio ~= nil
+		local hasWeight = (def.weightPowerMult or 1) > 1 or def.minWeightRatio ~= nil
 		if hasWeight then
 			weightOk = weightOk and mean > bareMean + 0.01
 			floorOk = floorOk and low >= (def.minWeightRatio or Creatures.Weight.MinRatio) - 1e-9
@@ -2322,11 +2490,16 @@ do
 					local expected = Mutations.Defs[id].baseChance
 						* Weather.Get("Clear").mutationMultiplier
 						* (1 + starter.mutationBonus)
+						* (1 + (def.mutationBonus or 0))
 					mutationOk = mutationOk and with > 0 and near(open, expected, 1e-12)
 				end
 				table.insert(shifts, string.format("%s %.2f%% -> %.2f%%", id, bare * 100, with * 100))
 			else
-				untouchedOk = untouchedOk and with == bare and withNight == bareNight
+				-- Only the tier's relative bonus moves a mutation the bait does not list.
+				local tierFactor = 1 + (def.mutationBonus or 0)
+				untouchedOk = untouchedOk
+					and near(with, math.min(bare * tierFactor, Mutations.MaxChance), 1e-12)
+					and near(withNight, math.min(bareNight * tierFactor, Mutations.MaxChance), 1e-12)
 			end
 		end
 
@@ -2338,16 +2511,17 @@ do
 				mean,
 				low,
 				if hasWeight then string.format(" (bare %.2fx)", bareMean) else "",
-				if #shifts > 0 then table.concat(shifts, ", ") else "none"
+				(if #shifts > 0 then table.concat(shifts, ", ") .. ", " else "")
+					.. (if (def.mutationBonus or 0) > 0 then `all x{1 + def.mutationBonus}` else "none")
 			)
 		)
 	end
 	check("a bait with a weight power or a minimum rolls heavier than the bare hook", weightOk)
 	check("a minimum weight is never undercut", floorOk)
-	check("a bait with no weight field rolls exactly like the bare hook", noEffectOk)
+	check("a Common bait (no weight perk) rolls exactly like the bare hook", noEffectOk)
 	check("a bait's mutation boost is exactly its affinity x the open chance", mutationOk)
 	check("a bait that unlocks a mutation opens it where the rod alone cannot", unlockOk)
-	check("a bait changes no mutation it does not list", untouchedOk)
+	check("a bait moves a mutation it does not list only by its tier's relative bonus", untouchedOk)
 
 	-- Rod and bait stack: multiplied affinities, OR-ed unlocks, and the rod's +% Mutation.
 	local roe = Baits.Defs.StarlightRoe
@@ -2367,20 +2541,23 @@ do
 			voidRoeStorm * 100
 		)
 	)
+	local roeTier = 1 + (roe.mutationBonus or 0)
 	check(
-		"Starlight Roe doubles Void-Touched on Chronos, which already unlocks it",
-		near(voidRoeChronos, voidAlone * 2, 1e-12)
+		"Starlight Roe doubles Void-Touched on Chronos (x2, plus its Mythic tier bonus)",
+		near(voidRoeChronos, voidAlone * 2 * roeTier, 1e-12)
 	)
 	check(
-		"Void-Touched with Roe on the starter rod is 1% (0.5% base x2), Chronos adds its +30% Mutation",
-		near(voidRoeStarter, 0.01, 1e-12) and near(voidRoeChronos, 0.01 * 1.3, 1e-12)
+		"Void-Touched with Roe: starter 0.5% x2 x tier; Chronos adds its x3 and +60% Mutation",
+		near(voidRoeStarter, 0.005 * 2 * roeTier, 1e-12)
+			and near(voidRoeChronos, 0.005 * 2 * 3 * (1 + chronos.mutationBonus) * roeTier, 1e-12)
 	)
 	check("a Storm lifts Roe's Void-Touched chance", voidRoeStorm > voidRoeChronos)
 	local goldenRod = mutationChance("Golden", harpoon, nil, "Clear", false)
 	local goldenRodGeode = mutationChance("Golden", harpoon, geode, "Clear", false)
 	check(
-		"rod x bait affinity multiplies (Gilded Harpoon x2 with Mineral Geode x2 = x4 Golden)",
-		near(goldenRodGeode, goldenRod * 2, 1e-12) and near(goldenRod, 0.03 * 2 * (1 + 0.10), 1e-12)
+		"rod x bait affinity multiplies (Gilded Harpoon x3 with Mineral Geode x2 = x6 Golden, plus tier)",
+		near(goldenRodGeode, goldenRod * 2 * (1 + (geode.mutationBonus or 0)), 1e-12)
+			and near(goldenRod, 0.03 * 3 * (1 + harpoon.mutationBonus), 1e-12)
 	)
 
 	-- Roe's "higher quality base": heavier on the starter rod, and still heavier on every better rod.

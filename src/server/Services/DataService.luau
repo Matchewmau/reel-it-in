@@ -106,7 +106,7 @@ local function defaultProfile(): Profile
 		equippedRod = Rods.Starter,
 		baits = table.clone(Baits.Starter),
 		equippedBait = Baits.DefaultEquipped,
-		pity = { rod = 0 },
+		pity = { rod = 0, bait = 0 },
 		rodPullsBought = 0,
 		stats = { catches = 0, heaviestKg = 0, goldEarned = 0, mythicsCaught = 0 },
 		discovered = {},
@@ -130,6 +130,7 @@ local function defaultProfile(): Profile
 		club = { lastBaitDay = 0 },
 		lastOffline = { gold = 0, at = 0, doubled = false },
 		merchant = { rotationId = 0, bought = 0 },
+		crate = { rotationId = 0, opened = 0 },
 	}
 end
 
@@ -245,6 +246,27 @@ local function reconcile(profile: Profile)
 		end
 		merchant.rotationId = math.max(0, math.floor(merchant.rotationId))
 		merchant.bought = math.max(0, math.floor(merchant.bought))
+	end
+	-- Bait Crate stock record (2026-12-18): repair field by field.
+	do
+		local crate: any = target.crate
+		if type(crate) ~= "table" then
+			crate = {}
+			target.crate = crate
+		end
+		if type(crate.rotationId) ~= "number" or crate.rotationId ~= crate.rotationId then
+			crate.rotationId = 0
+		end
+		if type(crate.opened) ~= "number" or crate.opened ~= crate.opened then
+			crate.opened = 0
+		end
+		crate.rotationId = math.max(0, math.floor(crate.rotationId))
+		crate.opened = math.max(0, math.floor(crate.opened))
+		local pity: any = target.pity
+		if type(pity.bait) ~= "number" or pity.bait ~= pity.bait then
+			pity.bait = 0
+		end
+		pity.bait = math.max(0, math.floor(pity.bait))
 	end
 	-- Phase 3.3: repair the monetization tables field by field.
 	do
@@ -487,6 +509,7 @@ local function buildSnapshot(player: Player, profile: Profile): { [string]: any 
 		baits = profile.baits,
 		equippedBait = profile.equippedBait,
 		pity = profile.pity,
+		crate = profile.crate,
 		rodPullsBought = profile.rodPullsBought,
 		stats = profile.stats,
 		discovered = profile.discovered,

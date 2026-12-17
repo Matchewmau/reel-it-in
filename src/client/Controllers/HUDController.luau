@@ -421,6 +421,11 @@ local function goldText(amount: number): string
 	return `{Format.Number(amount)} Gold`
 end
 
+-- Round prices on narrow buttons: "225.00M Gold" -> "225M Gold" (the shrine and crate rows).
+local function shortGoldText(amount: number): string
+	return `{(string.gsub(Format.Number(amount), "%.00(%a)$", "%1"))} Gold`
+end
+
 local function slottedUids(snapshot: Snapshot): { [string]: string }
 	local map: { [string]: string } = {}
 	for slotKey, uid in snapshot.pond do
@@ -833,9 +838,16 @@ local function rodRows(snapshot: Snapshot): ({ Row }, string)
 		local maxed = state.stars >= Rods.Stars.Max
 		local needed = if maxed then 1 else (Rods.Stars.ShardsToNext[state.stars] or 1)
 		local fuseCost = Rods.FuseCost(def, state.stars)
-		local barText = if stats.barSizeBonus > 0
+		local barText: string = if stats.barSizeBonus > 0
 			then string.format(" · +%d%% Catch Bar", math.floor(stats.barSizeBonus * 100 + 0.5))
 			else ""
+		-- Tier-pass stats (Rods.Defs): shown only when the rod has them.
+		if stats.resilience > 0 then
+			barText ..= string.format(" · %d%% less line slip", math.floor(stats.resilience * 100 + 0.5))
+		end
+		if stats.colossalBonus > 0 then
+			barText ..= string.format(" · +%d%% Colossal", math.floor(stats.colossalBonus * 100 + 0.5))
+		end
 		local starBonusPct = math.floor((state.stars - 1) * Rods.Stars.LuckPerStar * 100 + 0.5)
 		local starBoostNote = if starBonusPct > 0 then ` (+{starBonusPct}% ★ boost)` else ""
 		local equipped = snapshot.equippedRod == def.id
@@ -1015,6 +1027,28 @@ local function catchOddsButton(): RowButton
 	return { text = "Catch Odds", role = "Lagoon", onClick = openCatchOdds }
 end
 
+-- A bait card's text: its own effect, then what its rarity tier adds (Baits.TierPerks and the
+-- floor rule), so every perk the cast applies is on the card.
+local function baitPerkText(def: Baits.BaitDef): string
+	local parts: { string } = {}
+	if def.minRarity then
+		table.insert(parts, `{def.minRarity}+ only`)
+	end
+	if def.mutationBonus and def.mutationBonus > 0 then
+		table.insert(parts, `+{math.floor(def.mutationBonus * 100 + 0.5)}% mutations`)
+	end
+	if def.weightPowerMult and def.weightPowerMult > 1 then
+		table.insert(parts, string.format("heavier ×%.2f", def.weightPowerMult))
+	end
+	if def.fishSlow and def.fishSlow > 0 then
+		table.insert(parts, `fish {math.floor(def.fishSlow * 100 + 0.5)}% slower`)
+	end
+	if #parts == 0 then
+		return def.description
+	end
+	return `{def.description}\n{def.rarity} tier: {table.concat(parts, " · ")}`
+end
+
 local function baitRows(snapshot: Snapshot): ({ Row }, string)
 	local rows: { Row } = {
 		{
@@ -1139,7 +1173,7 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 			countBadgeColor = if hasBait then Color.KelpDark else Color.CoralDark,
 			preview = { kind = "Bait", id = baitId },
 			color = Rarities.Get(def.rarity).color,
-			subtitle = def.description,
+			subtitle = baitPerkText(def),
 			buttons = buttons,
 		})
 	end
@@ -1407,20 +1441,25 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 					onClick = function()
 						oddsModal.Open(function()
 							local current = ClientState.Snapshot
-							return OddsModal.ShrineSheet(if current then current.pity.rod else pity)
+							return OddsModal.ShrineSheet(
+								if current then current.pity.rod else pity,
+								Rods.IsWelcomePull(if current then current.rodPullsBought or 0 else 0, 1)
+							)
 						end)
 					end,
 				},
 				{
-					-- Prices grow with Gold pulls bought; same shared formula the server charges.
-					text = `1 Pull ({goldText(Rods.GetPullCost(snapshot.rodPullsBought or 0))})`,
+					-- One flat price (Rods.Gacha); the first Gold pull ever is the free welcome pull.
+					text = if Rods.IsWelcomePull(snapshot.rodPullsBought or 0, 1)
+						then "1 Pull (FREE)"
+						else `1 Pull ({shortGoldText(Rods.GetPullCost(snapshot.rodPullsBought or 0))})`,
 					color = Color.Sun,
 					onClick = function()
 						request("RodPull", showPulls, 1)
 					end,
 				},
 				{
-					text = `{gacha.MultiCount} Pulls ({goldText(Rods.GetMultiCost(snapshot.rodPullsBought or 0))})`,
+					text = `{gacha.MultiCount} Pulls ({shortGoldText(Rods.GetMultiCost(snapshot.rodPullsBought or 0))})`,
 					color = Color.Sun,
 					onClick = function()
 						request("RodPull", showPulls, gacha.MultiCount)
@@ -1428,43 +1467,63 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 				},
 			},
 		},
-		{
-			title = "Bait Crate",
-			landmark = "Crate",
-			color = Color.Kelp,
-			subtitle = "Open for a random bait bundle. Every outcome and its chance are under Odds.",
-			buttons = {
-				{
-					text = "Odds",
-					color = Color.Lagoon,
-					onClick = function()
-						oddsModal.Open(OddsModal.CrateSheet)
-					end,
+		(function(): Row
+			-- Crate stock restocks with the Merchant rotation (Baits.Crate.StockPerRotation).
+			local crate = Baits.Crate
+			local rotationId = os.time() // Baits.Merchant.RotationSeconds
+			local crateState = snapshot.crate
+			local opened = if crateState and crateState.rotationId == rotationId then crateState.opened else 0
+			local left = math.max(0, crate.StockPerRotation - opened)
+			local restockIn = (rotationId + 1) * Baits.Merchant.RotationSeconds - os.time()
+			local multi = math.min(CRATE_MULTI, crate.MultiCount)
+			local function openCrates(count: number)
+				request("BaitCrate", function(response: { [string]: any })
+					HUDController.ClosePanel()
+					GachaRevealController.PlayBaits(response.results)
+				end, count)
+			end
+			return {
+				title = "Bait Crate",
+				landmark = "Crate",
+				color = Color.Kelp,
+				pills = {
+					{
+						text = `Stock {left}/{crate.StockPerRotation}`,
+						color = if left > 0 then Color.Lagoon else Color.Coral,
+					},
 				},
-				{
-					text = `Open ({goldText(Baits.Crate.Cost)})`,
-					color = Color.Sun,
-					onClick = function()
-						request("BaitCrate", function(response: { [string]: any })
-							HUDController.ClosePanel()
-							GachaRevealController.PlayBaits(response.results)
-						end, 1)
-					end,
+				subtitle = `Random bait of every rarity, up to Starlight Roe. {crate.PityMinRarity}+ bait guaranteed within {crate.PityThreshold} crates. Restocks in {Format.Duration(
+					math.max(0, restockIn)
+				)}.`,
+				buttons = {
+					{
+						text = "Odds & Pity",
+						color = Color.Lagoon,
+						onClick = function()
+							oddsModal.Open(function()
+								local current = ClientState.Snapshot
+								return OddsModal.CrateSheet(if current then current.pity.bait else 0)
+							end)
+						end,
+					},
+					{
+						text = `Open ({shortGoldText(crate.Cost)})`,
+						color = if left >= 1 then Color.Sun else Color.Disabled,
+						onClick = function()
+							openCrates(1)
+						end,
+					},
+					{
+						-- Same price each, no bulk discount; the server refuses more than the stock left.
+						text = `Open {multi} ({shortGoldText(crate.Cost * multi)})`,
+						color = if left >= multi then Color.Sun else Color.Disabled,
+						onClick = function()
+							openCrates(multi)
+						end,
+					},
 				},
-				{
-					-- Ten independent crates in one request (the server accepts 1-10), same odds
-					-- and the same price each: no bulk discount, so crate pacing is unchanged.
-					text = `Open {CRATE_MULTI} ({goldText(Baits.Crate.Cost * CRATE_MULTI)})`,
-					color = Color.Sun,
-					onClick = function()
-						request("BaitCrate", function(response: { [string]: any })
-							HUDController.ClosePanel()
-							GachaRevealController.PlayBaits(response.results)
-						end, CRATE_MULTI)
-					end,
-				},
-			},
-		},
+			}
+		end)(),
 		{
 			title = "Bait Merchant",
 			landmark = "Merchant",

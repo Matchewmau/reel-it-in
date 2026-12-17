@@ -318,8 +318,8 @@ local propsFolder = assets and assets:FindFirstChild("Props")
 
 print("\nPlace")
 check(
-	"config parse: 6 rod ids in Rods.luau and 9 bait ids in Baits.luau",
-	#rodDefs == 6 and #baitDefs == 9,
+	"config parse: 6 rod ids in Rods.luau and 13 bait ids in Baits.luau",
+	#rodDefs == 6 and #baitDefs == 13,
 	`{#rodDefs} rods, {#baitDefs} baits`
 )
 check(

@@ -643,10 +643,16 @@ end
 
 -- Weight / scale / income -----------------------------------------------------------
 
--- Returns (ratio, isColossal). `weightPower` is the combined rod/aura Weight stat.
-function Creatures.RollWeightRatio(rng: Random, weightPower: number, minRatio: number?): (number, boolean)
+-- Returns (ratio, isColossal). `weightPower` is the combined rod/aura/bait Weight stat;
+-- `colossalMult` multiplies ColossalChance (the rod's Colossal boost; nil = x1).
+function Creatures.RollWeightRatio(
+	rng: Random,
+	weightPower: number,
+	minRatio: number?,
+	colossalMult: number?
+): (number, boolean)
 	local cfg = Creatures.Weight
-	if rng:NextNumber() < cfg.ColossalChance then
+	if rng:NextNumber() < cfg.ColossalChance * math.max(colossalMult or 1, 0) then
 		return rng:NextNumber(cfg.ColossalMinRatio, cfg.ColossalMaxRatio), true
 	end
 

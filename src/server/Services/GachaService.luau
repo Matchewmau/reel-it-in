@@ -13,6 +13,7 @@ local Format = require(Shared.Util.Format)
 local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
+local Prestige = require(Shared.Config.Prestige)
 
 local DataService = require(script.Parent.DataService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
@@ -31,24 +32,6 @@ export type PullResult = {
 local MAX_BAIT_STACK = 9999
 local MERCHANT_ROTATION_SECONDS = Baits.Merchant.RotationSeconds
 local MERCHANT_DISCOUNT = Baits.Merchant.Discount
-local MERCHANT_MAX_BUNDLES = Baits.Merchant.MaxBundles -- default and the largest any pool entry allows
-
-type MerchantOffer = {
-	baitId: string,
-	basePrice: number,
-	salePrice: number,
-	maxBundles: number, -- per player per rotation
-}
-
-local MERCHANT_POOL: { MerchantOffer } = {}
-for _, entry in Baits.Merchant.Pool do
-	table.insert(MERCHANT_POOL, {
-		baitId = entry.baitId,
-		basePrice = entry.basePrice,
-		salePrice = Baits.MerchantSalePrice(entry.basePrice),
-		maxBundles = entry.maxBundles or MERCHANT_MAX_BUNDLES,
-	})
-end
 
 local GachaService = {}
 
@@ -65,12 +48,14 @@ local function grantRodPulls(
 	profile: Profile,
 	count: number,
 	guaranteeEpic: boolean,
-	paidWithRobux: boolean
+	paidWithRobux: boolean,
+	minRarity: Types.Rarity?
 ): { PullResult }
 	local results: { PullResult } = {}
 	for index = 1, count do
-		-- A guarantee applies to the first pull of the batch only.
-		local rodId, pity = Rods.RollPull(rng, profile.pity.rod, guaranteeEpic and index == 1)
+		-- A guarantee (and the welcome pull's floor) applies to the first pull of the batch only.
+		local rodId, pity =
+			Rods.RollPull(rng, profile.pity.rod, guaranteeEpic and index == 1, if index == 1 then minRarity else nil)
 		profile.pity.rod = pity
 
 		local def = Rods.Get(rodId)
@@ -125,24 +110,27 @@ local function handleRodPull(player: Player, count: any): { [string]: any }
 	if type(count) ~= "number" then
 		return fail("Invalid request.")
 	end
-	-- The price depends on how many Gold pulls this player has bought (Rods.Gacha).
+	-- One flat price (Rods.Gacha); a player's very first Gold pull is the free welcome pull.
 	local cost = Rods.GetPullBatchCost(profile.rodPullsBought, count)
 	if not cost then
 		return fail("Invalid request.")
 	end
-	if not DataService.TrySpendGold(player, cost) then
+	local welcome = Rods.IsWelcomePull(profile.rodPullsBought, count)
+	if cost > 0 and not DataService.TrySpendGold(player, cost) then
 		return fail(`You need {Format.Number(cost)} Gold.`)
 	end
-	-- Count the pulls before granting so the next price is set even if a grant errors.
+	-- Count the pulls before granting, so the welcome pull can never be taken twice.
 	profile.rodPullsBought += count
 
-	local results = grantRodPulls(player, profile, count, false, false)
-	GameEvents.Fire(player, "RodPull", count, { cost = cost })
+	local results =
+		grantRodPulls(player, profile, count, false, false, if welcome then Rods.WelcomeMinRarity() else nil)
+	GameEvents.Fire(player, "RodPull", count, { cost = cost, free = welcome })
 	return {
 		ok = true,
 		results = results,
 		pity = profile.pity.rod,
 		cost = cost,
+		welcome = welcome,
 		nextPullCost = Rods.GetPullCost(profile.rodPullsBought),
 		nextMultiCost = Rods.GetMultiCost(profile.rodPullsBought),
 	}
@@ -259,15 +247,21 @@ local function handleBuyBait(player: Player, baitId: any, bundles: any): { [stri
 	return { ok = true, baitId = baitId, amount = def.bundle * quantity }
 end
 
-local function getCurrentMerchantDeal(): (number, number, MerchantOffer)
+local function currentRotation(): (number, number)
 	local rotationId = os.time() // MERCHANT_ROTATION_SECONDS
-	local resetsAt = (rotationId + 1) * MERCHANT_ROTATION_SECONDS
-	local offer = MERCHANT_POOL[(rotationId % #MERCHANT_POOL) + 1]
-	return rotationId, resetsAt, offer
+	return rotationId, (rotationId + 1) * MERCHANT_ROTATION_SECONDS
+end
+
+-- This rotation's random deal for `profile` (Baits.GetMerchantDeal: the same for every player,
+-- except that the Ember Grotto's bait is swapped for another water's before the Tide unlocks it).
+local function getCurrentMerchantDeal(profile: Profile): (number, number, Baits.MerchantDeal)
+	local rotationId, resetsAt = currentRotation()
+	local thermalOpen = Prestige.IsBiomeUnlocked(Prestige.GetLevel(profile.prestige), "Thermal")
+	return rotationId, resetsAt, Baits.GetMerchantDeal(rotationId, thermalOpen)
 end
 
 -- Bundles `profile` bought in this rotation. The record lives in the profile (not server memory),
--- so hopping servers cannot reset the per-rotation cap on the chase baits.
+-- so hopping servers cannot reset the per-rotation cap.
 local function getMerchantBought(profile: Profile, rotationId: number): number
 	if profile.merchant.rotationId == rotationId then
 		return profile.merchant.bought
@@ -283,9 +277,9 @@ local function handleGetMerchantStock(player: Player): { [string]: any }
 	if not profile then
 		return fail("Still loading your data...")
 	end
-	local rotationId, resetsAt, offer = getCurrentMerchantDeal()
+	local rotationId, resetsAt, offer = getCurrentMerchantDeal(profile)
 	local def = Baits.Get(offer.baitId)
-	assert(def, "Merchant pool contains an unknown bait id")
+	assert(def, "Merchant deal is an unknown bait id")
 	local bought = getMerchantBought(profile, rotationId)
 
 	return {
@@ -311,19 +305,19 @@ local function handleBuyMerchantBait(player: Player, bundles: any): { [string]: 
 	if not profile then
 		return fail("Still loading your data...")
 	end
+	local rotationId, resetsAt, offer = getCurrentMerchantDeal(profile)
 	local quantity = if bundles == nil then 1 else bundles
 	if
 		type(quantity) ~= "number"
 		or quantity ~= math.floor(quantity)
 		or quantity < 1
-		or quantity > MERCHANT_MAX_BUNDLES
+		or quantity > offer.maxBundles
 	then
 		return fail("Invalid request.")
 	end
 
-	local rotationId, resetsAt, offer = getCurrentMerchantDeal()
 	local def = Baits.Get(offer.baitId)
-	assert(def, "Merchant pool contains an unknown bait id")
+	assert(def, "Merchant deal is an unknown bait id")
 	local bought = getMerchantBought(profile, rotationId)
 	if bought + quantity > offer.maxBundles then
 		return fail("Sold out until the next merchant rotation.")
@@ -354,6 +348,14 @@ local function handleBuyMerchantBait(player: Player, bundles: any): { [string]: 
 	}
 end
 
+-- Crates `profile` opened in this rotation (Baits.Crate.StockPerRotation is the cap).
+local function getCratesOpened(profile: Profile, rotationId: number): number
+	if profile.crate.rotationId == rotationId then
+		return profile.crate.opened
+	end
+	return 0
+end
+
 local function handleBaitCrate(player: Player, count: any): { [string]: any }
 	if not RateLimiter.Check(player, "BaitCrate", 0.3) then
 		return fail("Slow down!")
@@ -363,23 +365,46 @@ local function handleBaitCrate(player: Player, count: any): { [string]: any }
 		return fail("Still loading your data...")
 	end
 	local quantity = if count == nil then 1 else count
-	if type(quantity) ~= "number" or quantity ~= math.floor(quantity) or quantity < 1 or quantity > 10 then
+	if
+		type(quantity) ~= "number"
+		or quantity ~= math.floor(quantity)
+		or quantity < 1
+		or quantity > Baits.Crate.MultiCount
+	then
 		return fail("Invalid request.")
+	end
+	local rotationId, resetsAt = currentRotation()
+	local opened = getCratesOpened(profile, rotationId)
+	local left = Baits.Crate.StockPerRotation - opened
+	if quantity > left then
+		local wait = Format.Duration(math.max(0, resetsAt - os.time()))
+		if left <= 0 then
+			return fail(`The crates are sold out. New stock in {wait}.`)
+		end
+		return fail(`Only {left} crates left this rotation. New stock in {wait}.`)
 	end
 	local cost = Baits.Crate.Cost * quantity
 	if not DataService.TrySpendGold(player, cost) then
 		return fail(`You need {Format.Number(cost)} Gold.`)
 	end
 
+	profile.crate = { rotationId = rotationId, opened = opened + quantity }
 	local results: { { baitId: string, amount: number } } = {}
 	for _ = 1, quantity do
-		local entry = Baits.RollCrate(rng)
+		local entry, pity = Baits.RollCrate(rng, profile.pity.bait)
+		profile.pity.bait = pity
 		addBait(profile, entry.baitId, entry.amount)
 		table.insert(results, { baitId = entry.baitId, amount = entry.amount })
 	end
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "BaitCrate", quantity, { cost = cost })
-	return { ok = true, results = results }
+	return {
+		ok = true,
+		results = results,
+		pity = profile.pity.bait,
+		stockLeft = Baits.Crate.StockPerRotation - profile.crate.opened,
+		resetsAt = resetsAt,
+	}
 end
 
 -- Robux products ----------------------------------------------------------------------

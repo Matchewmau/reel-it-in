@@ -35,6 +35,7 @@ export type OddsLine = {
 export type PityInfo = {
 	current: number, -- pulls since the last Epic+
 	threshold: number, -- the pull that is guaranteed Epic+
+	unit: string?, -- what is counted: "pull" (nil) or "crate"
 }
 
 export type OddsSheet = {
@@ -65,9 +66,9 @@ local MODAL_ZINDEX = 50
 
 -- Sheet builders --------------------------------------------------------------------------
 
-local function addPullLines(lines: { OddsLine }, pity: number, guaranteeEpic: boolean)
+local function addPullLines(lines: { OddsLine }, pity: number, guaranteeEpic: boolean, minRarity: Rarity?)
 	local total = 0
-	for _, entry in Rods.GetPullOdds(pity, guaranteeEpic) do
+	for _, entry in Rods.GetPullOdds(pity, guaranteeEpic, minRarity) do
 		local def = Rods.Get(entry.rodId)
 		local rarity: Rarity = entry.rarity
 		table.insert(lines, {
@@ -96,20 +97,32 @@ local function pityNotes(pity: number): { string }
 	}
 end
 
--- One shrine pull at the player's current pity (Gold pulls).
-function OddsModal.ShrineSheet(pity: number): OddsSheet
+-- One shrine pull at the player's current pity (Gold pulls). `welcome` = the next single pull is
+-- the free welcome pull (Rods.IsWelcomePull), which is Rods.WelcomeMinRarity or better.
+function OddsModal.ShrineSheet(pity: number, welcome: boolean?): OddsSheet
 	local lines: { OddsLine } = {}
-	table.insert(lines, { label = "Your next pull" })
-	addPullLines(lines, pity, false)
+	local notes = pityNotes(pity)
+	if welcome then
+		local minRarity: Rarity = Rods.WelcomeMinRarity()
+		table.insert(lines, { label = `Your free welcome pull ({minRarity} or better)` })
+		addPullLines(lines, pity, false, minRarity)
+		table.insert(lines, { label = "Every pull after it" })
+		addPullLines(lines, pity, false)
+		table.insert(notes, 1, `Your first pull is free and always a new rod ({minRarity} or better).`)
+	else
+		table.insert(lines, { label = "Your next pull" })
+		addPullLines(lines, pity, false)
+	end
 	if pity + 1 < Rods.Gacha.PityThreshold then
 		table.insert(lines, { label = "Pity pull (guaranteed Epic+)" })
 		addPullLines(lines, Rods.Gacha.PityThreshold - 1, false)
 	end
+	table.insert(notes, 2, `Every Gold pull costs {Format.Number(Rods.Gacha.PullCost)} Gold, however many you buy.`)
 	return {
 		title = "ROD SHRINE ODDS",
 		subtitle = "Each pull gives one rod. Duplicates add a shard toward the rod's next star.",
 		lines = lines,
-		notes = pityNotes(pity),
+		notes = notes,
 		pity = { current = pity, threshold = Rods.Gacha.PityThreshold },
 	}
 end
@@ -132,26 +145,50 @@ function OddsModal.BlessingSheet(name: string, pulls: number, pity: number): Odd
 	}
 end
 
-function OddsModal.CrateSheet(): OddsSheet
-	local lines: { OddsLine } = {}
+local function addCrateLines(lines: { OddsLine }, pity: number)
 	local total = 0
-	for _, entry in Baits.GetCrateOdds() do
+	for _, entry in Baits.GetCrateOdds(pity) do
 		local def = Baits.Get(entry.baitId)
-		local rarity: Rarity? = if def then def.rarity else nil
+		local rarity: Rarity = entry.rarity
 		table.insert(lines, {
 			label = `{if def then def.name else entry.baitId} x{entry.amount}`,
 			pct = entry.pct,
-			color = if rarity then Kit.RarityColor(rarity) else C.Kelp,
+			color = Kit.RarityColor(rarity),
 			rarity = rarity,
 		})
 		total += entry.pct
 	end
 	table.insert(lines, { label = "Total", pct = total, color = C.Mist })
+end
+
+-- One Bait Crate at the player's current crate pity.
+function OddsModal.CrateSheet(pity: number?): OddsSheet
+	local current = pity or 0
+	local crate = Baits.Crate
+	local lines: { OddsLine } = {}
+	table.insert(lines, { label = "Your next crate" })
+	addCrateLines(lines, current)
+	if not Baits.IsCratePity(current) then
+		table.insert(lines, { label = `Pity crate (guaranteed {crate.PityMinRarity}+ bait)` })
+		addCrateLines(lines, crate.PityThreshold - 1)
+	end
+	local untilPity = math.max(1, crate.PityThreshold - current)
 	return {
 		title = "BAIT CRATE ODDS",
-		subtitle = `One bundle per crate ({Format.Number(Baits.Crate.Cost)} Gold).`,
+		subtitle = `One bundle per crate ({Format.Number(crate.Cost)} Gold each, however many you open).`,
 		lines = lines,
-		notes = { NO_BOOST_NOTE, ROUNDING_NOTE },
+		notes = {
+			if untilPity <= 1
+				then `{crate.PityMinRarity}+ bait guaranteed in your next crate.`
+				else `{crate.PityMinRarity}+ bait guaranteed within {untilPity} crates (pity {current}/{crate.PityThreshold}).`,
+			`With pity, the long-run {crate.PityMinRarity}+ rate is {Format.Odds(
+				Baits.ConsolidatedCrateChaseRate() * 100
+			)} per crate ({Format.Odds(Baits.CrateChaseChance() * 100)} before pity).`,
+			`Stock: {crate.StockPerRotation} crates per player every {math.floor(Baits.Merchant.RotationSeconds / 60)} minutes.`,
+			NO_BOOST_NOTE,
+			ROUNDING_NOTE,
+		},
+		pity = { current = current, threshold = crate.PityThreshold, unit = "crate" },
 	}
 end
 
@@ -197,7 +234,7 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 
 	-- Pity on a Shoal card at the top of the table: the sentence plus a bar toward Epic+.
 	local function addPityMeter(pity: PityInfo, order: number)
-		local untilPity = Rods.PullsUntilPity(pity.current)
+		local untilPity = math.max(1, pity.threshold - pity.current)
 		local card = Kit.Frame({
 			Name = "PityMeter",
 			BackgroundColor3 = C.Shoal,
@@ -210,8 +247,8 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 		Kit.Stroke(card, Kit.RarityColor("Epic"), T.Stroke.Hairline)
 		local headline = Kit.Label({
 			Text = if untilPity <= 1
-				then "Epic+ guaranteed on your next pull"
-				else `Epic+ guaranteed in {untilPity} pulls`,
+				then `Epic+ guaranteed on your next {pity.unit or "pull"}`
+				else `Epic+ guaranteed in {untilPity} {pity.unit or "pull"}s`,
 			Font = Kit.FontHeavy,
 			TextSize = 16,
 			TextColor3 = C.Foam,
