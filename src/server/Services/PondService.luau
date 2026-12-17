@@ -136,6 +136,7 @@ local function buildPondSnapshot(player: Player): Types.PondSnapshot?
 			speciesId = creature.speciesId,
 			weight = creature.weight,
 			mutation = creature.mutation,
+			mutations = Mutations.ListOf(creature),
 			colossal = creature.colossal,
 			goldPerSec = state.income.perSlot[slot] or 0,
 		})
@@ -305,8 +306,7 @@ function PondService.AutoSellOverflow(player: Player, newUid: string): AutoSale?
 	GameEvents.Fire(player, "AutoSell", 1, { gold = paid, speciesId = pick.speciesId })
 
 	local species = Creatures.Get(pick.speciesId)
-	local mutationName = if pick.mutation ~= "Normal" then Mutations.Get(pick.mutation).name .. " " else ""
-	local name = mutationName .. (if species then species.name else "fish")
+	local name = Mutations.WithPrefix(Mutations.ListOf(pick), if species then species.name else "fish")
 	Net.Event("Notify"):FireClient(player, `Backpack full: sold {name} for {Format.Number(paid)} Gold`, "info")
 
 	return { uid = pick.uid, speciesId = pick.speciesId, gold = paid }
@@ -319,7 +319,7 @@ end
 -- same shape as AutoSellOverflow, or nil when it kept the fish.
 function PondService.AutoAppraise(player: Player, creature: Types.CreatureInstance, isNew: boolean): { [string]: any }?
 	local profile = DataService.Get(player)
-	if not profile or isNew or creature.locked == true or creature.colossal or creature.mutation ~= "Normal" then
+	if not profile or isNew or creature.locked == true or creature.colossal or #Mutations.ListOf(creature) > 0 then
 		return nil
 	end
 	local tier = Prestige.AutoAppraiseTier(profile.prestige)
@@ -370,12 +370,18 @@ local function tickAuras(player: Player, state: State, profile: Profile, now: nu
 			table.sort(slots)
 			local slot = slots[rng:NextInteger(1, #slots)]
 			local target = pond[slot]
-			local stormMultiplier = Mutations.GetMultiplier("StormCharged")
-			-- Never downgrade a better mutation (e.g. Void-Touched).
-			local applied = Mutations.GetMultiplier(target.mutation) < stormMultiplier
+			-- Stacking (2026-12-18): the surge ADDS Storm-Charged to whatever the fish already
+			-- carries (it used to replace a lower mutation and skip Void-Touched). A fish can only
+			-- gain it once, so this in-pond route adds at most one mutation per fish (the per-fish
+			-- cap reports/Mutation stacking and roster expansion.md asks for).
+			local current = Mutations.ListOf(target)
+			local applied = not Mutations.Has(current, "StormCharged")
 				and rng:NextNumber() < (aura.surgeChance :: number)
 			if applied then
-				target.mutation = "StormCharged"
+				table.insert(current, "StormCharged")
+				local merged = Mutations.Normalize(current)
+				target.mutations = merged
+				target.mutation = Mutations.Primary(merged)
 				local species = Creatures.Get(target.speciesId)
 				local name = if species then species.name else "fish"
 				Net.Event("Notify"):FireClient(player, `Static Surge! Your {name} is now Storm-Charged!`, "good")

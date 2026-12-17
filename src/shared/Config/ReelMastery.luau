@@ -226,6 +226,24 @@ local REVEAL: { [Rarity]: RevealBeat } = {
 		stingPitch = 0.88, -- a deeper, heavier hit than the Legendary sting
 		hold = 10,
 	}),
+	-- Secret (2026-12-18): one step past Mythic on the pause, punch and shake, but no extra
+	-- flash (0.4 is already the brightest beat; nothing should flash harder) and the deepest
+	-- sting. Confetti and cubes stay at Mythic's counts so a phone's particle budget is unchanged.
+	Secret = beat({
+		pause = 0.9,
+		flash = 0.4,
+		fovPunch = 12,
+		trauma = 0.45,
+		bursts = 4,
+		cubes = 16,
+		confetti = 40,
+		glowPulse = true,
+		buildup = "GachaBuildup",
+		sting = "GachaBurst",
+		stingVolume = 1,
+		stingPitch = 0.78, -- lower again than Mythic's 0.88: the rarest catch lands heaviest
+		hold = 12,
+	}),
 }
 
 -- A Colossal of any rarity reveals at least like this tier. (A typed local: a

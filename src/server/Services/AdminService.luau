@@ -32,7 +32,7 @@ local AdminService = {}
 
 type Built = { command: string, options: { [string]: any }, describe: string }
 
-local HELP = "Admin: gold <amount> | fish <species> [weight x] [mutation] [slot] | bait <id> [amount] | slots <n> | clearpond"
+local HELP = "Admin: gold <amount> | fish <species> [weight x] [mutation[+mutation]] [slot] | bait <id> [amount] | slots <n> | clearpond"
 	.. " | weather <Clear/Rain/Storm> [seconds] | clock <hour> | tide <level> [pearls] | offline <gold>."
 	.. " Add @name to target another player. Amounts take k / m / b / t."
 
@@ -125,24 +125,29 @@ local function build(sub: string, args: { string }): (Built?, string?)
 	elseif sub == "fish" then
 		local speciesId = matchId(args[1], speciesIds)
 		if not speciesId then
-			return nil, "Usage: fish <species> [weight x] [mutation] [slot], e.g. fish AbyssalAngler 8 Golden 1"
+			return nil,
+				"Usage: fish <species> [weight x] [mutation[+mutation...]] [slot], e.g. fish AbyssalAngler 8 Golden+VoidTouched 1"
 		end
 		local ratio = parseNumber(args[2]) or 1
-		local mutation = "Normal"
+		-- Stacked mutations (2026-12-18): "Golden+VoidTouched"; DevService validates the list again.
+		local mutations: { string } = {}
 		if args[3] then
-			local found = matchId(args[3], mutationIds)
-			if not found then
-				return nil, `Unknown mutation "{args[3]}". Try: {table.concat(mutationIds, ", ")}`
+			for token in string.gmatch(args[3], "[^%+]+") do
+				local found = matchId(token, mutationIds)
+				if not found then
+					return nil, `Unknown mutation "{token}". Try: {table.concat(mutationIds, ", ")} (join with +)`
+				end
+				table.insert(mutations, found)
 			end
-			mutation = found
 		end
 		local slot = parseNumber(args[4])
 		local species = Creatures.Get(speciesId)
 		local label = if species then species.name else speciesId
+		local mutationText = if #mutations > 0 then table.concat(mutations, "+") else "Normal"
 		return {
 			command = "GrantCreature",
-			options = { speciesId = speciesId, ratio = ratio, mutation = mutation, slot = slot },
-			describe = `{label} ({ratio}x, {mutation})` .. (if slot then ` in slot {slot}` else ""),
+			options = { speciesId = speciesId, ratio = ratio, mutations = mutations, slot = slot },
+			describe = `{label} ({ratio}x, {mutationText})` .. (if slot then ` in slot {slot}` else ""),
 		},
 			nil
 	elseif sub == "bait" then

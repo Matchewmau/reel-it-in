@@ -18,6 +18,20 @@
 -- is always present. The code still tolerates a Water part leaving the world (map
 -- rebuilt, or a place without Persistent ponds): its fish are hidden until it is
 -- back, and a rebuilt pond is re-bound on the next retry.
+--
+-- Growth (GreyboxVersion 6, Config/PondConfig Growth): every hole is dug at its largest
+-- size and `Water` is that largest volume. The pond shown is the owner's tier from
+-- PondSnapshot.maxSlots: this controller resizes the map's WaterBody / WaterTop / Floor and
+-- the four Bank blocks to it (locally, cosmetic only), tweens them when the owner buys a
+-- slot, and keeps every fish inside the tier. On a v5 map (no WaterBody) the whole Water
+-- part is the pond, as before.
+--
+-- Swimming (PondConfig.Swim): targets lean to the edges of each fish's roam box and must
+-- be a real distance away, depth follows the species' habit (bed / mid-water / surface),
+-- fish avoid each other's next targets, pause now and then, and turn smoothly. Every
+-- Bezier control point stays inside the roam box, so the whole curve does (convex hull):
+-- containment without clamping positions. The drawn size is capped to the tier (length
+-- and the model's measured height); the true size shows in hand and in every menu.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -34,6 +48,7 @@ local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local Monetization = require(Shared.Config.Monetization)
 local Performance = require(Shared.Config.Performance)
+local PondConfig = require(Shared.Config.PondConfig)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Parent.UI.Kit)
@@ -69,10 +84,14 @@ type FishVisual = {
 	pathAccum: number, -- seconds since the last root write (Far tier)
 	swimIntensity: number, -- from this frame's path pass, for the joint pass
 	quirk: SpeciesQuirk,
+	habit: PondConfig.SwimHabit,
 	baseScale: number,
 	appliedScale: number,
 	inflateMult: number,
 	inflateVel: number,
+	length: number, -- drawn length (studs, after the tier cap)
+	capped: boolean, -- drawn smaller than its true size; rebuilt when the tier changes
+	bodyHalfY: number, -- half the drawn model's measured height (studs)
 	-- Bezier segment in the water part's local space
 	p0: Vector3,
 	p1: Vector3,
@@ -80,10 +99,31 @@ type FishVisual = {
 	p3: Vector3,
 	t: number,
 	duration: number,
-	speed: number, -- studs / second
+	speed: number, -- studs / second (per-fish jitter included)
+	idle: boolean, -- this segment is a short hover and turn
+	facing: Vector3, -- smoothed heading in water space
+	facingAt: number, -- os.clock() of the last heading update
 	phase: number,
 	tempo: number, -- tail beat frequency multiplier
-	halfExtents: Vector3,
+	-- Roam box (water space): every control point stays inside it.
+	boxCenter: Vector3,
+	boxHalf: Vector3,
+}
+
+-- The map's visible pond parts (GreyboxVersion 6), with the measurements this controller
+-- needs to lay them out at any tier. nil on a v5 map.
+type Basin = {
+	body: BasePart,
+	top: BasePart,
+	floor: BasePart,
+	banks: { BasePart }, -- N, S, E, W
+	topY: number, -- WaterTop centre, water space
+	topThickness: number,
+	floorThickness: number,
+	floorLip: number, -- floor overhang past the water on each side
+	bankOuter: number, -- banks' outer half-size (under the rim), water space
+	bankHeight: number,
+	bankY: number, -- banks' centre, water space
 }
 
 type PondView = {
@@ -93,7 +133,7 @@ type PondView = {
 	water: BasePart,
 	inWorld: boolean, -- false while the Water part is out of the world (streamed out / rebuilt)
 	ancestryConnection: RBXScriptConnection?,
-	center: Vector3, -- bounding sphere for LOD (from the static Water part)
+	center: Vector3, -- bounding sphere for LOD (the shown tier)
 	radius: number,
 	fish: { [string]: FishVisual },
 	starfallUntil: number,
@@ -102,6 +142,12 @@ type PondView = {
 	markerSub: TextLabel?,
 	aura: Model?, -- Gold Aura (Phase 3.3); nil = off
 	auraSparkles: ParticleEmitter?,
+	basin: Basin?,
+	slots: number, -- tier shown (maxSlots, clamped); 0 = not laid out yet
+	footprint: number, -- studs, square
+	depth: number, -- studs below the surface
+	surfaceY: number, -- water space y of the surface (top of Water)
+	growthTweens: { Tween },
 }
 
 local CARD_DISTANCE = 55
@@ -135,8 +181,19 @@ local PUFFER_INFLATE_DAMPING = 10
 local PUFFER_DEFLATE_STIFFNESS = 48
 local PUFFER_DEFLATE_DAMPING = 11
 
+-- Species quirks keep their old feel on top of the shared swim model.
+local MANTA_SPEED = 0.78
+local MANTA_TEMPO = 0.55
+local ANGLER_SPEED = 0.85
+local TEMPO_SCALE = 9 -- tail beats: tempo = TEMPO_SCALE / sqrt(length), clamped
+local TEMPO_MIN = 2.5
+local TEMPO_MAX = 9
+local MIN_SEGMENT_SECONDS = 0.8
+
 local Tags = Performance.ProfilerTags
 local CreatureLod = Performance.Creature
+local Swim = PondConfig.Swim
+local Growth = PondConfig.Growth
 
 local PondVisualController = {}
 
@@ -213,8 +270,9 @@ local function cardText(fish: PondFish, species: Creatures.Species): string
 	local info = Rarities.Get(species.rarity)
 	local hex = info.color:ToHex()
 	local mutationLine = ""
-	if fish.mutation ~= "Normal" then
-		mutationLine = ` · {Mutations.Get(fish.mutation).name}`
+	local prefix = Mutations.PrefixName(Mutations.ListOf(fish))
+	if prefix ~= "" then
+		mutationLine = ` · {prefix}`
 	end
 	local header = if fish.colossal
 		then `<font color="#FFCC40">★ COLOSSAL ★</font>\n{species.name}`
@@ -225,23 +283,35 @@ local function cardText(fish: PondFish, species: Creatures.Species): string
 end
 
 local function signatureOf(fish: PondFish): string
-	return `{fish.speciesId}|{fish.weight}|{fish.mutation}|{fish.colossal}`
+	local list = table.concat(Mutations.ListOf(fish), ",")
+	return `{fish.speciesId}|{fish.weight}|{fish.mutation}|{list}|{fish.colossal}`
 end
 
-local function randomPoint(half: Vector3): Vector3
+local function clampToBox(point: Vector3, center: Vector3, half: Vector3): Vector3
 	return Vector3.new(
-		rng:NextNumber(-half.X, half.X),
-		rng:NextNumber(-half.Y, half.Y),
-		rng:NextNumber(-half.Z, half.Z)
+		math.clamp(point.X, center.X - half.X, center.X + half.X),
+		math.clamp(point.Y, center.Y - half.Y, center.Y + half.Y),
+		math.clamp(point.Z, center.Z - half.Z, center.Z + half.Z)
 	)
 end
 
-local function clampToBox(point: Vector3, half: Vector3): Vector3
-	return Vector3.new(
-		math.clamp(point.X, -half.X, half.X),
-		math.clamp(point.Y, -half.Y, half.Y),
-		math.clamp(point.Z, -half.Z, half.Z)
+local function axisDistance(position: number, step: number, middle: number, extent: number): number
+	if step > 1e-4 then
+		return (middle + extent - position) / step
+	elseif step < -1e-4 then
+		return (middle - extent - position) / step
+	end
+	return math.huge
+end
+
+-- Distance from `start` along unit `direction` to the box's boundary (0 if outside).
+local function distanceToBoxEdge(start: Vector3, direction: Vector3, center: Vector3, half: Vector3): number
+	local best = math.min(
+		axisDistance(start.X, direction.X, center.X, half.X),
+		axisDistance(start.Y, direction.Y, center.Y, half.Y),
+		axisDistance(start.Z, direction.Z, center.Z, half.Z)
 	)
+	return if best == math.huge then 0 else math.max(best, 0)
 end
 
 local function classifyQuirk(speciesId: string): SpeciesQuirk
@@ -271,82 +341,251 @@ local function destroyFishVisual(visual: FishVisual)
 	visual.model:Destroy()
 end
 
--- Starts the next Bezier segment. Mirroring the previous control point keeps the
--- heading continuous across segments, so fish never snap-turn.
-local function nextSegment(visual: FishVisual)
-	local half = visual.halfExtents
-	local start = visual.p3
-	local carry = (visual.p3 - visual.p2)
-	local target = randomPoint(half)
-	if visual.quirk == "Crab" then
-		-- Crabs stay low near the pond floor.
-		target = Vector3.new(target.X, -half.Y + rng:NextNumber(0, half.Y * 0.45), target.Z)
-	end
-	local distance = (target - start).Magnitude
-	local handleScale = if visual.quirk == "Manta" then 0.48 else 0.35
-	local handle = math.max(distance * handleScale, 1)
+-- Tier geometry ---------------------------------------------------------------------------
 
-	local outDir = if carry.Magnitude > 0.05 then carry.Unit else (target - start + Vector3.new(0.01, 0, 0)).Unit
-	visual.p0 = start
-	visual.p1 = clampToBox(start + outDir * handle, half)
-	visual.p2 = clampToBox(target + randomPoint(Vector3.new(handle, handle * 0.2, handle)), half)
-	if visual.quirk == "Crab" then
-		local lowCeiling = -half.Y + half.Y * 0.5
-		visual.p1 = Vector3.new(visual.p1.X, math.min(visual.p1.Y, lowCeiling), visual.p1.Z)
-		visual.p2 = Vector3.new(visual.p2.X, math.min(visual.p2.Y, lowCeiling), visual.p2.Z)
-	end
-	visual.p3 = target
-	visual.t = 0
-
-	-- Approximate arc length with the control polygon.
-	local length = (visual.p1 - visual.p0).Magnitude
-		+ (visual.p2 - visual.p1).Magnitude
-		+ (visual.p3 - visual.p2).Magnitude
-	visual.duration = math.max(length / visual.speed, 0.8)
+-- Segment timing: part smoothstep, part linear (Swim.EaseMix), so fish surge gently
+-- between waypoints instead of stopping at each one.
+local function easeT(t: number): number
+	return t + Swim.EaseMix * (t * t * (3 - 2 * t) - t)
 end
 
-local function createFish(view: PondView, fish: PondFish): FishVisual?
-	local built = CreatureModel.Build(fish.speciesId, fish.weight, fish.mutation, true)
+local function bezier(visual: FishVisual, t: number): (Vector3, Vector3)
+	local u = 1 - t
+	local p0, p1, p2, p3 = visual.p0, visual.p1, visual.p2, visual.p3
+	local position = p0 * (u * u * u) + p1 * (3 * u * u * t) + p2 * (3 * u * t * t) + p3 * (t * t * t)
+	local tangent = (p1 - p0) * (3 * u * u) + (p2 - p1) * (6 * u * t) + (p3 - p2) * (3 * t * t)
+	return position, tangent
+end
+
+-- Where the fish is on its path now (water space).
+local function pathPosition(visual: FishVisual): Vector3
+	local position = bezier(visual, easeT(visual.t))
+	return position
+end
+
+-- The roam box (water space) for a fish of drawn `length` and half-height `bodyHalfY` in
+-- the view's tier: the tier box inset by the body, never below Swim.MinRoamFraction of the
+-- tier on X / Z, and at least Swim.MinRoamDepth of vertical travel. A fish too tall for that
+-- may break the surface with its back; it never sinks into the bed.
+local function roamBox(view: PondView, length: number, bodyHalfY: number): (Vector3, Vector3)
+	local halfFootprint = view.footprint / 2
+	local inset = length * Swim.BodyInset + Swim.EdgeMargin
+	local halfXZ = math.max(halfFootprint - inset, halfFootprint * Swim.MinRoamFraction)
+	local surface = view.surfaceY
+	local low = surface - view.depth + bodyHalfY + Swim.EdgeMargin
+	local high = surface - bodyHalfY - Swim.EdgeMargin
+	local minRange = math.max(Swim.MinRoamDepth, view.depth * Swim.MinRoamDepthFraction)
+	if high - low < minRange then
+		high = low + minRange
+	end
+	return Vector3.new(0, (low + high) / 2, 0), Vector3.new(halfXZ, (high - low) / 2, halfXZ)
+end
+
+local function lengthCap(view: PondView, colossal: boolean): number
+	return view.footprint * (if colossal then Swim.ColossalLengthCap else Swim.LengthCap)
+end
+
+local function heightCap(view: PondView): number
+	return view.depth * Swim.MaxHeightFraction
+end
+
+-- Builds the creature at its true size, capped to the tier: length (Swim.LengthCap) and
+-- the built model's measured height (Swim.MaxHeightFraction of the depth), so an upright
+-- or deep-bodied fish fits as well as a long one. Returns the drawn height too.
+local function buildForTier(view: PondView, fish: PondFish): (CreatureModel.Built?, number)
+	local options: CreatureModel.BuildOptions = {
+		mutations = fish.mutations,
+		maxLength = lengthCap(view, fish.colossal),
+	}
+	local built = CreatureModel.Build(fish.speciesId, fish.weight, fish.mutation, true, options)
+	if not built then
+		return nil, 0
+	end
+	local height = built.model:GetExtentsSize().Y
+	local maxHeight = heightCap(view)
+	if height <= maxHeight or height <= 0 then
+		return built, height
+	end
+	-- Too tall for the tier: rebuild at the length that brings the height under the cap
+	-- (one extra build, only for tall fish, only when they are placed or the tier changes).
+	options.maxLength = built.length * maxHeight / height
+	built.model:Destroy()
+	local rebuilt = CreatureModel.Build(fish.speciesId, fish.weight, fish.mutation, true, options)
+	if not rebuilt then
+		return nil, 0
+	end
+	return rebuilt, rebuilt.model:GetExtentsSize().Y
+end
+
+-- A target in the fish's roam box: Swim.EdgeChance of them on the ring near the walls, the
+-- rest anywhere; depth from the species' habit band. Of Swim.Candidates draws, the one that
+-- travels far enough and keeps most room from the other fish's targets wins.
+local function pickTarget(view: PondView, visual: FishVisual): Vector3
+	local center, half = visual.boxCenter, visual.boxHalf
+	local band = Swim.DepthBands[visual.habit]
+	local start = visual.p3
+	local minTravel = Swim.MinTravel * (half.X + half.Z)
+	local roomCap = half.X + half.Z
+	local best, bestScore = start, -math.huge
+	for _ = 1, Swim.Candidates do
+		local x, z
+		if rng:NextNumber() < Swim.EdgeChance then
+			local angle = rng:NextNumber(0, math.pi * 2)
+			local ring = rng:NextNumber(Swim.EdgeRing[1], Swim.EdgeRing[2])
+			local c, s = math.cos(angle), math.sin(angle)
+			local m = math.max(math.abs(c), math.abs(s))
+			x, z = c / m * ring, s / m * ring
+		else
+			x, z = rng:NextNumber(-1, 1), rng:NextNumber(-1, 1)
+		end
+		local level = rng:NextNumber(band[1], band[2])
+		local candidate =
+			Vector3.new(center.X + x * half.X, center.Y - half.Y + level * 2 * half.Y, center.Z + z * half.Z)
+		local dx, dz = candidate.X - start.X, candidate.Z - start.Z
+		local travel = math.sqrt(dx * dx + dz * dz)
+		local room = roomCap
+		for _, other in view.fish do
+			if other ~= visual then
+				local gap = (other.p3 - candidate).Magnitude - (other.length + visual.length) * 0.5
+				if gap < room then
+					room = gap
+				end
+			end
+		end
+		-- Far enough beats everything; then the most room; a short hop only if nothing else.
+		local score = if travel >= minTravel then roomCap * 4 + room else travel + room
+		if score > bestScore then
+			best, bestScore = candidate, score
+		end
+	end
+	return best
+end
+
+-- Starts the next Bezier segment. The first handle continues the current heading (so fish
+-- never snap-turn), shortened so it stays inside the roam box; with the other control
+-- points inside too, the whole curve stays in the box.
+local function nextSegment(view: PondView, visual: FishVisual)
+	local center, half = visual.boxCenter, visual.boxHalf
+	local start = visual.p3
+	local carry = visual.p3 - visual.p2
+	local idle = not visual.idle and rng:NextNumber() < Swim.IdleChance
+	local target: Vector3
+	if idle then
+		-- A short hover and turn.
+		local angle = rng:NextNumber(0, math.pi * 2)
+		local drift = rng:NextNumber(Swim.IdleDrift[1], Swim.IdleDrift[2])
+		target = clampToBox(
+			start + Vector3.new(math.cos(angle) * drift, rng:NextNumber(-0.2, 0.2) * drift, math.sin(angle) * drift),
+			center,
+			half
+		)
+	else
+		target = pickTarget(view, visual)
+	end
+	local toTarget = target - start
+	local distance = toTarget.Magnitude
+	local handleScale = if visual.quirk == "Manta" then Swim.MantaHandleScale else Swim.HandleScale
+	local handle = math.max(distance * handleScale, if idle then 0.2 else 1)
+	local outDir = if carry.Magnitude > 0.05 then carry.Unit elseif distance > 0.05 then toTarget.Unit else visual.facing
+	local reach = distanceToBoxEdge(start, outDir, center, half) * 0.95
+
+	visual.p0 = start
+	-- (clamped as well: right after a pond shrinks the fish may start outside its new box)
+	visual.p1 = clampToBox(start + outDir * math.min(handle, reach), center, half)
+	visual.p2 = if idle
+		then target
+		else clampToBox(
+			target
+				+ Vector3.new(
+					rng:NextNumber(-1, 1) * handle,
+					rng:NextNumber(-1, 1) * handle * 0.2,
+					rng:NextNumber(-1, 1) * handle
+				),
+			center,
+			half
+		)
+	visual.p3 = target
+	visual.t = 0
+	visual.idle = idle
+
+	if idle then
+		visual.duration = rng:NextNumber(Swim.IdleSeconds[1], Swim.IdleSeconds[2])
+	else
+		-- Approximate arc length with the control polygon.
+		local length = (visual.p1 - visual.p0).Magnitude
+			+ (visual.p2 - visual.p1).Magnitude
+			+ (visual.p3 - visual.p2).Magnitude
+		local speed = visual.speed * (1 + rng:NextNumber(-Swim.SegmentJitter, Swim.SegmentJitter))
+		visual.duration = math.max(length / speed, MIN_SEGMENT_SECONDS)
+	end
+end
+
+-- Fits a fish to the view's (new) tier: new roam box, and a fresh segment from where it is.
+local function refitFish(view: PondView, visual: FishVisual)
+	local position = pathPosition(visual)
+	visual.boxCenter, visual.boxHalf = roamBox(view, visual.length, visual.bodyHalfY)
+	visual.p3 = position
+	visual.p2 = position - visual.facing * 0.1
+	visual.idle = false
+	nextSegment(view, visual)
+end
+
+-- True when the fish's drawn size depends on the tier: it is capped now, or the view's
+-- new caps would cap it.
+local function needsRebuild(view: PondView, visual: FishVisual, colossal: boolean): boolean
+	return visual.capped
+		or visual.length > lengthCap(view, colossal) + 0.01
+		or visual.bodyHalfY * 2 > heightCap(view) + 0.01
+end
+
+local function createFish(view: PondView, fish: PondFish, startAt: Vector3?): FishVisual?
+	local built, height = buildForTier(view, fish)
 	if not built then
 		return nil
 	end
 	local species, model, root, joints, scale = built.species, built.model, built.root, built.joints, built.scale
 	local quirk: SpeciesQuirk = classifyQuirk(species.id)
+	local habit: PondConfig.SwimHabit = PondConfig.SwimHabit(species.id)
 
-	-- Keep the whole body inside the water volume, however large the fish is.
 	local length = built.length
-	local size = view.water.Size
-	local half = Vector3.new(
-		math.max(size.X / 2 - length * 0.6 - 0.5, 0.5),
-		math.max(size.Y / 2 - length * 0.22 - 0.4, 0.1),
-		math.max(size.Z / 2 - length * 0.6 - 0.5, 0.5)
-	)
+	local bodyHalfY = height / 2
+	local boxCenter, boxHalf = roamBox(view, length, bodyHalfY)
 
 	local label = buildCard(species, root, scale, fish.colossal)
 	label.Text = cardText(fish, species)
 
-	local speed = math.clamp(7 / math.sqrt(math.max(length, 0.5)), 1.6, 6.5)
-	local tempo = math.clamp(9 / math.sqrt(math.max(length, 0.5)), 2.5, 9)
+	-- Small fish dart, giants cruise; every fish a little different.
+	local speed = math.clamp(Swim.SpeedScale / math.sqrt(math.max(length, 0.5)), Swim.SpeedMin, Swim.SpeedMax)
+		* (1 + rng:NextNumber(-Swim.FishJitter, Swim.FishJitter))
+	local tempo = math.clamp(TEMPO_SCALE / math.sqrt(math.max(length, 0.5)), TEMPO_MIN, TEMPO_MAX)
 	if quirk == "Manta" then
-		speed *= 0.78
-		tempo *= 0.55
+		speed *= MANTA_SPEED
+		tempo *= MANTA_TEMPO
 	elseif quirk == "Angler" then
-		speed *= 0.85
+		speed *= ANGLER_SPEED
 	end
 
-	local start = randomPoint(half)
-	if quirk == "Crab" then
-		start = Vector3.new(start.X, -half.Y + rng:NextNumber(0, half.Y * 0.4), start.Z)
-	end
+	local band = Swim.DepthBands[habit]
+	local start = startAt
+		or Vector3.new(
+			boxCenter.X + rng:NextNumber(-1, 1) * boxHalf.X,
+			boxCenter.Y - boxHalf.Y + rng:NextNumber(band[1], band[2]) * 2 * boxHalf.Y,
+			boxCenter.Z + rng:NextNumber(-1, 1) * boxHalf.Z
+		)
 
+	-- Stacked mutations: any Void-Touched or Storm-Charged in the list earns the glow.
+	local list = Mutations.ListOf(fish)
+	local void = Mutations.Has(list, "VoidTouched")
+	local storm = Mutations.Has(list, "StormCharged")
 	local highlightColor: Color3? = nil
-	if species.rarity == "Mythic" or fish.mutation == "VoidTouched" or fish.mutation == "StormCharged" then
-		highlightColor = if fish.mutation == "VoidTouched"
+	if Rarities.IsAtLeast(species.rarity, "Mythic") or void or storm then
+		highlightColor = if void
 			then VOID_HIGHLIGHT_COLOR
-			elseif fish.mutation == "StormCharged" then STORM_HIGHLIGHT_COLOR
+			elseif storm then STORM_HIGHLIGHT_COLOR
 			else Rarities.Get(species.rarity).color
 	end
 
+	local heading = rng:NextNumber(0, math.pi * 2)
 	local stagger = ((fish.slot * 1.13) % GOLD_TICK_INTERVAL) + 0.6
 	local visual: FishVisual = {
 		uid = fish.uid,
@@ -368,24 +607,31 @@ local function createFish(view: PondView, fish: PondFish): FishVisual?
 		pathAccum = rng:NextNumber(0, 1 / CreatureLod.PathRateFar),
 		swimIntensity = 1,
 		quirk = quirk,
+		habit = habit,
 		baseScale = scale,
 		appliedScale = scale,
 		inflateMult = 1,
 		inflateVel = 0,
+		length = length,
+		capped = built.trueLength > length + 0.01,
+		bodyHalfY = bodyHalfY,
 		p0 = start,
 		p1 = start,
 		p2 = start,
 		p3 = start,
 		t = 1,
 		duration = 1,
-		-- Small fish dart, giants cruise.
 		speed = speed,
+		idle = true, -- so the first segment swims
+		facing = Vector3.new(math.cos(heading), 0, math.sin(heading)),
+		facingAt = os.clock(),
 		phase = rng:NextNumber(0, math.pi * 2),
 		tempo = tempo,
-		halfExtents = half,
+		boxCenter = boxCenter,
+		boxHalf = boxHalf,
 	}
-	nextSegment(visual)
-	root.CFrame = view.water.CFrame * CFrame.new(start)
+	nextSegment(view, visual)
+	root.CFrame = view.water.CFrame * CFrame.lookAt(start, start + visual.facing)
 	-- Auras and the Highlight start off; the swim loop's LOD pass turns them on when
 	-- the camera is close enough (Performance.Creature.AuraDistance / HighlightDistance).
 	CreatureModel.SetEffects(visual.effects, false, Lod.ParticleScale())
@@ -606,8 +852,8 @@ local function setGoldAura(view: PondView, enabled: boolean)
 	end
 	local cfg = Monetization.GoldAura
 	local water = view.water
-	local size = water.Size
-	local top = water.CFrame * CFrame.new(0, size.Y / 2 + cfg.RimHeight / 2, 0)
+	local size = Vector3.new(view.footprint, 0, view.footprint) -- the shown tier, not the dug hole
+	local top = water.CFrame * CFrame.new(0, view.surfaceY + cfg.RimHeight / 2, 0)
 	local model = Instance.new("Model")
 	model.Name = "GoldAura" .. view.plot
 	local t, h = cfg.RimThickness, cfg.RimHeight
@@ -660,6 +906,163 @@ local function setFishHidden(visual: FishVisual, hidden: boolean)
 	end
 end
 
+-- Pond growth ----------------------------------------------------------------------------
+
+local BANK_MIN_THICKNESS = 0.2 -- studs: the banks never vanish (their faces are the pond walls)
+
+local function childPart(model: Instance, name: string): BasePart?
+	local child = model:FindFirstChild(name)
+	return if child and child:IsA("BasePart") then child else nil
+end
+
+-- The map's visible pond parts and their fixed measurements (GreyboxVersion 6).
+local function findBasin(model: Instance, water: BasePart): Basin?
+	local body, top, floor = childPart(model, "WaterBody"), childPart(model, "WaterTop"), childPart(model, "Floor")
+	local north, south = childPart(model, "BankN"), childPart(model, "BankS")
+	local east, west = childPart(model, "BankE"), childPart(model, "BankW")
+	if not (body and top and floor and north and south and east and west) then
+		return nil
+	end
+	local topLocal = water.CFrame:PointToObjectSpace(top.Position)
+	local northLocal = water.CFrame:PointToObjectSpace(north.Position)
+	return {
+		body = body,
+		top = top,
+		floor = floor,
+		banks = { north, south, east, west },
+		topY = topLocal.Y,
+		topThickness = top.Size.Y,
+		floorThickness = floor.Size.Y,
+		floorLip = math.max((floor.Size.X - body.Size.X) / 2, 0),
+		bankOuter = math.abs(northLocal.Z) + north.Size.Z / 2,
+		bankHeight = north.Size.Y,
+		bankY = northLocal.Y,
+	}
+end
+
+-- LOD bounding sphere of the shown tier.
+local function updateBounds(view: PondView)
+	local water = view.water
+	view.center = water.CFrame:PointToWorldSpace(Vector3.new(0, view.surfaceY - view.depth / 2, 0))
+	view.radius = 0.5 * math.sqrt(2 * view.footprint * view.footprint + view.depth * view.depth)
+		+ CreatureLod.ViewMargin
+end
+
+local function setBasinPart(view: PondView, part: BasePart, size: Vector3, offset: Vector3, tweenInfo: TweenInfo?)
+	local goal = view.water.CFrame * CFrame.new(offset)
+	if tweenInfo then
+		local tween = TweenService:Create(part, tweenInfo, { Size = size, CFrame = goal })
+		table.insert(view.growthTweens, tween)
+		tween:Play()
+	else
+		part.Size = size
+		part.CFrame = goal
+	end
+end
+
+-- Lays the map's pond parts out at the view's tier (locally; the server's parts stay at
+-- the base tier): water body and surface sheet `footprint` square, the bed `depth` down,
+-- and the banks filling the rest of the hole up to the rim.
+local function layoutBasin(view: PondView, tweenInfo: TweenInfo?)
+	for _, tween in view.growthTweens do
+		tween:Cancel()
+	end
+	table.clear(view.growthTweens)
+	local basin = view.basin
+	if not basin then
+		return
+	end
+	local footprint, depth, surface = view.footprint, view.depth, view.surfaceY
+	setBasinPart(
+		view,
+		basin.body,
+		Vector3.new(footprint, depth, footprint),
+		Vector3.new(0, surface - depth / 2, 0),
+		tweenInfo
+	)
+	setBasinPart(
+		view,
+		basin.top,
+		Vector3.new(footprint, basin.topThickness, footprint),
+		Vector3.new(0, basin.topY, 0),
+		tweenInfo
+	)
+	local floorSize = footprint + basin.floorLip * 2
+	setBasinPart(
+		view,
+		basin.floor,
+		Vector3.new(floorSize, basin.floorThickness, floorSize),
+		Vector3.new(0, surface - depth - basin.floorThickness / 2, 0),
+		tweenInfo
+	)
+	local inner = footprint / 2
+	local outer = basin.bankOuter
+	local thickness = math.max(outer - inner, BANK_MIN_THICKNESS)
+	local middle = inner + thickness / 2
+	local height, y = basin.bankHeight, basin.bankY
+	local banks = basin.banks
+	setBasinPart(view, banks[1], Vector3.new(outer * 2, height, thickness), Vector3.new(0, y, -middle), tweenInfo)
+	setBasinPart(view, banks[2], Vector3.new(outer * 2, height, thickness), Vector3.new(0, y, middle), tweenInfo)
+	setBasinPart(view, banks[3], Vector3.new(thickness, height, inner * 2), Vector3.new(middle, y, 0), tweenInfo)
+	setBasinPart(view, banks[4], Vector3.new(thickness, height, inner * 2), Vector3.new(-middle, y, 0), tweenInfo)
+end
+
+-- A splash in the middle and ripples round the new edge, near the camera only; the sound
+-- plays under Low VFX too, the particles don't.
+local function growthEffects(view: PondView)
+	local water = view.water
+	local surface = water.CFrame:PointToWorldSpace(Vector3.new(0, view.surfaceY, 0))
+	local camera = Workspace.CurrentCamera
+	if not camera or (surface - camera.CFrame.Position).Magnitude > Growth.EffectDistance then
+		return
+	end
+	AudioController.PlayAt(Growth.SplashSound, surface)
+	if Lod.LowVfx() then
+		return
+	end
+	Effects.Splash(surface, Growth.SplashScale)
+	local edge = view.footprint / 2 * 0.9
+	for index = 1, Growth.RippleCount do
+		local angle = index / Growth.RippleCount * math.pi * 2
+		local c, s = math.cos(angle), math.sin(angle)
+		local m = math.max(math.abs(c), math.abs(s))
+		Effects.Ripple(
+			water.CFrame:PointToWorldSpace(Vector3.new(c / m * edge, view.surfaceY, s / m * edge)),
+			rng:NextNumber(0.9, 1.4)
+		)
+	end
+end
+
+-- Shows the tier for `maxSlots` (PondConfig.GrowthTier). True when the tier changed after
+-- the first layout, so the caller refits the fish. Growth tweens over Growth.TweenSeconds
+-- (snaps under Reduced Motion) with a splash; a shrink (Tide Reset) just tweens.
+local function applyTier(view: PondView, maxSlots: number): boolean
+	local slots = math.clamp(maxSlots, PondConfig.FreeSlots, PondConfig.MaxSlots)
+	if slots == view.slots then
+		return false
+	end
+	local first = view.slots == 0
+	local grew = not first and slots > view.slots
+	view.slots = slots
+	if view.basin then
+		view.footprint, view.depth = PondConfig.GrowthTier(slots)
+	else
+		-- A v5 map: the whole Water part is the pond, at every tier.
+		local size = view.water.Size
+		view.footprint, view.depth = math.min(size.X, size.Z), size.Y
+	end
+	updateBounds(view)
+	local animate = not first and not Kit.ReducedMotion()
+	layoutBasin(
+		view,
+		if animate then TweenInfo.new(Growth.TweenSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out) else nil
+	)
+	if grew and view.basin and view.inWorld then
+		growthEffects(view)
+	end
+	return not first
+end
+
 -- Points a view at a (possibly new) Pond<n> model / Water part and tracks whether
 -- that Water part is in the world. Keeps the fish: their paths are in water space.
 local function bindWater(view: PondView, model: Instance, water: BasePart)
@@ -669,8 +1072,14 @@ local function bindWater(view: PondView, model: Instance, water: BasePart)
 	end
 	view.model = model
 	view.water = water
-	view.center = water.Position
-	view.radius = water.Size.Magnitude * 0.5 + CreatureLod.ViewMargin
+	view.basin = findBasin(model, water)
+	view.surfaceY = water.Size.Y / 2
+	if view.slots > 0 then
+		-- New parts (the map was rebuilt): lay them out at the tier already shown.
+		local slots = view.slots
+		view.slots = 0
+		applyTier(view, slots)
+	end
 	view.inWorld = water:IsDescendantOf(Workspace)
 	view.ancestryConnection = water.AncestryChanged:Connect(function()
 		view.inWorld = water:IsDescendantOf(Workspace)
@@ -719,6 +1128,12 @@ local function applyPond(pond: PondSnapshot)
 			markerSub = nil,
 			aura = nil,
 			auraSparkles = nil,
+			basin = nil,
+			slots = 0,
+			footprint = 0,
+			depth = 0,
+			surfaceY = 0,
+			growthTweens = {},
 		}
 		bindWater(created, model, water)
 		views[pond.plot] = created
@@ -727,15 +1142,27 @@ local function applyPond(pond: PondSnapshot)
 	assert(view, "pond view missing")
 	view.ownerUserId = pond.ownerUserId
 	pending[pond.plot] = nil
+	local tierChanged = applyTier(view, pond.maxSlots)
 
 	local seen: { [string]: boolean } = {}
 	for _, fish in pond.fish do
 		seen[fish.uid] = true
 		local existing: FishVisual? = view.fish[fish.uid]
+		local startAt: Vector3? = nil
 		if existing and existing.signature ~= signatureOf(fish) then
 			destroyFishVisual(existing)
 			view.fish[fish.uid] = nil
 			existing = nil
+		elseif existing and tierChanged then
+			if needsRebuild(view, existing, fish.colossal) then
+				-- Its drawn size follows the tier: rebuild it where it is swimming.
+				startAt = pathPosition(existing)
+				destroyFishVisual(existing)
+				view.fish[fish.uid] = nil
+				existing = nil
+			else
+				refitFish(view, existing)
+			end
 		end
 		if existing then
 			existing.slot = fish.slot
@@ -745,7 +1172,7 @@ local function applyPond(pond: PondSnapshot)
 				existing.card.Text = cardText(fish, species)
 			end
 		else
-			local created = createFish(view, fish)
+			local created = createFish(view, fish, startAt)
 			if created then
 				view.fish[fish.uid] = created
 			end
@@ -763,25 +1190,20 @@ local function applyPond(pond: PondSnapshot)
 	end
 	updateSign(view, pond)
 	updateMarker(view, pond)
+	if tierChanged then
+		setGoldAura(view, false) -- rebuilt at the new size just below
+	end
 	setGoldAura(view, pond.ownerUserId ~= 0 and pond.goldAura)
 end
 
 -- Animation -----------------------------------------------------------------------------
 
-local function bezier(visual: FishVisual, t: number): (Vector3, Vector3)
-	local u = 1 - t
-	local p0, p1, p2, p3 = visual.p0, visual.p1, visual.p2, visual.p3
-	local position = p0 * (u * u * u) + p1 * (3 * u * u * t) + p2 * (3 * u * t * t) + p3 * (t * t * t)
-	local tangent = (p1 - p0) * (3 * u * u) + (p2 - p1) * (6 * u * t) + (p3 - p2) * (3 * t * t)
-	return position, tangent
-end
-
 -- Path time always advances (cheap), so a frozen or off-screen fish resumes where
 -- it would have been instead of where it stopped.
-local function advancePath(visual: FishVisual, dt: number)
+local function advancePath(view: PondView, visual: FishVisual, dt: number)
 	visual.t += dt / visual.duration
 	if visual.t >= 1 then
-		nextSegment(visual)
+		nextSegment(view, visual)
 	end
 end
 
@@ -794,22 +1216,29 @@ local function poseRoot(
 	localPlayerPos: Vector3?,
 	near: boolean
 ): CFrame
-	-- Ease along each segment so fish glide out of turns.
-	local eased = visual.t * visual.t * (3 - 2 * visual.t)
-	local position, tangent = bezier(visual, eased)
-	local facing = if tangent.Magnitude > 0.01 then tangent.Unit else Vector3.new(0, 0, -1)
-	local rootCFrame = view.water.CFrame * CFrame.lookAt(position, position + facing)
+	local position, tangent = bezier(visual, easeT(visual.t))
+	-- The body swings toward the path's heading (Swim.TurnRate) rather than snapping to it,
+	-- and keeps its heading while hovering.
+	local elapsed = math.min(now - visual.facingAt, 1)
+	visual.facingAt = now
+	if tangent.Magnitude > 0.05 then
+		local blended = visual.facing:Lerp(tangent.Unit, 1 - math.exp(-Swim.TurnRate * elapsed))
+		if blended.Magnitude > 1e-3 then
+			visual.facing = blended.Unit
+		end
+	end
+	local rootCFrame = view.water.CFrame * CFrame.lookAt(position, position + visual.facing)
 
 	local quirk = visual.quirk
-	local swimIntensity = 1.0
+	local swimIntensity = if visual.idle then Swim.IdleIntensity else 1.0
 	if quirk == "Crab" then
 		-- Snappy sideways skitter sway near the pond floor.
 		rootCFrame = rootCFrame * CFrame.Angles(0, math.sin(now * 9 + visual.phase) * 0.22, 0)
-		swimIntensity = 1.25
+		swimIntensity *= 1.25
 	elseif quirk == "Manta" then
 		-- Wide, serene banking glide.
 		rootCFrame = rootCFrame * CFrame.Angles(0, 0, math.sin(now * 1.1 + visual.phase) * 0.14)
-		swimIntensity = 0.75
+		swimIntensity *= 0.75
 	elseif quirk == "Puffer" and near then
 		-- Bouncy spring inflation when the local player approaches within 14 studs.
 		local nearby = if localPlayerPos
@@ -948,7 +1377,7 @@ local function updateSwim(dt: number)
 		local animate = visible and distance <= frozenDistance
 
 		for _, visual in view.fish do
-			advancePath(visual, dt)
+			advancePath(view, visual, dt)
 
 			local hideAt = visual.hideDistance * distanceScale
 			if visual.hidden then
@@ -1006,11 +1435,10 @@ end
 
 local function spawnPondRipple(view: PondView, storm: boolean)
 	local water = view.water
-	local size = water.Size
+	local half = view.footprint * 0.5
 	local angle = rng:NextNumber(0, math.pi * 2)
 	local radius = math.sqrt(rng:NextNumber()) * 0.85
-	local localSurface =
-		Vector3.new(math.cos(angle) * (size.X * 0.5) * radius, size.Y * 0.5, math.sin(angle) * (size.Z * 0.5) * radius)
+	local localSurface = Vector3.new(math.cos(angle) * half * radius, view.surfaceY, math.sin(angle) * half * radius)
 	local worldPos = (water.CFrame * CFrame.new(localSurface)).Position
 	local scale = if storm then rng:NextNumber(0.75, 1.3) else rng:NextNumber(0.6, 1.0)
 	local color = if storm then STORM_RIPPLE_COLOR else RAIN_RIPPLE_COLOR
@@ -1019,8 +1447,8 @@ end
 
 local function spawnStar(view: PondView)
 	local water = view.water
-	local size = water.Size
-	local offset = Vector3.new(rng:NextNumber(-size.X / 2, size.X / 2), 0, rng:NextNumber(-size.Z / 2, size.Z / 2))
+	local half = view.footprint / 2
+	local offset = Vector3.new(rng:NextNumber(-half, half), 0, rng:NextNumber(-half, half))
 	local star = Instance.new("Part")
 	star.Name = "Starfall"
 	star.Size = Vector3.new(0.6, 0.6, 0.6)
@@ -1035,7 +1463,7 @@ local function spawnStar(view: PondView)
 	star.Parent = container
 
 	local tween = TweenService:Create(star, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-		CFrame = water.CFrame * CFrame.new(offset + Vector3.new(0, size.Y / 2, 0)),
+		CFrame = water.CFrame * CFrame.new(offset + Vector3.new(0, view.surfaceY, 0)),
 		Transparency = 0.2,
 	})
 	tween:Play()

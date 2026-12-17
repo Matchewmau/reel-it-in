@@ -96,6 +96,11 @@ MutationIndex.ColossalColor = Color3.fromRGB(255, 150, 64)
 -- so the Index rewards completion without replacing rods.
 -- Trade-off: adding species after launch dilutes each row's Luck, so a completed grid
 -- drops a little until the new rows are filled. Nothing is lost while the roster is fixed.
+-- Secret species (2026-12-18) have cells and Colossal marks like any species, but no Luck
+-- row and no part in the tier titles ("Silver / Gold on all N species"): six mutations on a
+-- 1-in-5,000 fish would make the full grid and Living Legend unreachable
+-- (`Rarities.CountsForCompletion`). The 60-species roster (64 rows with Thermal) still splits
+-- the same +24%: about +0.375% a row.
 MutationIndex.GridLuck = 0.24
 MutationIndex.Tiers = {
 	{ id = "Bronze", name = "Bronze", rank = 1, cells = 2, share = 0.25, color = Color3.fromRGB(205, 127, 50) },
@@ -110,7 +115,18 @@ MutationIndex.PermanentLuckCap = 0.5
 -- Roster-relative title goals: "all" is every species, "half" and "a quarter" round
 -- to the nearest species (24 species: 24 / 12 / 6, the same shares as 12 / 6 / 3 had).
 -- The first three titles stay fixed: they are early status, not a share of the grid.
-local ROSTER = #Creatures.List
+-- The grid's Luck / title roster: every species that counts for completion (no Secrets).
+local GRID_SPECIES: { [string]: boolean } = {}
+local gridCount = 0
+for _, species in Creatures.List do
+	if Rarities.CountsForCompletion(species.rarity) then
+		GRID_SPECIES[species.id] = true
+		gridCount += 1
+	end
+end
+MutationIndex.GridSpeciesCount = gridCount
+
+local ROSTER = gridCount
 local HALF_ROSTER = math.max(1, math.floor(ROSTER / 2 + 0.5))
 local QUARTER_ROSTER = math.max(1, math.floor(ROSTER / 4 + 0.5))
 
@@ -233,8 +249,14 @@ function MutationIndex.GetTier(rank: number): TierDef?
 	return MutationIndex.Tiers[rank]
 end
 
--- Permanent Luck one species' full row is worth (GridLuck spread over the roster).
-MutationIndex.SpeciesLuck = MutationIndex.GridLuck / math.max(1, #Creatures.List)
+-- Permanent Luck one species' full row is worth (GridLuck spread over the grid roster).
+MutationIndex.SpeciesLuck = MutationIndex.GridLuck / math.max(1, gridCount)
+
+-- True when this species' row earns Luck and counts toward the tier titles (false for
+-- Secrets and unknown ids). UI that shows a row's Luck should show none when false.
+function MutationIndex.CountsForLuck(speciesId: string): boolean
+	return GRID_SPECIES[speciesId] == true
+end
 
 -- Permanent Luck one tier adds to its species (on top of the tiers below it).
 function MutationIndex.TierLuck(tier: TierDef): number
@@ -252,9 +274,9 @@ function MutationIndex.LuckForRank(rank: number): number
 	return luck
 end
 
--- Grid Luck with every species at Gold (= GridLuck).
+-- Grid Luck with every grid species at Gold (= GridLuck).
 function MutationIndex.MaxGridLuck(): number
-	return #Creatures.List * MutationIndex.LuckForRank(#MutationIndex.Tiers)
+	return gridCount * MutationIndex.LuckForRank(#MutationIndex.Tiers)
 end
 
 function MutationIndex.Summarize(indexStats: { [string]: IndexSpeciesStat }): GridSummary
@@ -272,11 +294,14 @@ function MutationIndex.Summarize(indexStats: { [string]: IndexSpeciesStat }): Gr
 		local stat = indexStats[species.id]
 		if stat then
 			local cells = MutationIndex.CountCells(stat.mutations)
-			local rank = MutationIndex.GetTierRank(cells)
 			summary.cells += cells
-			summary.luck += MutationIndex.LuckForRank(rank)
-			for r = 1, rank do
-				summary.atLeast[r] += 1
+			-- Secrets fill cells (and Colossal marks) but earn no Luck and no tier-title credit.
+			if GRID_SPECIES[species.id] then
+				local rank = MutationIndex.GetTierRank(cells)
+				summary.luck += MutationIndex.LuckForRank(rank)
+				for r = 1, rank do
+					summary.atLeast[r] += 1
+				end
 			end
 			if stat.colossal == true then
 				summary.colossal += 1

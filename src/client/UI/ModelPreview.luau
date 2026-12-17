@@ -25,7 +25,8 @@ local CreatureModel = require(script.Parent.Parent.Visual.CreatureModel)
 export type Spec = {
 	kind: string, -- "Creature" | "Rod" | "RodFinish" | "Bait"
 	id: string,
-	mutation: Types.MutationId?, -- creatures only
+	mutation: Types.MutationId?, -- creatures only: the primary mutation
+	mutations: { Types.MutationId }?, -- creatures only: every mutation (stacking); nil = { mutation }
 	-- Closer framing for small, still icons (default 1 = the whole model fits even while it
 	-- spins). The HUD's bait tile uses it: a long, thin bait is a speck at 1.
 	zoom: number?,
@@ -77,7 +78,9 @@ local function buildModel(spec: Spec): (Model, Vector3, number)
 		local species = Creatures.Get(spec.id)
 		local mutation: Types.MutationId = spec.mutation or "Normal"
 		-- Previews are always shown at 1.0x so every species fills its icon.
-		local built = if species then CreatureModel.Build(spec.id, species.baseWeight, mutation, false) else nil
+		local built = if species
+			then CreatureModel.Build(spec.id, species.baseWeight, mutation, false, { mutations = spec.mutations })
+			else nil
 		if built then
 			-- Creatures face -Z: look from the front-left, slightly above.
 			return built.model, Vector3.new(-0.9, 0.35, -1), 0

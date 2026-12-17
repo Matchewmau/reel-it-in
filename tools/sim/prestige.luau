@@ -240,7 +240,8 @@ local function simulatePlayer(rng: any, resets: number, waitSeconds: number, spe
 						rng,
 						{ luck = rodStats.luck * (1 + indexLuck), rarePlusBonus = weatherDef.rarePlusBonus }
 					)
-					local species = Creatures.RollSpecies(rng, biome, rarity)
+					-- The server's pick: uncaught species weigh Creatures.Discovery.UndiscoveredWeight.
+					local species = Creatures.RollSpecies(rng, biome, rarity, nil, discovered)
 					local ratio, colossal = Creatures.RollWeightRatio(rng, rodStats.weight)
 					if rng:NextNumber() < 0.3 then
 						combo = ReelMastery.NextCombo(combo)
@@ -248,17 +249,20 @@ local function simulatePlayer(rng: any, resets: number, waitSeconds: number, spe
 					else
 						combo = 0
 					end
+					-- Stacking (2026-12-18): the server's RollAll, valued by CombinedMultiplier.
+					local mutations = Mutations.RollAll(rng, {
+						mutationBonus = rodStats.mutationBonus,
+						isNight = Weather.IsNight(clock),
+						weather = weather,
+						affinity = rodDef.mutationAffinity,
+						unlocked = rodDef.unlocksMutations,
+					})
 					local caught = {
 						uid = "sim",
 						speciesId = species.id,
 						weight = species.baseWeight * ratio,
-						mutation = Mutations.Roll(rng, {
-							mutationBonus = rodStats.mutationBonus,
-							isNight = Weather.IsNight(clock),
-							weather = weather,
-							affinity = rodDef.mutationAffinity,
-							unlocked = rodDef.unlocksMutations,
-						}),
+						mutation = Mutations.Primary(mutations),
+						mutations = mutations,
 						colossal = colossal,
 						caughtAt = 0,
 					}
@@ -271,7 +275,12 @@ local function simulatePlayer(rng: any, resets: number, waitSeconds: number, spe
 						stat = { count = 0, bestWeight = 0, mutations = {} }
 						indexStats[species.id] = stat
 					end
-					stat.mutations[caught.mutation] = true
+					if #mutations == 0 then
+						stat.mutations.Normal = true
+					end
+					for _, id in mutations do
+						stat.mutations[id] = true
+					end
 					if colossal then
 						stat.colossal = true
 					end

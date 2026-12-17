@@ -12,6 +12,8 @@
 --
 -- Used by playtests driven through Studio MCP, e.g. from the client datamodel:
 --   Net.Invoke("DevCommand", "GrantCreature", { speciesId = "AbyssalAngler", ratio = 1.5, mutation = "VoidTouched", slot = 2 })
+--   Net.Invoke("DevCommand", "GrantCreature", { speciesId = "SpottedKoi", mutations = { "Golden", "Albino" } })
+--     (stacked mutations: an array, or one string "Golden+Albino"; any unknown id refuses the grant)
 --   Net.Invoke("DevCommand", "GrantBait", { baitId = "PhoenixEmber", amount = 5 })   -- any bait id in Config/Baits
 --   Net.Invoke("DevCommand", "SetTide", { level = 1, pearls = 50 })   -- Phase 3.1: Tide level and/or Pearls
 -- Phase 3.3 monetization QA (real ids are 0 until Creator Hub setup, so these stand in):
@@ -33,6 +35,7 @@ local Net = require(Shared.Net)
 local Creatures = require(Shared.Config.Creatures)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
+local Mutations = require(Shared.Config.Mutations)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -50,23 +53,21 @@ local function fail(message: string): { [string]: any }
 	return { ok = false, error = message }
 end
 
--- Untrusted input -> precise literal-union type (or nil). Written as explicit
--- comparisons because the analyzer will not narrow a string through a table lookup.
-local function toMutation(value: any): MutationId?
-	if value == "Normal" then
-		return "Normal"
-	elseif value == "Albino" then
-		return "Albino"
-	elseif value == "Golden" then
-		return "Golden"
-	elseif value == "Bioluminescent" then
-		return "Bioluminescent"
-	elseif value == "StormCharged" then
-		return "StormCharged"
-	elseif value == "VoidTouched" then
-		return "VoidTouched"
+-- GrantCreature's mutations (stacking, 2026-12-18): `mutation` and/or `mutations`, each an id,
+-- an array of ids or ids joined by "+" ("Golden+VoidTouched"); merged and validated (any
+-- unknown id refuses the grant). Returns the normalized list, or nil and an error.
+local function grantMutations(options: { [string]: any }): ({ MutationId }?, string?)
+	local merged: { MutationId } = {}
+	for _, key in { "mutation", "mutations" } do
+		local list, bad = Mutations.ParseList(options[key])
+		if not list then
+			return nil, `Unknown mutation "{bad or "?"}".`
+		end
+		for _, id in list do
+			table.insert(merged, id)
+		end
 	end
-	return nil
+	return Mutations.Normalize(merged), nil
 end
 
 local function toWeather(value: any): WeatherId?
@@ -104,8 +105,10 @@ function DevService.Run(player: Player, command: any, args: any, live: boolean, 
 		local ratio = if type(options.ratio) == "number"
 			then math.clamp(options.ratio, Creatures.Weight.MinRatio, Creatures.Weight.ColossalMaxRatio)
 			else 1
-		local requested: MutationId? = toMutation(options.mutation)
-		local mutation: MutationId = if requested then requested else "Normal"
+		local mutations, mutationError = grantMutations(options)
+		if not mutations then
+			return fail(mutationError or "Unknown mutation.")
+		end
 
 		local uid = "c" .. profile.nextUid
 		profile.nextUid += 1
@@ -113,7 +116,8 @@ function DevService.Run(player: Player, command: any, args: any, live: boolean, 
 			uid = uid,
 			speciesId = species.id,
 			weight = species.baseWeight * ratio,
-			mutation = mutation,
+			mutation = Mutations.Primary(mutations),
+			mutations = mutations,
 			colossal = ratio >= Creatures.Weight.ColossalMinRatio,
 			caughtAt = os.time(),
 		}

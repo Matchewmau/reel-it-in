@@ -1,9 +1,16 @@
 --!strict
--- One place that turns a creature (species + weight + mutation) into a model.
+-- One place that turns a creature (species + weight + mutations) into a model.
 -- Used by the pond, by fish carried in hand, by the catch animation and by UI
 -- previews, so a creature looks identical everywhere it appears.
 --
--- Weight is reflected in size: ModelScale = (weight / baseWeight) ^ 0.65 (GDD §4).
+-- Weight is reflected in size: ModelScale = (weight / baseWeight) ^ 0.65 (GDD §4), x1.35
+-- for a Colossal (Creatures.Weight.ColossalScaleBoost). BuildOptions.maxLength caps the
+-- drawn length (a pond can't hold a 60-stud leviathan); Built.trueLength keeps the real one.
+--
+-- Stacked mutations (2026-12-18) are layered: the body takes the tint / material of the
+-- rarest mutation that has one (the primary when it does), the fins take the neon of the
+-- rarest mutation that has fin neon, and every mutation adds its aura, rarest first, up to
+-- Performance.MutationAuras.MaxAuras, with emitter rates thinned as the stack grows.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
@@ -13,6 +20,7 @@ local Types = require(Shared.Types)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
 local Rarities = require(Shared.Config.Rarities)
+local Performance = require(Shared.Config.Performance)
 
 local Lod = require(script.Parent.Lod)
 local PlaceholderRig = require(script.Parent.PlaceholderRig)
@@ -32,15 +40,27 @@ export type Built = {
 	root: BasePart,
 	joints: { [string]: Motor6D },
 	species: Creatures.Species,
-	scale: number,
-	length: number, -- nose-to-tail length in studs at this scale
+	scale: number, -- the drawn scale (after any maxLength cap)
+	length: number, -- nose-to-tail length in studs as drawn (after any maxLength cap)
+	trueLength: number, -- nose-to-tail length at the creature's real scale (uncapped)
+	mutations: { Types.MutationId }, -- every mutation drawn, rarest first
 	effects: Effects,
+}
+
+-- Optional extras for Build. `mutations`: every mutation the creature carries (stacking);
+-- nil = just the `mutation` argument. `maxLength`: cap on the drawn length in studs; a
+-- creature longer than this at its real scale is drawn scaled down to fit.
+export type BuildOptions = {
+	mutations: { Types.MutationId }?,
+	maxLength: number?,
 }
 
 local SPARKLE_TEXTURE = "rbxasset://textures/particles/sparkles_main.dds"
 local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 local AURA_SCALE_MIN = 0.6
-local AURA_SCALE_MAX = 3.0
+-- Was 3.0: the Colossal size jump draws a 12x fish at scale 6.79, and its aura must not look
+-- like a minnow's (reports/Mutation stacking and roster expansion.md asks to raise the clamp).
+local AURA_SCALE_MAX = 4.5
 
 local CreatureModel = {}
 
@@ -87,12 +107,15 @@ end
 
 -- Distinct, mobile-budgeted (combined Rate <= 14 per creature) multi-layered
 -- ParticleEmitter auras for each mutation so every variant reads at a glance.
+-- `ownsLight`: only the rarest aura of a stack touches the creature's one MutationLight, so
+-- a stacked fish never carries two lights or two tweens fighting over one.
 local function addMutationAura(
 	attachment: Attachment,
 	root: BasePart,
 	mutation: Types.MutationId,
 	scale: number,
-	existingLight: PointLight?
+	existingLight: PointLight?,
+	ownsLight: boolean
 )
 	local s = math.clamp(scale, AURA_SCALE_MIN, AURA_SCALE_MAX)
 
@@ -143,13 +166,15 @@ local function addMutationAura(
 		sparks.Parent = attachment
 
 		-- Bright cyan PointLight override/creation.
-		local light = existingLight or Instance.new("PointLight")
-		light.Name = "MutationLight"
-		light.Color = Color3.fromRGB(110, 232, 255)
-		light.Range = 10 * s
-		light.Brightness = 2.0
-		light.Shadows = false
-		light.Parent = root
+		if ownsLight then
+			local light = existingLight or Instance.new("PointLight")
+			light.Name = "MutationLight"
+			light.Color = Color3.fromRGB(110, 232, 255)
+			light.Range = 10 * s
+			light.Brightness = 2.0
+			light.Shadows = false
+			light.Parent = root
+		end
 	elseif mutation == "VoidTouched" then
 		-- Layer 1: rising dark-violet/obsidian smoke wisps.
 		local smoke = Instance.new("ParticleEmitter")
@@ -201,7 +226,7 @@ local function addMutationAura(
 		})
 		motes.Parent = attachment
 
-		if existingLight then
+		if ownsLight and existingLight then
 			existingLight.Brightness = 1.8
 			existingLight.Range = 9.5 * s
 		end
@@ -254,23 +279,25 @@ local function addMutationAura(
 		glow.Parent = attachment
 
 		-- Pulsing teal glow light.
-		local light = existingLight or Instance.new("PointLight")
-		light.Name = "MutationLight"
-		light.Color = Color3.fromRGB(50, 240, 230)
-		light.Range = 9.5 * s
-		light.Brightness = 1.2
-		light.Shadows = false
-		light.Parent = root
+		if ownsLight then
+			local light = existingLight or Instance.new("PointLight")
+			light.Name = "MutationLight"
+			light.Color = Color3.fromRGB(50, 240, 230)
+			light.Range = 9.5 * s
+			light.Brightness = 1.2
+			light.Shadows = false
+			light.Parent = root
 
-		local pulse = TweenService:Create(
-			light,
-			TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
-			{ Brightness = 2.3 }
-		)
-		pulse:Play()
-		light.Destroying:Once(function()
-			pulse:Cancel()
-		end)
+			local pulse = TweenService:Create(
+				light,
+				TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+				{ Brightness = 2.3 }
+			)
+			pulse:Play()
+			light.Destroying:Once(function()
+				pulse:Cancel()
+			end)
+		end
 	elseif mutation == "Golden" then
 		-- Layer 1: shimmering warm gold star glints hugging the body.
 		local glints = Instance.new("ParticleEmitter")
@@ -320,7 +347,7 @@ local function addMutationAura(
 		})
 		gleam.Parent = attachment
 
-		if not existingLight then
+		if ownsLight and not existingLight then
 			local light = Instance.new("PointLight")
 			light.Name = "MutationLight"
 			light.Color = Color3.fromRGB(255, 212, 85)
@@ -381,22 +408,38 @@ end
 
 -- Recolours a rig for its mutation. `effects` adds the light and particle trail
 -- (skipped for UI previews, where ViewportFrames cannot draw them anyway).
-local function applyMutation(model: Model, root: BasePart, mutation: Types.MutationId, scale: number, effects: boolean)
-	local visual = Mutations.Get(mutation).visual
+-- `list` is rarest first (Mutations.Normalize); empty = Normal, nothing changes.
+local function applyMutations(model: Model, root: BasePart, list: { Types.MutationId }, scale: number, effects: boolean)
+	if #list == 0 then
+		return
+	end
+	-- Body: the rarest mutation with a tint or material (the primary whenever it has one, so a
+	-- Bioluminescent Golden fish still reads gold); fins: the rarest one with fin neon.
+	local bodyVisual: Mutations.MutationVisual? = nil
+	local finNeon: Color3? = nil
+	for _, id: Types.MutationId in list do
+		local visual = Mutations.Get(id).visual
+		if bodyVisual == nil and ((visual.tint ~= nil and visual.tintStrength > 0) or visual.material ~= nil) then
+			bodyVisual = visual
+		end
+		if finNeon == nil and visual.finNeon ~= nil then
+			finNeon = visual.finNeon
+		end
+	end
 	for _, descendant in model:GetDescendants() do
 		if descendant:IsA("BasePart") and descendant ~= root then
 			local bone = boneNameOf(model, descendant)
 			local isGlowPart = string.find(bone, "Fin") ~= nil or bone == "Lure"
-			if visual.finNeon and isGlowPart then
+			if finNeon and isGlowPart then
 				descendant.Material = Enum.Material.Neon
-				descendant.Color = visual.finNeon
-			elseif descendant.Material ~= Enum.Material.Neon then
+				descendant.Color = finNeon
+			elseif descendant.Material ~= Enum.Material.Neon and bodyVisual then
 				-- Authored glow details (eyes, lure bulbs) keep their own colour.
-				if visual.tint and visual.tintStrength > 0 then
-					descendant.Color = descendant.Color:Lerp(visual.tint, visual.tintStrength)
+				if bodyVisual.tint and bodyVisual.tintStrength > 0 then
+					descendant.Color = descendant.Color:Lerp(bodyVisual.tint, bodyVisual.tintStrength)
 				end
-				if visual.material then
-					descendant.Material = visual.material
+				if bodyVisual.material then
+					descendant.Material = bodyVisual.material
 				end
 			end
 		end
@@ -405,31 +448,75 @@ local function applyMutation(model: Model, root: BasePart, mutation: Types.Mutat
 		return
 	end
 
+	-- One MutationLight per creature, from the rarest mutation that has a light colour.
 	local light: PointLight? = nil
-	if visual.light then
-		local created = Instance.new("PointLight")
-		created.Name = "MutationLight"
-		created.Color = visual.light
-		created.Range = 8 * scale
-		created.Brightness = 1.5
-		created.Shadows = false
-		created.Parent = root
-		light = created
+	for _, id: Types.MutationId in list do
+		local color = Mutations.Get(id).visual.light
+		if color then
+			local created = Instance.new("PointLight")
+			created.Name = "MutationLight"
+			created.Color = color
+			created.Range = 8 * scale
+			created.Brightness = 1.5
+			created.Shadows = false
+			created.Parent = root
+			light = created
+			break
+		end
 	end
 	local aura = root:FindFirstChild("AuraAttachment")
-	if mutation ~= "Normal" and aura and aura:IsA("Attachment") then
-		addMutationAura(aura, root, mutation, scale, light)
+	if not (aura and aura:IsA("Attachment")) then
+		return
+	end
+	-- Every mutation adds its aura, rarest first, capped for the mobile particle budget; the
+	-- rates thin out as the stack grows so a 3-aura fish costs well under 3 auras.
+	local budget = Performance.MutationAuras
+	local count = math.min(#list, budget.MaxAuras)
+	local authored: { [Instance]: boolean } = {}
+	for _, child in aura:GetChildren() do
+		authored[child] = true
+	end
+	for index = 1, count do
+		addMutationAura(aura, root, list[index], scale, light, index == 1)
+	end
+	local rateScale = budget.StackRateScale[count] or budget.StackRateScale[#budget.StackRateScale]
+	if count > 1 and rateScale ~= 1 then
+		for _, child in aura:GetChildren() do
+			if not authored[child] and child:IsA("ParticleEmitter") then
+				child.Rate *= rateScale
+			end
+		end
 	end
 end
 
 -- Builds an unparented, non-colliding creature model with an anchored RootPart.
 -- Move it by setting `root.CFrame`; animate it with CreatureModel.AnimateSwim.
-function CreatureModel.Build(speciesId: string, weight: number, mutation: Types.MutationId, effects: boolean): Built?
+-- `mutation` is the primary mutation; `opts.mutations` lists every one (stacking), and
+-- `opts.maxLength` caps the drawn length in studs (see BuildOptions).
+function CreatureModel.Build(
+	speciesId: string,
+	weight: number,
+	mutation: Types.MutationId,
+	effects: boolean,
+	opts: BuildOptions?
+): Built?
 	local species = Creatures.Get(speciesId)
 	if not species then
 		return nil
 	end
-	local scale = Creatures.ModelScale(weight / species.baseWeight)
+	local options: BuildOptions = opts or {}
+	local list = Mutations.ListOf({ mutation = mutation, mutations = options.mutations })
+	if mutation ~= "Normal" and not Mutations.Has(list, mutation) then
+		table.insert(list, mutation)
+		list = Mutations.Normalize(list)
+	end
+	local trueScale = Creatures.ModelScale(weight / species.baseWeight)
+	local trueLength = species.length * trueScale
+	local scale = trueScale
+	local maxLength = options.maxLength
+	if maxLength and maxLength > 0 and trueLength > maxLength then
+		scale = trueScale * maxLength / trueLength
+	end
 
 	local template = findTemplate(species)
 	local model = if template then template:Clone() else PlaceholderRig.Build(species)
@@ -448,7 +535,7 @@ function CreatureModel.Build(speciesId: string, weight: number, mutation: Types.
 		end
 	end
 	model:ScaleTo(scale)
-	applyMutation(model, root, mutation, scale, effects)
+	applyMutations(model, root, list, scale, effects)
 
 	local info = Rarities.Get(species.rarity)
 	local aura = root:FindFirstChild("AuraAttachment")
@@ -477,6 +564,8 @@ function CreatureModel.Build(speciesId: string, weight: number, mutation: Types.
 		species = species,
 		scale = scale,
 		length = species.length * scale,
+		trueLength = trueLength,
+		mutations = list,
 		effects = fx,
 	}
 end

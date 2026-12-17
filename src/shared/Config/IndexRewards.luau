@@ -21,13 +21,22 @@
 -- and a biome master counts that biome's species. The early milestones (3 and 6) stay
 -- fixed on purpose: they are first-session hooks, not a share of the collection.
 -- Seasonal species (Config/Seasons.luau) are out for at most a week at a time, so
--- every goal stays reachable. tools/sim/longhorizon.luau (--hours 30): the whole
+-- every goal stays reachable.
+--
+-- Secret species (2026-12-18, about 1 in 5,000 base casts) count toward none of the
+-- roster goals above (`Rarities.CountsForCompletion`): a capstone that needs a luck-gated
+-- fish would feel unfair (reports/Mutation stacking and roster expansion.md: "Exclude
+-- Secrets from CompleteAll and give them their own milestone"). They have one milestone of
+-- their own, SecretKeeper (`secret = true`: counts only Secret species), for the two
+-- starting-water Secrets. The Thermal Secret has no milestone: it is a post-reset bonus
+-- fish with its first-catch bonus only. tools/sim/longhorizon.luau (--hours 30): the whole
 -- Bestiary takes a median ~8 h of play with 24 species (was ~4 h with 12); the rotation
 -- moves it by under 0.5 h at 0.5-1 h of play a day (7.5-7.8 h vs 8.0 h with --norotate).
 
 local Types = require(script.Parent.Parent.Types)
 local Baits = require(script.Parent.Baits)
 local Creatures = require(script.Parent.Creatures)
+local Rarities = require(script.Parent.Rarities)
 
 type Biome = Types.Biome
 
@@ -51,18 +60,30 @@ export type MilestoneDef = {
 	goal: number,
 	biome: Biome?, -- nil = counts unique species across any biome
 	biomes: { Biome }?, -- several waters (used instead of `biome`)
+	-- true = counts only Secret species; nil/false = counts only species that count for
+	-- completion (every tier but Secret). See Rarities.CountsForCompletion.
+	secret: boolean?,
 	reward: IndexReward,
 }
 
 local IndexRewards = {}
 
+-- Species of one water (nil = every water) that count for completion (no Secrets).
 local function countSpeciesInBiome(biome: Biome?): number
-	if biome == nil then
-		return #Creatures.List
-	end
 	local count = 0
 	for _, species in Creatures.List do
-		if species.biome == biome then
+		if (biome == nil or species.biome == biome) and Rarities.CountsForCompletion(species.rarity) then
+			count += 1
+		end
+	end
+	return count
+end
+
+-- Secret species in the given waters.
+local function countSecretsIn(biomes: { Biome }): number
+	local count = 0
+	for _, species in Creatures.List do
+		if table.find(biomes, species.biome) and not Rarities.CountsForCompletion(species.rarity) then
 			count += 1
 		end
 	end
@@ -75,8 +96,11 @@ local FRESHWATER = countSpeciesInBiome("Freshwater")
 local SALTWATER = countSpeciesInBiome("Saltwater")
 local THERMAL = countSpeciesInBiome("Thermal")
 local STARTING = FRESHWATER + SALTWATER
+-- At least 1 so the config still loads before the Secret species exist (the goal assert
+-- below then fails loudly instead).
+local STARTING_SECRETS = math.max(1, countSecretsIn(STARTING_WATERS))
 
--- Share of the starting waters' roster, rounded (24 species: half = 12, most = 18), so
+-- Share of the starting waters' roster, rounded (58 species: half = 29, most = 44), so
 -- every run-1 milestone stays reachable without a Tide Reset.
 local function shareOfStarting(fraction: number): number
 	return math.max(1, math.floor(STARTING * fraction + 0.5))
@@ -215,23 +239,50 @@ IndexRewards.Milestones = {
 			bonusBaits = { { baitId = "StarlightRoe", count = 1 } },
 		},
 	},
+	{
+		-- Both starting-water Secrets (2026-12-18). A luck milestone, so it pays status and chase
+		-- bait, not power: the tier-6 "Secret Keeper" title (Config/Titles), Gold like a biome
+		-- master (300 s), 5 Phoenix Ember and 5 Amethyst Lure, and no Luck (Index Luck stays
+		-- capped at +50%, and Luck for the luckiest players would widen the gap). No Starlight
+		-- Roe: all Index Roe stays <= 8, under a day of crate supply (economy.luau 5d1). Phoenix
+		-- Ember's Epic floor lifts Secret odds ~14x (0.02% -> 0.28% on the starter rod), so the
+		-- reward still feeds the Thermal Secret hunt.
+		id = "SecretKeeper",
+		title = "Secret Keeper",
+		description = `Catch both Secret species of the Basin ({STARTING_SECRETS}: one in each water).`,
+		goal = STARTING_SECRETS,
+		biomes = STARTING_WATERS,
+		secret = true,
+		reward = {
+			gold = 300_000,
+			incomeSeconds = 300,
+			baitId = "PhoenixEmber",
+			baitCount = 5,
+			luckBonus = 0,
+			bonusBaits = { { baitId = "AmethystLure", count = 5 } },
+		},
+	},
 } :: { MilestoneDef }
 
 local byId: { [string]: MilestoneDef } = {}
 
--- Does a species count toward this milestone?
-local function counts(def: MilestoneDef, speciesBiome: Biome): boolean
+-- Does a species count toward this milestone? Secret species count only toward
+-- `secret` milestones, and every other species only toward the rest.
+local function counts(def: MilestoneDef, species: Creatures.Species): boolean
+	if (def.secret == true) == Rarities.CountsForCompletion(species.rarity) then
+		return false
+	end
 	local biomes = def.biomes
 	if biomes then
-		return table.find(biomes, speciesBiome) ~= nil
+		return table.find(biomes, species.biome) ~= nil
 	end
-	return def.biome == nil or def.biome == speciesBiome
+	return def.biome == nil or def.biome == species.biome
 end
 
 local function countSpeciesFor(def: MilestoneDef): number
 	local count = 0
 	for _, species in Creatures.List do
-		if counts(def, species.biome) then
+		if counts(def, species) then
 			count += 1
 		end
 	end
@@ -273,18 +324,23 @@ function IndexRewards.BaitGrants(reward: IndexReward): { BaitGrant }
 	return grants
 end
 
--- First-catch bonus per new species (2026-12-18). The 18-to-24 stretch is the Index's slow
--- part (the last species are the Legendaries and Mythics), so each new species pays
--- max(floor, pond income x seconds), weighted to the rare tiers. Over the 24 starting species
--- that is about 8 min of income in all, still under the 10 min capstone
--- (`reports/Fish Index titles and rewards.md`; Pet Simulator 99 and Slime RNG pay per entry).
+-- First-catch bonus per new species (2026-12-18). The last species of the Index are the slow
+-- part (the Legendaries and Mythics), so each new species pays max(floor, pond income x
+-- seconds), weighted to the rare tiers (`reports/Fish Index titles and rewards.md`; Pet
+-- Simulator 99 and Slime RNG pay per entry). The design total is "about 8 min of income over
+-- the starting waters, under the 10 min capstone" (economy.luau 5d1 asserts < 600 s). The
+-- roster grew from 24 to 60 starting species (2026-12-18), so the seconds were cut to keep that
+-- total: was Common 5 / Uncommon 8 / Rare 12 / Epic 20 / Legendary 30 / Mythic 45 s (795 s over
+-- the new roster); now 2 / 3 / 5 / 8 / 12 / 20 s plus Secret 40 s = 540 s (460 s without the two
+-- Secrets). The Gold floors are unchanged and carry the first hour.
 IndexRewards.FirstCatch = {
-	Common = { gold = 500, incomeSeconds = 5 },
-	Uncommon = { gold = 1_000, incomeSeconds = 8 },
-	Rare = { gold = 2_500, incomeSeconds = 12 },
-	Epic = { gold = 5_000, incomeSeconds = 20 },
-	Legendary = { gold = 10_000, incomeSeconds = 30 },
-	Mythic = { gold = 25_000, incomeSeconds = 45 },
+	Common = { gold = 500, incomeSeconds = 2 }, -- was 5 s
+	Uncommon = { gold = 1_000, incomeSeconds = 3 }, -- was 8 s
+	Rare = { gold = 2_500, incomeSeconds = 5 }, -- was 12 s
+	Epic = { gold = 5_000, incomeSeconds = 8 }, -- was 20 s
+	Legendary = { gold = 10_000, incomeSeconds = 12 }, -- was 30 s
+	Mythic = { gold = 25_000, incomeSeconds = 20 }, -- was 45 s
+	Secret = { gold = 60_000, incomeSeconds = 40 }, -- new: the rarest first catch pays most
 } :: { [string]: { gold: number, incomeSeconds: number } }
 
 -- Gold for the first catch of a species of `rarity` at the given pond income (gold/sec).
@@ -315,7 +371,7 @@ end
 function IndexRewards.GetProgress(def: MilestoneDef, discovered: { [string]: boolean }): (number, number, boolean)
 	local count = 0
 	for _, species in Creatures.List do
-		if counts(def, species.biome) and discovered[species.id] == true then
+		if counts(def, species) and discovered[species.id] == true then
 			count += 1
 		end
 	end

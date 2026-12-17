@@ -89,8 +89,7 @@ local RARITY_TIER_TEXT = { "Commons", "Commons and Uncommons" }
 
 local function creatureName(creature: Types.CreatureInstance): string
 	local species = Creatures.Get(creature.speciesId)
-	local mutation = if creature.mutation ~= "Normal" then Mutations.Get(creature.mutation).name .. " " else ""
-	return mutation .. (if species then species.name else creature.speciesId)
+	return Mutations.WithPrefix(Mutations.ListOf(creature), if species then species.name else creature.speciesId)
 end
 
 -- What the owned level of an Exchange item does now, in words.

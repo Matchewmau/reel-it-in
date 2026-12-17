@@ -109,34 +109,38 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 	table.insert(lines, { label = "Your odds now" })
 	allAddUp = addsUp(addTierLines(lines, odds)) and allAddUp
 
-	-- The species split: each tier's chance shared equally by its in-season species,
-	-- exactly as Creatures.RollSpecies picks.
-	table.insert(lines, { label = "Each fish, now (equal split in its tier)" })
+	-- The species split, per fish as the server computed it (Creatures.GetCatchOddsReport, the
+	-- same weights Creatures.RollSpecies picks with): a fish not in your Index yet is weighted
+	-- up within its tier and stays "???" here, as it does in the Index and on the reel.
+	local undiscoveredWeight = Creatures.Discovery.UndiscoveredWeight
+	table.insert(lines, { label = `Each fish, now (uncaught fish x{undiscoveredWeight})` })
 	local speciesTotal = 0
 	local speciesShown = 0
 	for _, rarity: Rarity in Rarities.Order do
-		local rawIds = speciesByTier[rarity]
-		local ids: { string } = {}
-		-- A tier at 0% (below a floor bait's floor) lists no species.
-		if type(rawIds) == "table" and odds[rarity] > 0 then
-			for _, id in rawIds do
-				if type(id) == "string" then
-					table.insert(ids, id)
+		local rawEntries = speciesByTier[rarity]
+		-- A tier at 0% (below a floor bait's floor) lists no species. Named fish first, then
+		-- the uncaught ones, so the "???" rows give nothing away by their position.
+		local named: { OddsLine } = {}
+		local hidden: { OddsLine } = {}
+		if type(rawEntries) == "table" and odds[rarity] > 0 then
+			for _, entry in rawEntries do
+				local pct = if type(entry) == "table" then entry.pct else nil
+				if type(pct) == "number" and pct == pct and pct >= 0 then
+					local id = entry.id
+					local known = entry.known == true and type(id) == "string"
+					table.insert(if known then named else hidden, {
+						label = if known then speciesName(id) else "??? (not caught yet)",
+						pct = pct,
+						color = Kit.RarityColor(rarity),
+						rarity = rarity,
+					})
+					speciesTotal += pct
+					speciesShown += shownPct(pct)
 				end
 			end
 		end
-		local count = #ids
-		for _, id in ids do
-			local each = odds[rarity] / count
-			table.insert(lines, {
-				label = speciesName(id),
-				pct = each,
-				color = Kit.RarityColor(rarity),
-				rarity = rarity,
-			})
-			speciesTotal += each
-			speciesShown += shownPct(each)
-		end
+		table.move(named, 1, #named, #lines + 1, lines)
+		table.move(hidden, 1, #hidden, #lines + 1, lines)
 	end
 	table.insert(lines, { label = "Total", pct = speciesTotal, color = C.Mist })
 	allAddUp = addsUp(speciesShown) and allAddUp
@@ -154,6 +158,10 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 			end
 		end
 	end
+	table.insert(
+		notes,
+		`Within a tier, a fish you have not caught yet is {undiscoveredWeight}x as likely as one you have. Uncaught fish show as ???.`
+	)
 	table.insert(notes, "Mutations are rolled separately and are not included here.")
 	if not allAddUp then
 		table.insert(notes, ROUNDING_NOTE)

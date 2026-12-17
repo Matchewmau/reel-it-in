@@ -354,7 +354,19 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 		return
 	end
 	local weight = if type(context.weight) == "number" then context.weight else 0
-	local mutation = if type(context.mutation) == "string" then context.mutation else "Normal"
+	-- Stacking (2026-12-18): every mutation on the catch fills its own cell (one cell per
+	-- mutation, never one per combination, so the grid stays 6 wide); none = the Normal cell.
+	local present: { string } = {}
+	if type(context.mutations) == "table" then
+		for _, id in Mutations.ListOf({ mutation = "Normal", mutations = context.mutations }) do
+			table.insert(present, id)
+		end
+	elseif type(context.mutation) == "string" and context.mutation ~= "Normal" then
+		table.insert(present, context.mutation)
+	end
+	if #present == 0 then
+		table.insert(present, "Normal")
+	end
 	local colossal = context.colossal == true
 
 	local before = MutationIndex.Summarize(profile.indexStats)
@@ -369,7 +381,12 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 	end
 	local priorCount = stat.count
 	local priorBest = stat.bestWeight
-	local cellWasEmpty = stat.mutations[mutation] ~= true
+	local newCells: { string } = {}
+	for _, id in present do
+		if stat.mutations[id] ~= true then
+			table.insert(newCells, id)
+		end
+	end
 	local markWasEmpty = stat.colossal ~= true
 	local priorRank = MutationIndex.GetTierRank(MutationIndex.CountCells(stat.mutations))
 
@@ -377,7 +394,9 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 	if weight > stat.bestWeight then
 		stat.bestWeight = weight
 	end
-	stat.mutations[mutation] = true
+	for _, id in present do
+		stat.mutations[id] = true
+	end
 	if colossal then
 		stat.colossal = true
 	end
@@ -414,13 +433,25 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 
 	-- One short Index callout per catch. A species' very first catch already gets the
 	-- "new species" celebration, so its Normal cell is not announced again.
-	local cell = MutationIndex.GetCell(mutation)
+	-- A stacked catch can fill several cells at once: they share one callout.
 	local cells = MutationIndex.CountCells(stat.mutations)
 	local rank = MutationIndex.GetTierRank(cells)
 	local parts: { string } = {}
-	if cell and cellWasEmpty and (priorCount > 0 or mutation ~= "Normal") then
-		local variant = if mutation == "Normal" then "" else Mutations.Get(cell.id).name .. " "
-		table.insert(parts, `Index: {variant}{species.name} logged ({cells}/{MutationIndex.CellCount})`)
+	local loggedNames: { string } = {}
+	local loggedNormal = false
+	for _, id in newCells do
+		local cell = MutationIndex.GetCell(id)
+		if cell and id == "Normal" then
+			loggedNormal = priorCount > 0
+		elseif cell then
+			table.insert(loggedNames, Mutations.Get(cell.id).name)
+		end
+	end
+	if #loggedNames > 0 then
+		local variant = table.concat(loggedNames, " + ")
+		table.insert(parts, `Index: {variant} {species.name} logged ({cells}/{MutationIndex.CellCount})`)
+	elseif loggedNormal then
+		table.insert(parts, `Index: {species.name} logged ({cells}/{MutationIndex.CellCount})`)
 	end
 	if colossal and markWasEmpty then
 		table.insert(parts, `Colossal mark for {species.name}`)
@@ -428,8 +459,14 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 	if rank > priorRank then
 		local tier = MutationIndex.GetTier(rank)
 		if tier then
-			local gained = MutationIndex.LuckForRank(rank) - MutationIndex.LuckForRank(priorRank)
-			table.insert(parts, `{tier.name} tier! +{Format.Percent(gained)} permanent Luck`)
+			-- Secret species earn no grid Luck (MutationIndex.CountsForLuck): the tier still
+			-- shows, without a Luck promise the summary would not keep.
+			if MutationIndex.CountsForLuck(speciesId) then
+				local gained = MutationIndex.LuckForRank(rank) - MutationIndex.LuckForRank(priorRank)
+				table.insert(parts, `{tier.name} tier! +{Format.Percent(gained)} permanent Luck`)
+			else
+				table.insert(parts, `{tier.name} tier!`)
+			end
 		end
 	end
 	if #parts > 0 then

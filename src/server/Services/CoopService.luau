@@ -24,6 +24,7 @@ local Shared = ReplicatedStorage.Shared
 local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
 local Social = require(Shared.Config.Social)
+local Rarities = require(Shared.Config.Rarities)
 
 local WeatherService = require(script.Parent.WeatherService)
 local SocialBonusService = require(script.Parent.SocialBonusService)
@@ -190,7 +191,11 @@ end
 
 -- Mythic / Colossal catch: spectacle for everyone, ride-along Luck for those nearby.
 local function onCatch(player: Player, context: { [string]: any })
-	local mythic = context.rarity == "Mythic"
+	-- Mythic or rarer: the Secret tier above Mythic gives the same spectacle and ride-along.
+	local rarity = context.rarity
+	local mythic = type(rarity) == "string"
+		and Rarities.Info[rarity :: any] ~= nil
+		and Rarities.IsAtLeast(rarity :: any, "Mythic")
 	local colossal = context.colossal == true
 	if not mythic and not colossal then
 		return
@@ -200,7 +205,8 @@ local function onCatch(player: Player, context: { [string]: any })
 	local riders: { number } = {}
 	if catcherRoot then
 		local origin = catcherRoot.Position
-		local label = if mythic and colossal then "Colossal Mythic" elseif mythic then "Mythic" else "Colossal"
+		local tierName = if mythic then tostring(rarity) else ""
+		local label = if mythic and colossal then `Colossal {tierName}` elseif mythic then tierName else "Colossal"
 		for _, other in Players:GetPlayers() do
 			local root = if other ~= player then getAliveRoot(other) else nil
 			if root and (root.Position - origin).Magnitude <= cfg.Radius then

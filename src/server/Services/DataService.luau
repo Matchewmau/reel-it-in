@@ -26,10 +26,12 @@ local PondConfig = require(Shared.Config.PondConfig)
 local DailyRewards = require(Shared.Config.DailyRewards) -- Phase 2.6
 local Prestige = require(Shared.Config.Prestige) -- Phase 3.1
 local Audio = require(Shared.Config.Audio) -- settings slider defaults
+local Mutations = require(Shared.Config.Mutations) -- stacking: old saves gain `mutations`
 
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 
 type Profile = Types.Profile
+type MutationId = Types.MutationId
 type PlayerSettings = Types.PlayerSettings
 
 type SessionLock = { jobId: string, time: number }
@@ -327,6 +329,27 @@ local function reconcile(profile: Profile)
 		if rawCreature.locked ~= true then
 			rawCreature.locked = nil
 		end
+		-- Mutation stacking (2026-12-18): saves from before it have only `mutation`. Write the
+		-- full list (`mutations`, rarest first) and keep `mutation` as its primary. Nothing is
+		-- lost: a valid `mutation` missing from the list is merged in, unknown ids are dropped.
+		do
+			local merged: { MutationId } = {}
+			if type(rawCreature.mutations) == "table" then
+				for _, value in rawCreature.mutations do
+					local id = Mutations.FromValue(value)
+					if id then
+						table.insert(merged, id)
+					end
+				end
+			end
+			local single = Mutations.FromValue(rawCreature.mutation)
+			if single then
+				table.insert(merged, single)
+			end
+			local normalized = Mutations.Normalize(merged)
+			rawCreature.mutations = normalized
+			rawCreature.mutation = Mutations.Primary(normalized)
+		end
 		local speciesId = creature.speciesId
 		profile.discovered[speciesId] = true
 		ownedCounts[speciesId] = (ownedCounts[speciesId] or 0) + 1
@@ -351,7 +374,13 @@ local function reconcile(profile: Profile)
 		if creature.weight > rawStat.bestWeight then
 			rawStat.bestWeight = creature.weight
 		end
-		rawStat.mutations[creature.mutation] = true
+		local owned = Mutations.ListOf(creature)
+		if #owned == 0 then
+			rawStat.mutations.Normal = true
+		end
+		for _, id in owned do
+			rawStat.mutations[id] = true
+		end
 	end
 	for speciesId, ownedCount in ownedCounts do
 		local stat = profile.indexStats[speciesId]

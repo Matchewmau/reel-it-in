@@ -252,13 +252,18 @@ local function rowRarity(row: Row): Rarity?
 	return nil
 end
 
--- The creature's mutation id from its preview ("Normal" / nil for anything unmutated).
-local function rowMutation(row: Row): string?
+-- Every mutation on the creature in a row's preview, rarest first (stacking, 2026-12-18);
+-- empty for anything unmutated or not a creature.
+local function rowMutations(row: Row): { string }
 	local preview = row.preview
-	if preview and preview.kind == "Creature" and preview.mutation and preview.mutation ~= "Normal" then
-		return preview.mutation
+	if not preview or preview.kind ~= "Creature" then
+		return {}
 	end
-	return nil
+	local list: { string } = {}
+	for _, id in Mutations.ListOf({ mutation = preview.mutation or "Normal", mutations = preview.mutations }) do
+		table.insert(list, id)
+	end
+	return list
 end
 
 -- Panel geometry in design px (820 px-tall layout). Content starts just under the carved
@@ -455,7 +460,8 @@ local function specKey(spec: ModelPreview.Spec?): string
 	if not spec then
 		return ""
 	end
-	return `{spec.kind}:{spec.id}:{spec.mutation or "Normal"}`
+	local stacked = if spec.mutations then table.concat(spec.mutations, "+") else ""
+	return `{spec.kind}:{spec.id}:{spec.mutation or "Normal"}:{stacked}`
 end
 
 -- Paint a role onto a button whose text lives in a child label (bulk sell keeps its "Label").
@@ -1446,7 +1452,7 @@ local function sameStructure(a: Row, b: Row): boolean
 	end
 	local ap, bp = a.preview, b.preview
 	if ap and bp then
-		if ap.kind ~= bp.kind or ap.id ~= bp.id or ap.mutation ~= bp.mutation then
+		if ap.kind ~= bp.kind or ap.id ~= bp.id or ap.mutation ~= bp.mutation or specKey(ap) ~= specKey(bp) then
 			return false
 		end
 	elseif ap ~= bp then
@@ -1666,7 +1672,7 @@ local function pillsStrip(
 	extraPills: { Pill }?,
 	order: number,
 	rarity: Rarity?,
-	mutation: string?
+	mutations: { string }?
 )
 	local wrap = Instance.new("ScrollingFrame")
 	wrap.Name = "PillsWrap"
@@ -1697,11 +1703,15 @@ local function pillsStrip(
 		end
 	end
 	local nextIdx = 0
-	local icon = MutationIcon.Create(mutation, 20, wrap.ZIndex)
-	if icon then
-		nextIdx += 1
-		icon.LayoutOrder = nextIdx
-		icon.Parent = wrap
+	-- One icon per mutation (stacking): the strip scrolls sideways, so a full stack fits.
+	local mutationList: { string } = mutations or {}
+	for _, id in mutationList do
+		local icon = MutationIcon.Create(id, 20, wrap.ZIndex)
+		if icon then
+			nextIdx += 1
+			icon.LayoutOrder = nextIdx
+			icon.Parent = wrap
+		end
 	end
 	if tag and tag ~= "" then
 		nextIdx += 1
@@ -1989,7 +1999,7 @@ local function makeCard(view: View, row: Row, index: number): Card
 		line(copy, row.title, ink:Lerp(WHITE, 0.45), T.Text.Body, 1, Kit.FontHeavy, 1.5)
 	end
 	if rarity or row.quality or (row.pills and #row.pills > 0) then
-		pillsStrip(copy, row.quality, ink, row.pills, 2, rarity, rowMutation(row))
+		pillsStrip(copy, row.quality, ink, row.pills, 2, rarity, rowMutations(row))
 	end
 	if row.progress then
 		progressBar(copy, row.progress, ink, 3)
@@ -2154,7 +2164,7 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 	Kit.TextStroke(nameLabel, dark, 1.6)
 
 	if rarity or selectedRow.quality or (selectedRow.pills and #selectedRow.pills > 0) then
-		pillsStrip(details, selectedRow.quality, ink, selectedRow.pills, 2, rarity, rowMutation(selectedRow))
+		pillsStrip(details, selectedRow.quality, ink, selectedRow.pills, 2, rarity, rowMutations(selectedRow))
 	end
 
 	-- Weight + bright gold +X.X/s income line
@@ -2488,15 +2498,17 @@ local function updateFishSlot(slot: FishSlot, index: number, row: Row, selectedU
 	end
 	updateSlotSelectionVisual(slot, row.uid ~= nil and row.uid == selectedUid)
 
-	local mutation = rowMutation(row)
-	local mutationKey = mutation or ""
+	-- Stacking: the primary (rarest) mutation's coin, then a "+N" coin for the rest; the
+	-- detail card lists every one.
+	local mutations = rowMutations(row)
+	local mutationKey = table.concat(mutations, "+")
 	if slot.mutationKey ~= mutationKey then
 		slot.mutationKey = mutationKey
 		if slot.mutationIcon then
 			slot.mutationIcon:Destroy()
 			slot.mutationIcon = nil
 		end
-		local icon = MutationIcon.Create(mutation, slotIconSize(), slot.button.ZIndex + 3)
+		local icon = MutationIcon.CreateStack(mutations, slotIconSize(), slot.button.ZIndex + 3, 1)
 		if icon then
 			icon.AnchorPoint = Vector2.new(0, 1)
 			icon.Position = UDim2.new(0, 3, 1, -SLOT_ICON_BOTTOM)
@@ -2960,10 +2972,15 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 
 	local nextTier = MutationIndex.GetTier(entry.tier + 1)
 	if nextTier then
-		local gained = MutationIndex.LuckForRank(nextTier.rank) - MutationIndex.LuckForRank(entry.tier)
+		-- Secret species earn no grid Luck (MutationIndex.CountsForLuck): say so instead of a +0%.
+		local countsForLuck = MutationIndex.CountsForLuck(entry.id)
+		local gained = if countsForLuck
+			then MutationIndex.LuckForRank(nextTier.rank) - MutationIndex.LuckForRank(entry.tier)
+			else 0
+		local reward = if countsForLuck then `+{Format.Percent(gained)} permanent Luck` else "no Luck: a Secret"
 		line(
 			card,
-			`Next: {nextTier.name} at {nextTier.cells} variants (+{Format.Percent(gained)} permanent Luck)`,
+			`Next: {nextTier.name} at {nextTier.cells} variants ({reward})`,
 			onPaper(nextTier.color),
 			CAPTION,
 			4,

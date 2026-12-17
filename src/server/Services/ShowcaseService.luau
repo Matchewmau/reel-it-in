@@ -5,7 +5,9 @@
 -- through Player attributes; every client draws the model (HoldVisualController),
 -- sized from its real weight, so neighbours see exactly what you caught.
 --
---   HeldUid / HeldSpecies / HeldWeight / HeldMutation   set together, or all nil
+--   HeldUid / HeldSpecies / HeldWeight / HeldMutation / HeldMutations   set together, or all nil
+--     HeldMutation = the primary mutation; HeldMutations = every one, "," joined, rarest
+--     first ("" when none; Mutations.ToAttribute / FromAttribute)
 --   HeldSeq                                             increments on every change
 --   HeldFromCatch                                       true when it came straight off the line
 --
@@ -18,6 +20,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
 local Net = require(Shared.Net)
+local Mutations = require(Shared.Config.Mutations)
 
 local DataService = require(script.Parent.DataService)
 local FishingService = require(script.Parent.FishingService)
@@ -57,6 +60,7 @@ function ShowcaseService.Clear(player: Player)
 	player:SetAttribute("HeldSpecies", nil)
 	player:SetAttribute("HeldWeight", nil)
 	player:SetAttribute("HeldMutation", nil)
+	player:SetAttribute("HeldMutations", nil)
 	player:SetAttribute("HeldFromCatch", nil)
 	bump(player)
 end
@@ -72,6 +76,7 @@ function ShowcaseService.Hold(player: Player, uid: string, fromCatch: boolean): 
 	player:SetAttribute("HeldSpecies", creature.speciesId)
 	player:SetAttribute("HeldWeight", creature.weight)
 	player:SetAttribute("HeldMutation", creature.mutation)
+	player:SetAttribute("HeldMutations", Mutations.ToAttribute(Mutations.ListOf(creature)))
 	player:SetAttribute("HeldFromCatch", fromCatch)
 	bump(player)
 	if fromCatch then

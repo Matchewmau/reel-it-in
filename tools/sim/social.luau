@@ -103,14 +103,15 @@ local function run(): number
 			socialOdds.Legendary * 100
 		)
 	)
-	-- How often is a ride-along live? Colossal + Mythic catch chance per landed catch,
-	-- 6 anglers, one catch per 22 s each: the expected fraction of time a buff is running.
-	local bigChance = Creatures.Weight.ColossalChance + baseOdds.Mythic
+	-- How often is a ride-along live? Colossal + Mythic + Secret catch chance per landed catch
+	-- (a Secret triggers it too, CoopService), 6 anglers, one catch per 22 s each: the expected
+	-- fraction of time a buff is running.
+	local bigChance = Creatures.Weight.ColossalChance + baseOdds.Mythic + (baseOdds.Secret or 0)
 	local catchesPerSecond = 6 / 22
 	local busyShare = 1 - math.exp(-bigChance * catchesPerSecond * ride.DurationSeconds)
 	print(
 		string.format(
-			"  a full server lands a Mythic/Colossal every %.1f min; a ride-along is live %.0f%% of the time at most",
+			"  a full server lands a Mythic/Secret/Colossal every %.1f min; a ride-along is live %.0f%% of the time at most",
 			1 / (bigChance * catchesPerSecond) / 60,
 			busyShare * 100
 		)
@@ -143,11 +144,13 @@ local function run(): number
 					local rarity = Creatures.RollRarity(rng, { luck = goldMultiplier })
 					local species = Creatures.RollSpecies(rng, biome, rarity, Seasons.Anchor + time)
 					local ratio, colossal = Creatures.RollWeightRatio(rng, 1)
+					local mutations = Mutations.RollAll(rng, { mutationBonus = 0, isNight = false, weather = "Clear" })
 					table.insert(pond, {
 						uid = "sim",
 						speciesId = species.id,
 						weight = species.baseWeight * ratio,
-						mutation = Mutations.Roll(rng, { mutationBonus = 0, isNight = false, weather = "Clear" }),
+						mutation = Mutations.Primary(mutations),
+						mutations = mutations,
 						colossal = colossal,
 						caughtAt = 0,
 					})

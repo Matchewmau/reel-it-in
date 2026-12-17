@@ -12,6 +12,8 @@
 --                         calendar for seasonal species (Config/Seasons.luau); each run
 --                         starts at a random point of the two-week rotation
 --            --norotate   every species is always in season (the rotation's effect)
+--            --uniform    pick species uniformly within a tier (before Creatures.Discovery weighted
+--                         uncaught species up); default is the server's discovery-weighted pick
 --            chase baits (off by default, so --strict is the no-bait model it always was); they read
 --            the real Baits config (rarity floor, tilt, Mythic odds, weight, Void-Touched) and are
 --            used greedily, Starlight Roe first, then Phoenix Ember, then Amethyst Lure:
@@ -62,6 +64,7 @@ local IndexRewards = requireNode(shared.Config.IndexRewards)
 local MutationIndex = requireNode(shared.Config.MutationIndex)
 local Seasons = requireNode(shared.Config.Seasons)
 local ReelMastery = requireNode(shared.Config.ReelMastery)
+local Weighted = requireNode(shared.Util.Weighted)
 
 -- Pacing targets ---------------------------------------------------------------------
 -- From Phase 1.4 of reports/Reel It In improvement plan.md (a judgement call, to be
@@ -84,8 +87,8 @@ local TARGETS = {
 -- perfect: no live data yet; 0.3 assumes a practised player keeps ~1 reel in 3 clean
 -- (Commons are most catches and the easiest to keep in the zone). Run --perfect 1 for
 -- the ceiling.
--- 200 runs: the Mythic rod is a ~0.31%-per-pull roll and about half of all runs own it
--- by hour 10, so with 60 runs the median jumped between ~7 h and "never" by seed (Phase 2
+-- 200 runs: the Mythic rod is a ~0.2%-per-pull roll (Rods.luau GACHA_WEIGHTS) and about half
+-- of all runs own it by hour 10, so with 60 runs the median jumped between ~7 h and "never" by seed (Phase 2
 -- merge); 200 runs (~30 s) keeps --strict stable across seeds 1-5.
 -- daily: a dedicated player at 1 h a day (the plan's typical day is 17-35 min), so 10 h
 -- of play spans 10 calendar days and crosses at least one season change.
@@ -105,7 +108,7 @@ local options = {
 	roestart = 0,
 	rewardat = 4,
 }
-local flags = { strict = false, cheapest = false, clear = false, noindex = false, norotate = false }
+local flags = { strict = false, cheapest = false, clear = false, noindex = false, norotate = false, uniform = false }
 do
 	local args = process.args
 	local index = 1
@@ -146,10 +149,16 @@ end)
 -- Run 1 fishes the two starting waters only: the Ember Grotto (Thermal, plan 3.2) opens
 -- after a Tide Reset, so this sim never casts there and "all species" means these.
 local RUN1_BIOMES = { "Freshwater", "Saltwater" }
-local speciesCount = 0
+-- "All species" is the Basin Bestiary (CompleteAll): Secret species (about 1 in 5,000 casts)
+-- are out of it and have their own milestone (Secret Keeper), timed separately below.
+local speciesCount, secretCount = 0, 0
 for _, species in Creatures.List do
 	if table.find(RUN1_BIOMES, species.biome) then
-		speciesCount += 1
+		if Rarities.CountsForCompletion(species.rarity) then
+			speciesCount += 1
+		else
+			secretCount += 1
+		end
 	end
 end
 
@@ -159,6 +168,9 @@ type RunResult = {
 	slots: { [number]: number }, -- slot -> second it was bought
 	rods: { [string]: number }, -- rod id -> second it was first owned
 	allSpecies: number?,
+	firstSecret: number?, -- first Secret catch (either water)
+	allSecrets: number?, -- both starting-water Secrets (Secret Keeper)
+	secretsFound: number?,
 	ladderDone: number?, -- every slot bought, every rod owned and at max stars
 	income: { [number]: number }, -- checkpoint -> gold/s
 	indexLuck: { [number]: number }, -- checkpoint -> permanent Index Luck
@@ -239,17 +251,23 @@ local function runOnce(): RunResult
 	end
 	local calendarStart = Seasons.Anchor + rng:NextNumber() * longestCycle
 	local calendarPerPlaySecond = 24 / options.daily
+	-- The server's pick: species not caught yet weigh Creatures.Discovery.UndiscoveredWeight
+	-- (FishingService passes profile.discovered); --uniform drops the weighting.
 	local function rollSpecies(biome: any, rarity: any, time: number): any
+		local index = if flags.uniform then nil else discovered
 		if flags.norotate then
 			-- Every species always in its pool (the roster without the rotation).
-			for index = Rarities.Info[rarity].order, 1, -1 do
-				local pool = Creatures.GetPool(biome, Rarities.Order[index])
+			for order = Rarities.Info[rarity].order, 1, -1 do
+				local pool = Creatures.GetPool(biome, Rarities.Order[order])
 				if #pool > 0 then
-					return pool[rng:NextInteger(1, #pool)]
+					if index == nil then
+						return pool[rng:NextInteger(1, #pool)]
+					end
+					return pool[Weighted.PickIndex(rng, Creatures.SpeciesWeights(pool, index))]
 				end
 			end
 		end
-		return Creatures.RollSpecies(rng, biome, rarity, calendarStart + time * calendarPerPlaySecond)
+		return Creatures.RollSpecies(rng, biome, rarity, calendarStart + time * calendarPerPlaySecond, index)
 	end
 
 	-- Server weather and clock, as WeatherService runs them on a fresh server.
@@ -386,29 +404,36 @@ local function runOnce(): RunResult
 				else
 					combo = 0
 				end
+				-- Stacking (2026-12-18): the server's RollAll, valued by CombinedMultiplier in BaseIncome.
+				local mutations = Mutations.RollAll(rng, {
+					mutationBonus = stats.mutationBonus,
+					isNight = not flags.clear and Weather.IsNight(clock),
+					weather = weather,
+					affinity = mergeMap(rodDef.mutationAffinity, if bait then bait.mutationAffinity else nil, true),
+					unlocked = mergeMap(rodDef.unlocksMutations, if bait then bait.unlocksMutations else nil, false),
+				})
 				local caught = {
 					uid = "sim",
 					speciesId = species.id,
 					weight = species.baseWeight * ratio,
-					mutation = Mutations.Roll(rng, {
-						mutationBonus = stats.mutationBonus,
-						isNight = not flags.clear and Weather.IsNight(clock),
-						weather = weather,
-						affinity = mergeMap(rodDef.mutationAffinity, if bait then bait.mutationAffinity else nil, true),
-						unlocked = mergeMap(
-							rodDef.unlocksMutations,
-							if bait then bait.unlocksMutations else nil,
-							false
-						),
-					}),
+					mutation = Mutations.Primary(mutations),
+					mutations = mutations,
 					colossal = colossal,
 					caughtAt = 0,
 				}
 				if not discovered[species.id] then
 					discovered[species.id] = true
-					discoveredCount += 1
-					if discoveredCount == speciesCount then
-						result.allSpecies = time
+					if Rarities.CountsForCompletion(species.rarity) then
+						discoveredCount += 1
+						if discoveredCount == speciesCount then
+							result.allSpecies = time
+						end
+					else
+						result.secretsFound = (result.secretsFound or 0) + 1
+						result.firstSecret = result.firstSecret or time
+						if result.secretsFound == secretCount then
+							result.allSecrets = time
+						end
 					end
 				end
 				local stat = indexStats[species.id]
@@ -416,7 +441,13 @@ local function runOnce(): RunResult
 					stat = { count = 0, bestWeight = 0, mutations = {} }
 					indexStats[species.id] = stat
 				end
-				stat.mutations[caught.mutation] = true
+				-- One Mutation Index cell per mutation on the catch (IndexService); none = Normal.
+				if #mutations == 0 then
+					stat.mutations.Normal = true
+				end
+				for _, id in mutations do
+					stat.mutations[id] = true
+				end
 				if colossal then
 					stat.colossal = true
 				end
@@ -568,7 +599,7 @@ end
 
 print(
 	string.format(
-		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success (%.0f%% Perfect), a cast every %ds, seed %d, %s, %s, %s, %s ==",
+		"\n== Long-horizon economy: %d runs x %.0f h, %.0f%% reel success (%.0f%% Perfect), a cast every %ds, seed %d, %s, %s, %s, %s, %s ==",
 		options.runs,
 		options.hours,
 		options.reel * 100,
@@ -578,7 +609,8 @@ print(
 		if flags.cheapest then "cheapest-first buying" else "slots-first buying",
 		if flags.clear then "always clear daytime" else "real weather + day/night",
 		if flags.noindex then "no Index Luck" else "Index Luck on",
-		if flags.norotate then "no seasons" else `seasons at {options.daily} h of play a day`
+		if flags.norotate then "no seasons" else `seasons at {options.daily} h of play a day`,
+		if flags.uniform then "uniform species pick" else `uncaught species x{Creatures.Discovery.UndiscoveredWeight}`
 	)
 )
 
@@ -607,8 +639,14 @@ for _, id in rodIds do
 		end
 	end
 end
-row(`all {speciesCount} species discovered`, function(run)
+row(`all {speciesCount} species discovered (Secrets aside)`, function(run)
 	return run.allSpecies
+end)
+row("first Secret caught", function(run)
+	return run.firstSecret
+end)
+row(`both {secretCount} Secrets caught (Secret Keeper)`, function(run)
+	return run.allSecrets
 end)
 row("Gold ladder finished (all bought)", function(run)
 	return run.ladderDone
@@ -628,7 +666,7 @@ if mythicRodId then
 	)
 end
 if mythicRodId then
-	-- Bait supply should not move this: the rod is a ~0.31%-per-pull roll, not a bait outcome.
+	-- Bait supply should not move this: the rod is a ~0.2%-per-pull roll, not a bait outcome.
 	local by8, by10 = 0, 0
 	for _, run in results do
 		local reached = run.rods[mythicRodId :: string]

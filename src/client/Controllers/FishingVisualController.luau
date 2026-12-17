@@ -59,7 +59,7 @@ type Visual = {
 	alertMark: TextLabel,
 	alertGlow: TextLabel, -- the larger "!" behind the mark, in the rarity colour
 	alertGlowStroke: UIStroke,
-	alertGlowPrismatic: UIGradient, -- enabled for Mythic only
+	alertGlowPrismatic: UIGradient, -- enabled for Mythic (rainbow) and Secret (scanline) only
 	alertRarity: string, -- rarity the glow is painted for; "" = neutral
 	baitId: string?,
 	baitModel: Model?,
@@ -534,7 +534,7 @@ local function build(player: Player, rodId: string, skinId: string): Visual
 	glow.Parent = alert
 	local glowStroke = Kit.TextStroke(glow, BITE_GLOW_NEUTRAL, BITE_GLOW_STROKE)
 	glowStroke.Transparency = BITE_GLOW_TRANSPARENCY
-	-- The glow carries no readable text, so a coloured gradient on it is fine (Mythic only).
+	-- The glow carries no readable text, so a coloured gradient on it is fine (Mythic and Secret).
 	local glowPrismatic = Instance.new("UIGradient")
 	glowPrismatic.Name = "Prismatic"
 	glowPrismatic.Color = Kit.Prismatic
@@ -697,10 +697,12 @@ local function paintAlert(visual: Visual, rarity: Types.Rarity?)
 	end
 	visual.alertRarity = key
 	local glowColor = if rarity then Kit.RarityColor(rarity) else BITE_GLOW_NEUTRAL
-	local prismatic = rarity == "Mythic"
-	-- Mythic: a white glyph under the prismatic gradient (the gradient multiplies the colour).
+	local prismatic = rarity == "Mythic" or rarity == "Secret"
+	-- Mythic / Secret: a white glyph under the tier's gradient (the gradient multiplies the
+	-- colour): the Mythic rainbow, or the Secret's monochrome scanline (Kit.SecretRim).
 	visual.alertGlow.TextColor3 = if prismatic then Color3.new(1, 1, 1) else glowColor
 	visual.alertGlowStroke.Color = glowColor
+	visual.alertGlowPrismatic.Color = if rarity == "Secret" then Kit.SecretRim else Kit.Prismatic
 	visual.alertGlowPrismatic.Enabled = prismatic
 end
 

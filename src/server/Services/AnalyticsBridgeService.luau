@@ -44,6 +44,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
 local Types = require(Shared.Types)
+local Rarities = require(Shared.Config.Rarities)
 
 local DataService = require(script.Parent.DataService)
 local LiveConfigService = require(script.Parent.LiveConfigService)
@@ -310,7 +311,13 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 		logCustom(player, "CastBlocked", 1, { tostring(context.reason or "Unknown") })
 	elseif name == "Catch" then
 		local weight = if type(context.weight) == "number" then context.weight else 1
-		if context.rarity == "Mythic" then
+		-- Mythic or rarer (the Secret tier counts as a Mythic catch here too).
+		local rarity = context.rarity
+		if
+			type(rarity) == "string"
+			and Rarities.Info[rarity :: any] ~= nil
+			and Rarities.IsAtLeast(rarity :: any, "Mythic")
+		then
 			logCustom(player, "MythicCatch", weight)
 		end
 		if context.colossal == true then

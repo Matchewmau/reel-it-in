@@ -86,9 +86,11 @@ local BOARDS: { BoardSpec } = {
 		friends = false,
 	},
 	{
+		-- Counts Mythic and Secret catches (FishingService: Mythic or rarer), so a player is never
+		-- behind on the board for landing the rarer fish. The store key stays MythicsCaught_v1.
 		key = "mythics",
-		label = "MYTHICS",
-		youLabel = "Your Mythic catches",
+		label = "MYTHIC+",
+		youLabel = "Your Mythic + Secret catches",
 		format = function(value: number): string
 			return Format.Number(value)
 		end,

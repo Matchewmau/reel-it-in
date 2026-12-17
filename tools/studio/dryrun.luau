@@ -74,10 +74,14 @@ for _, pond in ponds do
 		`{pond.Name}: Plot attr, Water volume, OwnerLabel, Bless prompt`,
 		type(pond:GetAttribute("Plot")) == "number" and water ~= nil and label ~= nil and blessPrompt
 	)
-	local radius = (water.CFrame.Position * roblox.Vector3.new(1, 0, 1)).Magnitude
-	hubSpread = hubSpread and math.abs(radius - 158) < 0.5
+	-- v6: 164 studs out (158 until v5), snapped to the 4-stud terrain grid.
+	local position = water.CFrame.Position
+	local radius = (position * roblox.Vector3.new(1, 0, 1)).Magnitude
+	local onGrid = position.X % 4 == 0 and position.Z % 4 == 0
+	hubSpread = hubSpread and onGrid and math.abs(radius - 164) < 0.5
 end
-check("ponds sit 158 studs from the hub", hubSpread)
+check("ponds sit 164 studs from the hub, on the 4-stud grid", hubSpread)
+check("Workspace.Map is GreyboxVersion 6", map:GetAttribute("GreyboxVersion") == 6)
 
 local biomes = {}
 for _, zone in map.FishingZones:GetChildren() do
@@ -475,6 +479,149 @@ for _, pond in ponds do
 	end
 end
 check("every pond has a Spawn arrival marker", spawns == 6, tostring(spawns))
+
+-- v6 ponds: the hole is dug at the largest (full Gold-slot) size; the client grows the
+-- visible pond inside it (PondVisualController + Config/PondConfig Growth). -------------
+do
+	local Loader = require("../sim/loader")
+	local PondConfig = Loader.Require(Loader.Shared.Config.PondConfig)
+	local baseFootprint, baseDepth = PondConfig.GrowthTier(PondConfig.FreeSlots)
+	local fullFootprint, fullDepth = PondConfig.GrowthTier(PondConfig.MaxGoldSlots)
+	local _, maxDepth = PondConfig.GrowthTier(PondConfig.MaxSlots)
+	print(
+		`  info  pond tiers: {baseFootprint} x {baseDepth} at {PondConfig.FreeSlots} slots, {fullFootprint} x {fullDepth} at {PondConfig.MaxGoldSlots}, depth {maxDepth} at {PondConfig.MaxSlots}`
+	)
+
+	-- Plan-view footprint of an axis-aligned part: minX, maxX, minZ, maxZ.
+	local function footprint(part): (number, number, number, number)
+		local p, s = part.CFrame.Position, part.Size
+		return p.X - s.X / 2, p.X + s.X / 2, p.Z - s.Z / 2, p.Z + s.Z / 2
+	end
+	local function containsXZ(part, x: number, z: number): boolean
+		local x0, x1, z0, z1 = footprint(part)
+		return x >= x0 and x <= x1 and z >= z0 and z <= z1
+	end
+	local terrainParts = {}
+	for _, terrainPart in map:FindFirstChild("Terrain"):GetChildren() do
+		if terrainPart:IsA("BasePart") then
+			table.insert(terrainParts, terrainPart)
+		end
+	end
+	local WALK_TOPS = { Grass = true, Sand = true, PondRim = true, Boardwalk = true }
+
+	local volumes, visuals, sizes, open, lidded, tucked, dry = true, true, true, true, true, true, true
+	local detail: { string } = {}
+	for _, pond in ponds do
+		local water = pond.Water
+		local center = water.CFrame.Position
+		local top = center.Y + water.Size.Y / 2
+		-- 1. Water is the invisible maximum volume and matches Growth's top tiers.
+		volumes = volumes
+			and water.Transparency == 1
+			and not water.CanCollide
+			and not water.CanQuery
+			and math.abs(top - -1.5) < 0.01 -- BuildGreybox WATER_TOP_Y (v5 surface height too)
+			and math.abs(water.Size.X - fullFootprint) < 0.01
+			and math.abs(water.Size.Z - fullFootprint) < 0.01
+			and math.abs(water.Size.Y - maxDepth) < 0.01
+		-- 2. The visible pond parts exist, never collide or take raycasts, and the server draws
+		-- them at the base tier (so a client binding to them sees no jump).
+		for _, name in { "WaterBody", "WaterTop", "Floor", "BankN", "BankS", "BankE", "BankW" } do
+			local visual = pond:FindFirstChild(name)
+			if not (visual and visual:IsA("BasePart") and not visual.CanCollide and not visual.CanQuery) then
+				visuals = false
+				table.insert(detail, `{pond.Name}.{name}`)
+			end
+		end
+		local body = pond:FindFirstChild("WaterBody")
+		if body then
+			sizes = sizes
+				and math.abs(body.Size.X - baseFootprint) < 0.01
+				and math.abs(body.Size.Y - baseDepth) < 0.01
+				and math.abs(body.CFrame.Position.Y + body.Size.Y / 2 - top) < 0.01
+		end
+		-- 3. Nothing roofs the water: no terrain tile overlaps its footprint.
+		local wx0, wx1, wz0, wz1 = footprint(water)
+		for _, tile in terrainParts do
+			local x0, x1, z0, z1 = footprint(tile)
+			if x0 < wx1 - 0.01 and x1 > wx0 + 0.01 and z0 < wz1 - 0.01 and z1 > wz0 + 0.01 then
+				open = false
+				table.insert(detail, `{pond.Name} water under {tile.Name}`)
+				break
+			end
+		end
+		-- 4. The lid closes the whole hole: every point near the pond is on a walkable tile
+		-- or on the Cover (1-stud sampling, out to 6 studs past the lid).
+		local cover = pond.Cover
+		local reach = cover.Size.X / 2 + 6
+		local near = {}
+		for _, tile in terrainParts do
+			if WALK_TOPS[tile.Name] then
+				local x0, x1, z0, z1 = footprint(tile)
+				if
+					x1 > center.X - reach
+					and x0 < center.X + reach
+					and z1 > center.Z - reach
+					and z0 < center.Z + reach
+				then
+					table.insert(near, tile)
+				end
+			end
+		end
+		local holes = 0
+		for dx = -reach, reach do
+			for dz = -reach, reach do
+				local x, z = center.X + dx, center.Z + dz
+				if not containsXZ(cover, x, z) then
+					local covered = false
+					for _, tile in near do
+						if containsXZ(tile, x, z) then
+							covered = true
+							break
+						end
+					end
+					if not covered and (x * x + z * z) ^ 0.5 < 230 then
+						holes += 1
+					end
+				end
+			end
+		end
+		if holes > 0 then
+			lidded = false
+			table.insert(detail, `{pond.Name}: {holes} open points round the lid`)
+		end
+		-- 5. The banks reach under the rim on every side (no gap at the hole's edge).
+		local coverHalf = cover.Size.X / 2
+		for _, name in { "BankN", "BankS", "BankE", "BankW" } do
+			local bank = pond:FindFirstChild(name)
+			if bank then
+				local x0, x1, z0, z1 = footprint(bank)
+				local reachOut = math.max(center.X - x0, x1 - center.X, center.Z - z0, z1 - center.Z)
+				tucked = tucked and reachOut >= coverHalf
+			end
+		end
+		-- 6. Gate posts, the feed node and the Spawn stand on ground, not on the lid.
+		for _, child in pond:GetChildren() do
+			if child.Name == "GatePost" or child.Name == "FeedNode" or child.Name == "Spawn" then
+				local p = child.CFrame.Position
+				if containsXZ(cover, p.X, p.Z) then
+					dry = false
+					table.insert(detail, `{pond.Name}.{child.Name} on the lid`)
+				end
+			end
+		end
+	end
+	check("pond Water is the invisible max volume (Growth full footprint, max depth, surface y)", volumes)
+	check("ponds carry WaterBody, WaterTop, Floor and 4 Banks (non-colliding, no raycasts)", visuals)
+	check("the server draws each pond at the base tier (Growth at FreeSlots)", sizes)
+	check("no terrain tile roofs any pond's max water", open)
+	check("every pond hole is closed by its lid (no open gap round the rim)", lidded)
+	check("the banks reach under the rim on every side", tucked)
+	check("gate posts, feed nodes and spawns stand beside the hole, not on its lid", dry)
+	if #detail > 0 then
+		print(`  info  {table.concat(detail, "; ")}`)
+	end
+end
 
 -- Layout v3 "The Basin": solid ground, one real drop (the Abyss), everything reachable ------
 do

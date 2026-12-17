@@ -194,7 +194,7 @@ end
 
 -- Modal ----------------------------------------------------------------------------------
 
-local PIPS_WIDTH = 50 -- six 6 px pips plus gaps, so names line up whatever the tier
+local PIPS_WIDTH = 56 -- seven 6 px pips plus gaps (Secret), so names line up whatever the tier
 local TIER_WIDTH = 100 -- room for the widest tier pill ("LEGENDARY")
 local PCT_WIDTH = 68
 

@@ -175,6 +175,18 @@ Titles.List = {
 		flavor = "Keeper of a gallery of perfect specimens.",
 	},
 	{
+		-- Both starting-water Secrets (IndexRewards "SecretKeeper", 2026-12-18). Tier 6, one below
+		-- the two completion capstones: it takes luck more than effort. Spectral aquamarine and
+		-- white, the Secret tier's own colours (Rarities), never the Mythic rainbow.
+		id = "SecretKeeper",
+		name = "Secret Keeper",
+		tier = 6,
+		source = { kind = "Milestone", id = "SecretKeeper" },
+		colors = { rgb(30, 236, 190), rgb(236, 255, 250), rgb(20, 150, 130) },
+		particle = "Motes",
+		flavor = "Has seen what most anglers only hear about.",
+	},
+	{
 		id = "BestiaryMaster",
 		name = "Bestiary Master",
 		tier = 7,
