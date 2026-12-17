@@ -196,6 +196,9 @@ export type ReferralState = {
 	inviteeRewarded: boolean, -- this account's one-time invitee reward was paid
 	inviterRewards: number, -- referral rewards collected as an inviter (capped, Social.Referral)
 	credited: { [string]: boolean }, -- invitee UserIds (as strings) already paid out to this inviter
+	-- the inviter's credit for this account was queued in the pending mailbox (or the inviter was
+	-- capped); set only after that DataStore write succeeds, so a failure is retried (audit P1-4)
+	inviterCredited: boolean,
 }
 
 -- Phase 2.5: Experience Notifications opt-in state (NotificationService).
@@ -277,7 +280,10 @@ export type Profile = {
 	equippedRod: string,
 	baits: { [string]: number },
 	equippedBait: string,
-	pity: { rod: number, bait: number }, -- bait = crates since the last Epic-or-better bait
+	-- rod = Gold rod pulls since the last Epic+ (also free pulls); robuxRod = Robux shrine pulls since
+	-- the last Epic+, its own counter so the two never share pity (audit P0-4); bait = crates since
+	-- the last Epic-or-better bait
+	pity: { rod: number, bait: number, robuxRod: number },
 	-- Rod pulls paid for with Gold; prices the next pull (Rods.GetPullCost). Free and
 	-- Robux pulls don't count.
 	rodPullsBought: number,
@@ -323,7 +329,7 @@ export type Snapshot = {
 	equippedRod: string,
 	baits: { [string]: number },
 	equippedBait: string,
-	pity: { rod: number, bait: number },
+	pity: { rod: number, bait: number, robuxRod: number? },
 	crate: CrateState, -- crate stock left this rotation: Baits.Crate.StockPerRotation - opened
 	rodPullsBought: number, -- price the shop shows: Rods.GetPullCost / Rods.GetMultiCost of this
 	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },

@@ -3,13 +3,16 @@
 -- ranked. Kept in memory only (it is a per-server brag board, not saved data)
 -- and replicated to everyone whenever it changes.
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
 local Types = require(Shared.Types)
 local Net = require(Shared.Net)
+local ServerGuards = require(Shared.Config.ServerGuards)
 
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
+local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 
 type BestCatch = Types.BestCatch
 
@@ -17,8 +20,9 @@ local MAX_ENTRIES = 5
 
 local BestCatchService = {}
 
--- userId -> that player's best. Entries stay after a player leaves: it is the
--- server's record board.
+-- userId -> that player's best. A leaver's entry stays while it is on the board (it is the
+-- server's record board); one that has dropped off it is pruned, so the table holds at
+-- most MAX_ENTRIES leavers plus the players in the server (audit SEC-16).
 local best: { [number]: BestCatch } = {}
 
 local function ranked(): { BestCatch }
@@ -36,6 +40,21 @@ local function ranked(): { BestCatch }
 		table.remove(list)
 	end
 	return list
+end
+
+-- Drops entries of players who have left (or are leaving: `leaving`) and are no longer in
+-- the top MAX_ENTRIES.
+local function prune(leaving: number?)
+	local onBoard: { [number]: boolean } = {}
+	for _, entry in ranked() do
+		onBoard[entry.userId] = true
+	end
+	for userId in best do
+		local gone = userId == leaving or Players:GetPlayerByUserId(userId) == nil
+		if not onBoard[userId] and gone then
+			best[userId] = nil
+		end
+	end
 end
 
 local function onEvent(player: Player, name: string, _amount: number, context: { [string]: any })
@@ -60,12 +79,19 @@ local function onEvent(player: Player, name: string, _amount: number, context: {
 		mutations = if type(context.mutations) == "table" then context.mutations else nil,
 	}
 	Net.Event("BestCatches"):FireAllClients(ranked())
+	prune() -- a new best can push a leaver off the board
 end
 
 function BestCatchService.Init()
 	GameEvents.On(onEvent)
-	Net.Handle("GetBestCatches", function(_player: Player): { [string]: any }
+	Net.Handle("GetBestCatches", function(player: Player): { [string]: any }
+		if not RateLimiter.Check(player, "GetBestCatches", ServerGuards.RateLimits.GetBestCatches) then
+			return { ok = false, error = "Slow down!" }
+		end
 		return { ok = true, catches = ranked() }
+	end)
+	Players.PlayerRemoving:Connect(function(player: Player)
+		prune(player.UserId)
 	end)
 end
 

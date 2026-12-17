@@ -15,10 +15,12 @@ local Format = require(Shared.Util.Format)
 local PondConfig = require(Shared.Config.PondConfig)
 local Travel = require(Shared.Config.Travel)
 local Prestige = require(Shared.Config.Prestige)
+local ServerGuards = require(Shared.Config.ServerGuards)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
 local FishingService = require(script.Parent.FishingService)
+local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 
 local TravelService = {}
 
@@ -118,6 +120,11 @@ function TravelService.SendHome(player: Player): boolean
 end
 
 local function handleTeleport(player: Player, kind: any, plot: any): { [string]: any }
+	-- Every request, so the failure paths (bad input, locked water, cooldown) are limited too;
+	-- Travel.Cooldown only starts on a successful trip (audit SEC-11).
+	if not RateLimiter.Check(player, "Teleport", ServerGuards.RateLimits.Teleport) then
+		return fail("Slow down!")
+	end
 	local profile = DataService.Get(player)
 	if not profile then
 		return fail("Still loading your data...")

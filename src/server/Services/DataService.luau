@@ -2,16 +2,23 @@
 -- Player data persistence.
 --
 --   * One DataStore key per player holding { data = Profile, lock = SessionLock }.
---   * Session locking through UpdateAsync: a profile that is live on another
---     server is never loaded here, so two servers can't overwrite each other.
+--   * Session locking through UpdateAsync (Util/ProfileSessions): the lock carries a
+--     per-session token, a profile live on another server is never loaded here, a rejoin
+--     to this server waits for the previous session's release, and a save never re-takes
+--     a lock that was released or taken over (audit P0-1).
 --   * A failed load NEVER falls back to default data on a live server (the player
---     is kicked instead), so a DataStore outage can't wipe progress.
+--     is kicked instead), so a DataStore outage can't wipe progress. A save that fails
+--     to reconcile is not written back either: its lock is released and the player kicked.
+--   * Leaving: the releasing callbacks run (they may change the profile), the profile is
+--     saved and released, and only then do the released callbacks run (leaderboard flush).
+--     BindToClose waits for every save and release in flight, then for those callbacks.
 --   * In Studio without DataStore access, profiles are in-memory only ("mock").
 --
 -- Other services mutate the Profile table directly on the server and call
 -- MarkDirty(player) to push a fresh snapshot to the owning client.
 
 local DataStoreService = game:GetService("DataStoreService")
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -27,20 +34,20 @@ local DailyRewards = require(Shared.Config.DailyRewards) -- Phase 2.6
 local Prestige = require(Shared.Config.Prestige) -- Phase 3.1
 local Audio = require(Shared.Config.Audio) -- settings slider defaults
 local Mutations = require(Shared.Config.Mutations) -- stacking: old saves gain `mutations`
+local ServerGuards = require(Shared.Config.ServerGuards)
+local Titles = require(Shared.Config.Titles) -- renamed milestone ids keep their title
 
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
+local ProfileSessions = require(script.Parent.Parent.Util.ProfileSessions)
 
 type Profile = Types.Profile
 type MutationId = Types.MutationId
 type PlayerSettings = Types.PlayerSettings
 
-type SessionLock = { jobId: string, time: number }
-type Envelope = { data: Profile?, lock: SessionLock? }
 type Session = {
+	core: ProfileSessions.Session, -- lock token, released flag, last successful save
 	profile: Profile,
-	mock: boolean,
 	dirty: boolean,
-	lastSave: number,
 }
 
 local STORE_NAME = "PlayerData_v1"
@@ -49,21 +56,39 @@ local LOCK_TIMEOUT = 15 * 60 -- a lock older than this is considered abandoned
 local AUTOSAVE_INTERVAL = 90
 local LOAD_ATTEMPTS = 4
 local SAVE_ATTEMPTS = 3
+local LOCKED_RETRY_WAIT = 6 -- seconds before re-reading a profile another server still holds
+-- A rejoin to this server waits at most this long for the previous session's release
+-- (callbacks + a save with two retries is ~10 s at worst); past it the load treats the
+-- old session's lock as foreign, retries, and kicks rather than load stale data.
+local USER_WAIT_TIMEOUT = 30
+local USER_POLL_INTERVAL = 0.1
+-- BindToClose budget: Roblox gives the callbacks 30 s in all.
+local SHUTDOWN_BUDGET = 27
 local SYNC_INTERVAL = 0.25
 local MAX_PURCHASE_HISTORY = 100
 local STUDIO_SAVES_ATTRIBUTE = "StudioSavesEnabled" -- opt-in switch for saving during Studio playtests
+
+-- Fish Index milestone ids renamed with the roster growth (Config/IndexRewards). A claim
+-- of the old id counts as a claim of the new one, so its permanent Luck stays and it can
+-- never be claimed twice (audit SEC-14).
+local RENAMED_MILESTONES: { [string]: string } = {
+	Discover9 = "DiscoverHalf",
+	CompleteAll12 = "CompleteAll",
+}
 
 local DataService = {}
 
 local sessions: { [Player]: Session } = {}
 local loading: { [Player]: boolean } = {}
-local releasing: { [Player]: boolean } = {}
 local loadedCallbacks: { (Player, Profile) -> () } = {}
 local releasingCallbacks: { (Player, Profile) -> () } = {}
+local releasedCallbacks: { (Player, Profile) -> () } = {}
 local snapshotExtensions: { (Player, { [string]: any }) -> () } = {}
+local releasedJobs = 0 -- released callbacks still running (BindToClose waits for them last)
 
 local store: DataStore? = nil
 local forceMock = false
+local core: ProfileSessions.Core
 
 local NUMERIC_SETTING_KEYS: { [string]: boolean } = {
 	masterVolume = true,
@@ -108,7 +133,7 @@ local function defaultProfile(): Profile
 		equippedRod = Rods.Starter,
 		baits = table.clone(Baits.Starter),
 		equippedBait = Baits.DefaultEquipped,
-		pity = { rod = 0, bait = 0 },
+		pity = { rod = 0, bait = 0, robuxRod = 0 },
 		rodPullsBought = 0,
 		stats = { catches = 0, heaviestKg = 0, goldEarned = 0, mythicsCaught = 0 },
 		discovered = {},
@@ -123,7 +148,13 @@ local function defaultProfile(): Profile
 		titles = { owned = {}, equipped = "" },
 		settings = defaultSettings(),
 		-- Phase 2.4/2.5: referral (ReferralService) and notification opt-in (NotificationService)
-		referral = { referredBy = 0, inviteeRewarded = false, inviterRewards = 0, credited = {} },
+		referral = {
+			referredBy = 0,
+			inviteeRewarded = false,
+			inviterRewards = 0,
+			credited = {},
+			inviterCredited = false,
+		},
 		notify = { promptedAt = 0 },
 		-- Phase 3.1: Tide Reset prestige (PrestigeService)
 		prestige = Prestige.Default(),
@@ -204,6 +235,21 @@ local function reconcile(profile: Profile)
 			titles.equipped = ""
 		end
 	end
+	-- Renamed Fish Index milestones: carry the old claim over to the new id (and the title
+	-- that claim grants), then drop the old key.
+	do
+		local claimed: { [string]: any } = profile.claimedIndexRewards :: any
+		for oldId, newId in RENAMED_MILESTONES do
+			if claimed[oldId] == true then
+				claimed[newId] = true
+				local title = Titles.ForMilestone(newId)
+				if title then
+					profile.titles.owned[title.id] = true
+				end
+			end
+			claimed[oldId] = nil
+		end
+	end
 	-- Phase 2.4/2.5: repair the referral / notify tables field by field (the top-level
 	-- loop above only adds them when missing entirely).
 	do
@@ -223,6 +269,11 @@ local function reconcile(profile: Profile)
 		end
 		if type(referral.credited) ~= "table" then
 			referral.credited = {}
+		end
+		-- Saves from before the credit had its own flag credited the inviter (or tried to)
+		-- at the moment the invitee was paid.
+		if type(referral.inviterCredited) ~= "boolean" then
+			referral.inviterCredited = referral.inviteeRewarded == true
 		end
 		local notify: any = target.notify
 		if type(notify) ~= "table" then
@@ -269,6 +320,16 @@ local function reconcile(profile: Profile)
 			pity.bait = 0
 		end
 		pity.bait = math.max(0, math.floor(pity.bait))
+		-- Robux shrine pulls got their own pity counter (audit P0-4). Older saves start it at
+		-- 0; their shared counter stays in `rod`, which is the Gold pulls' pity.
+		if type(pity.rod) ~= "number" or pity.rod ~= pity.rod then
+			pity.rod = 0
+		end
+		if type(pity.robuxRod) ~= "number" or pity.robuxRod ~= pity.robuxRod then
+			pity.robuxRod = 0
+		end
+		pity.rod = math.max(0, math.floor(pity.rod))
+		pity.robuxRod = math.max(0, math.floor(pity.robuxRod))
 	end
 	-- Phase 3.3: repair the monetization tables field by field.
 	do
@@ -423,108 +484,30 @@ local function reconcile(profile: Profile)
 	end
 end
 
-local function keyFor(player: Player): string
-	return "u_" .. player.UserId
-end
-
-local function lockIsForeign(lock: SessionLock?): boolean
-	return lock ~= nil and lock.jobId ~= game.JobId and os.time() - lock.time < LOCK_TIMEOUT
-end
-
--- Returns (profile, isMock). nil profile = could not load safely.
-local function loadProfile(player: Player): (Profile?, boolean)
-	local dataStore = store
-	if forceMock or not dataStore then
-		return defaultProfile(), true
-	end
-
-	local key = keyFor(player)
-	for attempt = 1, LOAD_ATTEMPTS do
-		local locked = false
-		local loaded: Profile? = nil
-
-		local function transform(old: Envelope?): Envelope?
-			local envelope: Envelope = old or {}
-			if lockIsForeign(envelope.lock) then
-				locked = true
-				return nil -- cancel the write
+-- The purchase ids in `data`, as a set: ProfileSessions keeps this from the exact data each
+-- successful save wrote, so a receipt is acknowledged only once its id is on disk (P0-2).
+local function capturePurchases(data: any): { [string]: boolean }
+	local set: { [string]: boolean } = {}
+	if type(data) == "table" and type(data.purchases) == "table" then
+		for _, id in data.purchases do
+			if type(id) == "string" then
+				set[id] = true
 			end
-			locked = false
-			envelope.lock = { jobId = game.JobId, time = os.time() }
-			envelope.data = envelope.data or defaultProfile()
-			loaded = envelope.data
-			return envelope
 		end
-		local ok, err = pcall(function()
-			-- Cast: the API types the transform as returning (value, userIds, metadata).
-			dataStore:UpdateAsync(key, transform :: any)
-		end)
-
-		if ok and loaded then
-			return loaded, false
-		end
-		if not ok then
-			warn(`[DataService] Load attempt {attempt} failed for {player.Name}: {err}`)
-		end
-		if not player:IsDescendantOf(Players) then
-			return nil, false
-		end
-		-- A foreign lock usually means the previous server is still saving.
-		task.wait(if locked then 6 else 2 ^ attempt)
 	end
-
-	if RunService:IsStudio() then
-		warn("[DataService] DataStore unavailable in Studio - using an in-memory profile (nothing will be saved).")
-		return defaultProfile(), true
-	end
-	return nil, false
+	return set
 end
 
-local function saveProfile(player: Player, release: boolean): boolean
-	local session = sessions[player]
-	if not session then
+local function saveSession(player: Player, session: Session, release: boolean): boolean
+	if session.core.released and not release then
 		return false
 	end
 	session.profile.lastSeen = os.time()
-	session.lastSave = os.clock()
-
-	local dataStore = store
-	if session.mock or not dataStore then
-		return true
+	local ok = core.Save(session.core, release)
+	if not ok and not session.core.mock then
+		warn(`[DataService] Save for {player.Name} did not complete.`)
 	end
-
-	local key = keyFor(player)
-	local profile = session.profile
-	for attempt = 1, SAVE_ATTEMPTS do
-		local stolen = false
-		local function transform(old: Envelope?): Envelope?
-			local envelope: Envelope = old or {}
-			if lockIsForeign(envelope.lock) then
-				stolen = true
-				return nil
-			end
-			envelope.data = profile
-			envelope.lock = if release then nil else { jobId = game.JobId, time = os.time() }
-			return envelope
-		end
-		local ok, err = pcall(function()
-			dataStore:UpdateAsync(key, transform :: any)
-		end)
-
-		if ok and not stolen then
-			return true
-		end
-		if stolen then
-			-- Another server owns this profile now; writing would clobber it.
-			warn(`[DataService] Session lock for {player.Name} was taken by another server - save skipped.`)
-			return false
-		end
-		warn(`[DataService] Save attempt {attempt} failed for {player.Name}: {err}`)
-		if attempt < SAVE_ATTEMPTS then
-			task.wait(2 ^ attempt)
-		end
-	end
-	return false
+	return ok
 end
 
 local function buildSnapshot(player: Player, profile: Profile): { [string]: any }
@@ -555,25 +538,39 @@ local function onPlayerAdded(player: Player)
 		return
 	end
 	loading[player] = true
-	local profile, mock = loadProfile(player)
+	local function isPresent(): boolean
+		return player:IsDescendantOf(Players)
+	end
+	local result, loaded = core.Load(player.UserId, isPresent)
+	if result == "Failed" and RunService:IsStudio() and isPresent() then
+		warn("[DataService] DataStore unavailable in Studio - using an in-memory profile (nothing will be saved).")
+		result, loaded = "Loaded", core.OpenMock(player.UserId)
+	end
 	loading[player] = nil
 
-	if not player:IsDescendantOf(Players) then
-		-- Left while loading. Release the lock we may have taken.
-		if profile and not mock then
-			sessions[player] = { profile = profile, mock = false, dirty = false, lastSave = os.clock() }
-			saveProfile(player, true)
-			sessions[player] = nil
-		end
-		return
+	if result == "Left" then
+		return -- left while loading; the core already gave the lock back
 	end
-	if not profile then
+	if result ~= "Loaded" or not loaded then
 		player:Kick("We couldn't load your save data safely. Your progress is untouched - please rejoin in a moment.")
 		return
 	end
 
-	reconcile(profile)
-	sessions[player] = { profile = profile, mock = mock, dirty = true, lastSave = os.clock() }
+	local profile: Profile = loaded.data
+	-- A malformed save must not leave the player in game with no profile while the lock
+	-- sits for 15 minutes, and the half-repaired copy must never be written back (SEC-5).
+	local reconciled, reconcileError = pcall(function()
+		reconcile(profile)
+	end)
+	if not reconciled then
+		warn(`[DataService] Save data for {player.Name} could not be read: {reconcileError}`)
+		core.Abandon(loaded)
+		player:Kick("We couldn't read your save data safely. Your progress is untouched - please rejoin in a moment.")
+		return
+	end
+
+	local session: Session = { core = loaded, profile = profile, dirty = true }
+	sessions[player] = session
 	player:SetAttribute("Gold", math.floor(profile.gold))
 	player:SetAttribute("BaitId", if (profile.baits[profile.equippedBait] or 0) > 0 then profile.equippedBait else "")
 
@@ -588,23 +585,44 @@ local function onPlayerAdded(player: Player)
 	player:SetAttribute("DataLoaded", true)
 end
 
+local function runReleasedCallbacks(player: Player, profile: Profile)
+	for _, callback in releasedCallbacks do
+		releasedJobs += 1
+		task.spawn(function()
+			local ok, err = pcall(function()
+				callback(player, profile)
+			end)
+			if not ok then
+				warn(`[DataService] ProfileReleased callback failed: {err}`)
+			end
+			releasedJobs -= 1
+		end)
+	end
+end
+
 local function onPlayerRemoving(player: Player)
 	local session = sessions[player]
-	if not session or releasing[player] then
+	if not session or session.core.released then
 		return
 	end
-	releasing[player] = true
-	for _, callback in releasingCallbacks do
-		local ok, err = pcall(function()
-			callback(player, session.profile)
-		end)
-		if not ok then
-			warn(`[DataService] ProfileReleasing callback failed: {err}`)
+	-- Releasing callbacks first (they may still change the profile, e.g. the pond's last
+	-- income report), then the save that releases the lock, and only then the work that
+	-- may yield for long (the leaderboard flush), so it never delays the profile save (SEC-4).
+	core.Release(session.core, function()
+		session.profile.lastSeen = os.time()
+		for _, callback in releasingCallbacks do
+			local ok, err = pcall(function()
+				callback(player, session.profile)
+			end)
+			if not ok then
+				warn(`[DataService] ProfileReleasing callback failed: {err}`)
+			end
 		end
+	end)
+	if sessions[player] == session then
+		sessions[player] = nil
 	end
-	saveProfile(player, true)
-	sessions[player] = nil
-	releasing[player] = nil
+	runReleasedCallbacks(player, session.profile)
 end
 
 -- Public API ----------------------------------------------------------------------
@@ -618,9 +636,17 @@ function DataService.OnProfileLoaded(callback: (Player, Profile) -> ())
 	table.insert(loadedCallbacks, callback)
 end
 
--- Called just before a profile is saved and released (player leaving).
+-- Called just before a profile is saved and released (player leaving). Runs before the
+-- release save, so it may still change the profile; it must not yield for long.
 function DataService.OnProfileReleasing(callback: (Player, Profile) -> ())
 	table.insert(releasingCallbacks, callback)
+end
+
+-- Called (spawned) after the release save finished, successfully or not. For work that may
+-- yield and must not delay the profile save (LeaderboardService's OrderedDataStore flush).
+-- The profile is read-only by then: changes are never saved.
+function DataService.OnProfileReleased(callback: (Player, Profile) -> ())
+	table.insert(releasedCallbacks, callback)
 end
 
 -- Lets another service add derived fields to the client snapshot.
@@ -640,7 +666,8 @@ end
 -- grants), which then stays off the Gold Earned board and out of the Tide Pearl payout.
 function DataService.AddGold(player: Player, amount: number, countsAsEarned: boolean?)
 	local session = sessions[player]
-	if not session or amount <= 0 then
+	-- NaN, +inf and non-positive amounts are refused (one bad caller must not poison a save).
+	if not session or amount ~= amount or amount <= 0 or amount == math.huge then
 		return
 	end
 	local profile = session.profile
@@ -684,14 +711,28 @@ function DataService.RecordPurchase(player: Player, purchaseId: string): boolean
 	return true
 end
 
+-- True when the id is recorded in this session's profile (granted), saved or not.
 function DataService.HasPurchase(player: Player, purchaseId: string): boolean
 	local profile = DataService.Get(player)
 	return profile ~= nil and table.find(profile.purchases, purchaseId) ~= nil
 end
 
--- Immediate save (used after Robux purchases). Returns success.
+-- True only when the id is in the data the last successful save wrote (or in the data this
+-- session loaded): the only state a receipt may be acknowledged from (audit P0-2).
+function DataService.IsPurchaseSaved(player: Player, purchaseId: string): boolean
+	local session = sessions[player]
+	local saved: any = if session then session.core.saved else nil
+	return type(saved) == "table" and saved[purchaseId] == true
+end
+
+-- Immediate save (Robux purchases, Tide Reset, referral payouts). Returns success; always
+-- false once the player's release has begun (the release save is the last write).
 function DataService.SaveNow(player: Player): boolean
-	return saveProfile(player, false)
+	local session = sessions[player]
+	if not session then
+		return false
+	end
+	return saveSession(player, session, false)
 end
 
 -- Phase 2.4/2.5: true when profiles really persist (not Studio's in-memory mode), so
@@ -722,7 +763,39 @@ function DataService.Init()
 		end
 	end
 
+	core = ProfileSessions.new({
+		store = if forceMock or not store then nil else store :: any, -- DataStore satisfies StoreLike
+		jobId = game.JobId,
+		newToken = function(): string
+			return HttpService:GenerateGUID(false)
+		end,
+		now = os.time,
+		clock = os.clock,
+		wait = function(seconds: number)
+			task.wait(seconds)
+		end,
+		warn = function(message: string)
+			warn(message)
+		end,
+		defaultData = defaultProfile,
+		capture = capturePurchases,
+		lockTimeout = LOCK_TIMEOUT,
+		loadAttempts = LOAD_ATTEMPTS,
+		saveAttempts = SAVE_ATTEMPTS,
+		loadRetryWait = function(attempt: number, locked: boolean): number
+			return if locked then LOCKED_RETRY_WAIT else 2 ^ attempt
+		end,
+		saveRetryWait = function(attempt: number): number
+			return 2 ^ attempt
+		end,
+		userWaitTimeout = USER_WAIT_TIMEOUT,
+		userPollInterval = USER_POLL_INTERVAL,
+	})
+
 	Net.Handle("GetState", function(player: Player): { [string]: any }
+		if not RateLimiter.Check(player, "GetState", ServerGuards.RateLimits.GetState) then
+			return { ok = false, error = "Slow down!" }
+		end
 		local profile = DataService.Get(player)
 		if not profile then
 			return { ok = false, error = "Still loading your data..." }
@@ -803,24 +876,29 @@ function DataService.Start()
 		while true do
 			task.wait(10)
 			for player, session in sessions do
-				if os.clock() - session.lastSave >= AUTOSAVE_INTERVAL then
-					task.spawn(saveProfile, player, false)
+				if not session.core.released and os.clock() - session.core.lastSave >= AUTOSAVE_INTERVAL then
+					task.spawn(saveSession, player, session, false)
 				end
 			end
 		end
 	end)
 
+	-- Shutdown: release every session still open, then wait for EVERY save, release and load
+	-- in flight (including releases PlayerRemoving started before this ran, SEC-3), and only
+	-- then, with whatever budget is left, for the released callbacks (leaderboard flushes).
 	game:BindToClose(function()
-		local pending = 0
+		local open: { Player } = {}
 		for player in sessions do
-			pending += 1
-			task.spawn(function()
-				onPlayerRemoving(player)
-				pending -= 1
-			end)
+			table.insert(open, player)
 		end
-		local deadline = os.clock() + 25
-		while pending > 0 and os.clock() < deadline do
+		for _, player in open do
+			task.spawn(onPlayerRemoving, player)
+		end
+		local deadline = os.clock() + SHUTDOWN_BUDGET
+		while (core.AnyBusy() or next(loading) ~= nil) and os.clock() < deadline do
+			task.wait(0.1)
+		end
+		while releasedJobs > 0 and os.clock() < deadline do
 			task.wait(0.1)
 		end
 	end)

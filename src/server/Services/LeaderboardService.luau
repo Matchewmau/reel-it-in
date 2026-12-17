@@ -67,6 +67,10 @@ local LEADERSTATS_BEST = "Best Catch" -- kg, rounded to LEADERSTATS_KG_STEP
 local LEADERSTATS_GOLD = "Gold Earned" -- lifetime Gold (matches TotalGold_v1)
 local LEADERSTATS_KG_STEP = 0.1
 
+-- Display-name cache bound: names of leavers who are on no cached board are dropped when
+-- they leave, and past this many entries the whole cache is cleared (it refills on demand).
+local NAME_CACHE_MAX = 500
+
 type FriendIdCache = { at: number, ids: { number } }
 type FriendResultCache = { at: number, response: { [string]: any } }
 
@@ -132,6 +136,39 @@ local function resolveName(userId: number): string
 		end
 	end
 	return `Angler #{userId}`
+end
+
+local function onCachedBoard(userId: number): boolean
+	for _, key: BoardKey in BOARD_KEYS do
+		for _, entry in cachedBoards[key] do
+			if entry.userId == userId then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Drops a departed player's per-UserId cache entries (audit SEC-16), after their final flush.
+local function forgetUser(userId: number)
+	for _, key: BoardKey in BOARD_KEYS do
+		lastWritten[key][userId] = nil
+		-- In DataStore mode the boards come from the store; the in-memory scores only stand in
+		-- for players on this server. Without a DataStore they ARE the board, so they stay.
+		if useDataStore then
+			localScores[key][userId] = nil
+		end
+	end
+	if not onCachedBoard(userId) then
+		nameCache[userId] = nil
+	end
+	local count = 0
+	for _ in nameCache do
+		count += 1
+	end
+	if count > NAME_CACHE_MAX then
+		table.clear(nameCache)
+	end
 end
 
 local function encodeScore(key: BoardKey, value: number): number
@@ -531,10 +568,16 @@ function LeaderboardService.Init()
 		dirtyPlayers[player] = true
 	end)
 
+	-- Leaving: capture the final values without yielding, and write them only after the
+	-- profile save has finished (OnProfileReleased), so the OrderedDataStore retries never
+	-- delay the save or eat the shutdown budget first (audit SEC-4).
 	DataService.OnProfileReleasing(function(player: Player, profile: Profile)
 		syncPlayerToMemory(player, profile)
 		dirtyPlayers[player] = nil
+	end)
+	DataService.OnProfileReleased(function(player: Player, profile: Profile)
 		flushPlayerToDataStore(player, profile)
+		forgetUser(player.UserId)
 	end)
 
 	Net.Handle("GetLeaderboards", handleGetLeaderboards)

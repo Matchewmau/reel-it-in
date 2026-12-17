@@ -2,12 +2,16 @@
 -- Robux store, policy first (improvement plan 3.3). Catalog: Config/Monetization.
 --
 --   * One ProcessReceipt for every developer product. Idempotent: the receipt's
---     PurchaseId is recorded in the (session-locked) profile together with the grant
---     and saved before PurchaseGranted is returned; a retried receipt whose id is
---     already recorded is acknowledged without granting again. No profile loaded ->
---     NotProcessedYet, so Roblox redelivers it on the player's next join.
---   * Passes: UserOwnsGamePassAsync (pcall, retried, cached per session) plus
---     PromptGamePassPurchaseFinished for purchases made in this server.
+--     PurchaseId is recorded in the (session-locked) profile together with the grant,
+--     and PurchaseGranted is returned only once that id is in data a save actually
+--     wrote (DataService.IsPurchaseSaved). A retry, or a concurrent duplicate call, that
+--     finds the id granted but not yet saved never grants again: it saves and is
+--     acknowledged only if that save lands. The analytics event fires once, on the call
+--     that acknowledges. No profile loaded -> NotProcessedYet, so Roblox redelivers it on
+--     the player's next join.
+--   * Passes: UserOwnsGamePassAsync (pcall, retried, cached per session) at join, and for a
+--     purchase made in this server PromptGamePassPurchaseFinished followed by a fresh
+--     ownership check (Monetization.PassVerify) before anything is granted.
 --   * The Angler's Club subscription: GetUserSubscriptionStatusAsync on join and on
 --     Players.UserSubscriptionStatusChanged. A failed lookup never revokes perks.
 --   * PolicyService: ArePaidRandomItemsRestricted per player (pcall, retried, cached;
@@ -70,6 +74,10 @@ local entitlements: { [Player]: Entitlements } = {}
 local prices: { [string]: PriceEntry } = {}
 local adInFlight: { [Player]: boolean } = {}
 local changedCallbacks: { (Player) -> () } = {}
+-- Analytics for a receipt granted in this session but not acknowledged yet (its save had not
+-- landed): fired by whichever call acknowledges it, so retries are counted exactly once.
+local pendingReceiptEvents: { [Player]: { [string]: { name: string, context: { [string]: any } } } } = {}
+local passVerifying: { [Player]: { [string]: boolean } } = {}
 
 local function fail(message: string): { [string]: any }
 	return { ok = false, error = message }
@@ -372,6 +380,25 @@ local function grantProduct(player: Player, profile: Profile, item: ItemDef): (b
 	return false, 0
 end
 
+-- Fires the analytics event remembered for this receipt, if this server granted it and has
+-- not reported it yet.
+local function fireReceiptEvent(player: Player, purchaseId: string)
+	local pending = pendingReceiptEvents[player]
+	local entry = if pending then pending[purchaseId] else nil
+	if pending and entry then
+		pending[purchaseId] = nil
+		GameEvents.Fire(player, entry.name, 1, entry.context)
+	end
+end
+
+-- Saves the profile and reports whether `purchaseId` is now on disk.
+local function saveAndConfirm(player: Player, purchaseId: string): boolean
+	if DataService.IsPurchaseSaved(player, purchaseId) then
+		return true
+	end
+	return DataService.SaveNow(player) and DataService.IsPurchaseSaved(player, purchaseId)
+end
+
 local function processReceipt(receipt: { [string]: any }): Enum.ProductPurchaseDecision
 	local productId = receipt.ProductId
 	local item = if type(productId) == "number" then Monetization.GetProduct(productId) else nil
@@ -387,8 +414,13 @@ local function processReceipt(receipt: { [string]: any }): Enum.ProductPurchaseD
 
 	local purchaseId = tostring(receipt.PurchaseId)
 	if DataService.HasPurchase(player, purchaseId) then
-		-- Already granted and saved (or granted and waiting for the next save): never twice.
-		return Enum.ProductPurchaseDecision.PurchaseGranted
+		-- Already granted: never twice. Acknowledge only once the grant is on disk (a retry
+		-- after a failed save, or a duplicate call arriving while the first one saves).
+		if saveAndConfirm(player, purchaseId) then
+			fireReceiptEvent(player, purchaseId)
+			return Enum.ProductPurchaseDecision.PurchaseGranted
+		end
+		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
 
 	if item.isRandom then
@@ -424,25 +456,33 @@ local function processReceipt(receipt: { [string]: any }): Enum.ProductPurchaseD
 	end
 	-- Record the id with the grant, then save both together. If the save fails the
 	-- receipt stays open; the retry finds the id (the grant is still in this session's
-	-- profile and the next autosave stores both) and is acknowledged without a re-grant.
+	-- profile), never grants again, and is acknowledged only once a save has written it.
 	DataService.RecordPurchase(player, purchaseId)
 	DataService.MarkDirty(player)
-	if not DataService.SaveNow(player) then
-		return Enum.ProductPurchaseDecision.NotProcessedYet
+	local pending = pendingReceiptEvents[player]
+	if not pending then
+		pending = {}
+		pendingReceiptEvents[player] = pending
 	end
-
 	if item.adOnly and viaAd then
-		GameEvents.Fire(player, "AdReward", 1, { key = item.key, gold = gold })
+		pending[purchaseId] = { name = "AdReward", context = { key = item.key, gold = gold } }
 	else
 		local spent = receipt.CurrencySpent
-		GameEvents.Fire(player, "RobuxPurchase", 1, {
-			key = item.key,
-			kind = item.kind,
-			category = item.category,
-			robux = if type(spent) == "number" then spent else priceOf(item),
-			gold = if gold > 0 then gold else nil,
-		})
+		pending[purchaseId] = {
+			name = "RobuxPurchase",
+			context = {
+				key = item.key,
+				kind = item.kind,
+				category = item.category,
+				robux = if type(spent) == "number" then spent else priceOf(item),
+				gold = if gold > 0 then gold else nil,
+			},
+		}
 	end
+	if not saveAndConfirm(player, purchaseId) then
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+	fireReceiptEvent(player, purchaseId)
 	return Enum.ProductPurchaseDecision.PurchaseGranted
 end
 
@@ -643,13 +683,33 @@ local function onProfileLoaded(player: Player, _profile: Profile)
 	task.spawn(loadEntitlements, player)
 end
 
-local function onPassPurchaseFinished(player: Player, passId: number, purchased: boolean)
+-- True once UserOwnsGamePassAsync confirms the pass, retried after each PassVerify delay.
+local function confirmPassOwnership(player: Player, passId: number): boolean
+	for attempt, delay in Monetization.PassVerify.RetryDelays do
+		if delay > 0 then
+			task.wait(delay)
+		end
+		if not player:IsDescendantOf(Players) then
+			return false
+		end
+		local ok, owns = pcall(function(): boolean
+			return MarketplaceService:UserOwnsGamePassAsync(player.UserId, passId)
+		end)
+		if ok and owns == true then
+			return true
+		end
+		if not ok then
+			warn(`[Monetization] Pass re-check {attempt} failed for {player.Name}: {owns}`)
+		end
+	end
+	return false
+end
+
+local function grantPurchasedPass(player: Player, item: ItemDef)
 	local ent = entitlements[player]
-	local item = Monetization.GetPass(passId)
-	if not purchased or not ent or not item or ent.passes[item.key] then
+	if not ent or ent.passes[item.key] then
 		return
 	end
-	-- Trust the purchase event: UserOwnsGamePassAsync is cached and can lag it.
 	ent.passes[item.key] = true
 	local profile = DataService.Get(player)
 	local skin = item.grants.rodSkin
@@ -664,6 +724,48 @@ local function onPassPurchaseFinished(player: Player, passId: number, purchased:
 	})
 	Net.Event("Notify"):FireClient(player, `{item.name} is yours. Thank you!`, "good")
 	notifyChanged(player)
+end
+
+local function onPassPurchaseFinished(player: Player, passId: any, purchased: any)
+	if purchased ~= true or type(passId) ~= "number" then
+		return
+	end
+	local ent = entitlements[player]
+	local item = Monetization.GetPass(passId)
+	if not ent or not item or ent.passes[item.key] then
+		return
+	end
+	-- Never grant on the event alone (it can be faked): re-check ownership first.
+	local verifying = passVerifying[player]
+	if not verifying then
+		verifying = {}
+		passVerifying[player] = verifying
+	end
+	if verifying[item.key] then
+		return
+	end
+	verifying[item.key] = true
+	task.spawn(function()
+		local owned = confirmPassOwnership(player, passId)
+		local current = passVerifying[player]
+		if current then
+			current[item.key] = nil
+		end
+		if not player:IsDescendantOf(Players) then
+			return
+		end
+		if owned then
+			grantPurchasedPass(player, item)
+			return
+		end
+		warn(`[Monetization] {player.Name}: purchase-finished for {item.key}, but ownership was not confirmed`)
+		Net.Event("Notify")
+			:FireClient(
+				player,
+				`We couldn't confirm your {item.name} purchase yet. Rejoin and it will be applied.`,
+				"info"
+			)
+	end)
 end
 
 -- Studio QA hooks (DevService only; DevCommand does not exist on live servers) ----------
@@ -793,6 +895,8 @@ function MonetizationService.Start()
 		policies[player] = nil
 		entitlements[player] = nil
 		adInFlight[player] = nil
+		pendingReceiptEvents[player] = nil
+		passVerifying[player] = nil
 	end)
 
 	-- Price cache: fetched concurrently (the engine batches GetProductInfoAsync).
