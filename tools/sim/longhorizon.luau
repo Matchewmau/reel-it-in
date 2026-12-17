@@ -29,8 +29,8 @@
 --     catch resets the combo), so Perfect income is in every number below
 --   * the best fish stay in the pond, the rest are sold at the Appraiser
 --   * Gold buys, in order: the next pond slot; then rod pulls until every rod is
---     owned (a 10-pull whenever it is affordable, else a single pull, both at the
---     real Rods.GetPullCost price for the pulls bought so far); then the cheapest
+--     owned (the free welcome pull first, then a 10-pull whenever it is affordable,
+--     else a single pull, at the real flat Rods.GetPullCost price); then the cheapest
 --     fusion shard (Rods.FuseCost) until every rod is at max stars.
 --     --cheapest interleaves slots and pulls, cheapest first, as a player who pulls
 --     early would.
@@ -73,6 +73,8 @@ local TARGETS = {
 	Slot8MinHours = 2, -- median time to afford pond slot 8
 	-- Before this hour, the cheapest Gold item still worth buying must cost at least
 	-- this many seconds of pond income (otherwise purchases stop being decisions).
+	-- Pulls are flat-priced since the tier rework, so a pull counts as the expected Gold to
+	-- the next new rod (price / chance of a rod not owned yet), not as one ticket.
 	MinItemIncomeSeconds = 60,
 	ItemCheckUntilHours = 6,
 }
@@ -308,9 +310,9 @@ local function runOnce(): RunResult
 		return nil, 0
 	end
 
-	local function pullOnce(time: number)
+	local function pullOnce(time: number, welcome: boolean?)
 		result.pulls += 1
-		local rodId, newPity = Rods.RollPull(rng, pity)
+		local rodId, newPity = Rods.RollPull(rng, pity, nil, if welcome then Rods.WelcomeMinRarity() else nil)
 		pity = newPity
 		local state = owned[rodId]
 		if state then
@@ -450,12 +452,14 @@ local function runOnce(): RunResult
 				slots += 1
 				result.slots[slots] = time
 			elseif kind == "pull" then
+				-- The first pull is the free welcome pull (Rods.IsWelcomePull), always a single.
+				local welcome = Rods.IsWelcomePull(pullsBought, 1)
 				local multiCost = Rods.GetMultiCost(pullsBought)
-				local count = if gold >= multiCost then Rods.Gacha.MultiCount else 1
+				local count = if not welcome and gold >= multiCost then Rods.Gacha.MultiCount else 1
 				gold -= if count == 1 then cost else multiCost
 				pullsBought += count
-				for _ = 1, count do
-					pullOnce(time)
+				for index = 1, count do
+					pullOnce(time, welcome and index == 1)
 				end
 				refreshBestRod()
 			else
@@ -476,6 +480,17 @@ local function runOnce(): RunResult
 			result.indexLuck[mark] = indexLuck
 			result.cells[mark] = MutationIndex.Summarize(indexStats).cells
 			local kind, cost = nextPurchase()
+			if kind == "pull" then
+				-- Pulls are flat-priced tickets: the decision is the next NEW rod, so price it as
+				-- the expected Gold to one (pull price / chance a pull is a rod not yet owned).
+				local newChance = 0
+				for _, entry in Rods.GetPullOdds(pity) do
+					if not owned[entry.rodId] then
+						newChance += entry.pct / 100
+					end
+				end
+				cost = if newChance > 0 then cost / newChance else math.huge
+			end
 			result.cheapestItem[mark] = if kind and income > 0 then cost / income else nil
 			checkpoint += 1
 		end

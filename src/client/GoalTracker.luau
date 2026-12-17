@@ -292,7 +292,8 @@ local function mediumGoal(snapshot: Snapshot, gold: number, rate: number): Goal?
 		if pullCost then
 			return goldGoal(
 				"RodPull",
-				"Rod pull",
+				-- A player's first Gold pull is the free welcome pull (Rods.IsWelcomePull).
+				if pullCost == 0 then "Free welcome rod pull" else "Rod pull",
 				pullCost,
 				gold,
 				rate,

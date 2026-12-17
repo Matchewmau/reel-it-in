@@ -820,9 +820,13 @@ local BAIT_ORDER = {
 	"Earthworm",
 	"KrillPaste",
 	"VentShrimp",
+	"MayflyNymph",
+	"SandFlea",
+	"TubeWorm",
 	"GlowingFirefly",
 	"SquidInkCapsule",
 	"MineralGeode",
+	"BrimstoneBeetle",
 	"AmethystLure",
 	"PhoenixEmber",
 	"StarlightRoe",
@@ -877,6 +881,95 @@ function BAIT_DESIGNS.KrillPaste()
 		local body = at(k[1], k[2], k[3], 0, k[4], 0)
 		table.insert(list, { "KrillBody", 0.1, 0.1, 0.24, body, krill })
 		table.insert(list, { "KrillTail", 0.08, 0.08, 0.12, body * at(0, -0.02, 0.16, -35, 0, 0), krillDark })
+	end
+	return list
+end
+
+-- A mayfly nymph on a river pebble: olive body, feathery gills, three tail filaments (Freshwater
+-- Uncommon bait). Faces -Z.
+function BAIT_DESIGNS.MayflyNymph()
+	local olive, oliveDark, gill = rgb(132, 140, 72), rgb(96, 102, 50), rgb(196, 214, 142)
+	local pebble, pebbleDark, eye = rgb(150, 156, 160), rgb(116, 120, 126), rgb(28, 26, 22)
+	local list = {
+		{ "Pebble", 1.0, 0.18, 0.7, at(0, 0.09, 0.05, 0, 10, 0), pebble },
+		{ "PebbleChip", 0.34, 0.12, 0.28, at(0.36, 0.2, 0.26, 0, 30, 0), pebbleDark },
+		{ "Head", 0.26, 0.18, 0.22, at(0, 0.3, -0.46), oliveDark },
+		{ "Thorax", 0.3, 0.2, 0.32, at(0, 0.3, -0.2), olive },
+		{ "Abdomen", 0.24, 0.16, 0.42, at(0, 0.28, 0.16), olive },
+	}
+	for _, side in { -1, 1 } do
+		table.insert(list, { "Eye", 0.07, 0.07, 0.07, at(side * 0.11, 0.38, -0.53), eye })
+		table.insert(list, { "Gill", 0.22, 0.03, 0.12, at(side * 0.2, 0.32, 0.12, 0, side * 25, side * 15), gill })
+	end
+	for index, yaw in { -18, 0, 18 } do
+		local from = V(0, 0.28, 0.36)
+		local dir = CFrame.Angles(0, math.rad(yaw), 0):VectorToWorldSpace(V(0, 0.04, 0.5))
+		local to = from + dir
+		local name = if index == 2 then "TailMid" else "Tail"
+		table.insert(list, { name, 0.04, 0.04, (to - from).Magnitude, CFrame.lookAt((from + to) / 2, to), oliveDark })
+	end
+	return list
+end
+
+-- A sand flea (beach hopper) curled on a small sand mound (Saltwater Uncommon bait). Faces -Z.
+function BAIT_DESIGNS.SandFlea()
+	local shell, shellDark, leg = rgb(226, 196, 150), rgb(190, 158, 112), rgb(170, 140, 100)
+	local sand, sandDark, eye = rgb(240, 218, 168), rgb(214, 190, 138), rgb(36, 30, 40)
+	local list = {
+		{ "Mound", 1.0, 0.16, 0.86, at(0, 0.08, 0, 0, 15, 0), sand },
+		{ "MoundRipple", 0.6, 0.06, 0.12, at(-0.12, 0.18, 0.3, 0, 15, 0), sandDark },
+		{ "Head", 0.24, 0.22, 0.22, at(0, 0.32, -0.38), shell },
+		{ "Segment", 0.28, 0.26, 0.22, at(0, 0.38, -0.16, -15, 0, 0), shellDark },
+		{ "Segment", 0.28, 0.26, 0.22, at(0, 0.4, 0.06, 5, 0, 0), shell },
+		{ "Segment", 0.24, 0.22, 0.2, at(0, 0.34, 0.26, 35, 0, 0), shellDark },
+		{ "TailHook", 0.18, 0.08, 0.16, at(0, 0.22, 0.36, 70, 0, 0), shell },
+	}
+	for _, side in { -1, 1 } do
+		table.insert(list, { "Eye", 0.07, 0.07, 0.07, at(side * 0.1, 0.38, -0.47), eye })
+		table.insert(list, { "Leg", 0.04, 0.2, 0.04, at(side * 0.16, 0.24, -0.1, 0, 0, side * 25), leg })
+		local from, to = V(side * 0.06, 0.38, -0.48), V(side * 0.2, 0.6, -0.7)
+		table.insert(list, { "Antenna", 0.03, 0.03, (to - from).Magnitude, CFrame.lookAt((from + to) / 2, to), leg })
+	end
+	return list
+end
+
+-- A white tube worm on a chunk of dark basalt with its red plume open (Thermal Uncommon bait).
+function BAIT_DESIGNS.TubeWorm()
+	local basalt, basaltDark = rgb(70, 64, 66), rgb(48, 44, 48)
+	local tube, tubeRing = rgb(236, 230, 214), rgb(204, 196, 176)
+	local plume, plumeTip = rgb(222, 58, 64), rgb(255, 120, 110)
+	return {
+		{ "Basalt", 0.9, 0.22, 0.8, at(0, 0.11, 0, 0, 20, 0), basalt },
+		{ "BasaltChunk", 0.36, 0.2, 0.3, at(-0.28, 0.28, 0.22, 0, 35, 0), basaltDark },
+		{ "Tube", 0.24, 0.62, 0.24, at(0.06, 0.53, -0.04, 0, 0, 6), tube },
+		{ "TubeRing", 0.28, 0.06, 0.28, at(0.05, 0.4, -0.04, 0, 0, 6), tubeRing },
+		{ "TubeRing", 0.28, 0.06, 0.28, at(0.07, 0.64, -0.04, 0, 0, 6), tubeRing },
+		{ "PlumeBase", 0.3, 0.12, 0.3, at(0.09, 0.9, -0.04), plume },
+		{ "Plume", 0.08, 0.26, 0.08, at(0.2, 1.05, -0.04, 0, 0, -25), plume },
+		{ "Plume", 0.08, 0.26, 0.08, at(-0.02, 1.05, -0.04, 0, 0, 25), plume },
+		{ "Plume", 0.08, 0.26, 0.08, at(0.09, 1.05, 0.08, 25, 0, 0), plume },
+		{ "Plume", 0.08, 0.26, 0.08, at(0.09, 1.05, -0.16, -25, 0, 0), plume },
+		{ "PlumeTip", 0.1, 0.08, 0.1, at(0.09, 1.2, -0.04), plumeTip },
+	}
+end
+
+-- A brimstone beetle: a black shell cracked with glowing sulfur-yellow seams, on a sulfur crust
+-- (Thermal Rare bait). Faces -Z.
+function BAIT_DESIGNS.BrimstoneBeetle()
+	local shell, shellDark, leg = rgb(40, 34, 38), rgb(24, 20, 24), rgb(60, 50, 52)
+	local seam, seamHot, crust = rgb(255, 214, 72), rgb(255, 240, 150), rgb(214, 186, 70)
+	local list = {
+		{ "Crust", 1.0, 0.12, 0.8, at(0, 0.06, 0, 0, -12, 0), crust },
+		{ "Head", 0.3, 0.2, 0.22, at(0, 0.3, -0.46), shellDark },
+		{ "Pronotum", 0.46, 0.24, 0.26, at(0, 0.34, -0.24), shell },
+		{ "Shell", 0.56, 0.32, 0.56, at(0, 0.38, 0.14), shell },
+		{ "Seam", 0.05, 0.06, 0.52, at(0, 0.55, 0.14), seam, NEON },
+		{ "Seam", 0.4, 0.06, 0.05, at(0, 0.55, 0.02, 0, 0, 0), seam, NEON },
+		{ "SeamHot", 0.1, 0.07, 0.1, at(0, 0.56, 0.02), seamHot, NEON },
+	}
+	for _, side in { -1, 1 } do
+		table.insert(list, { "Horn", 0.06, 0.06, 0.22, at(side * 0.08, 0.36, -0.62, -20, side * 12, 0), shellDark })
+		table.insert(list, { "Leg", 0.05, 0.05, 0.34, at(side * 0.32, 0.2, 0.02, 0, side * 70, side * 30), leg })
 	end
 	return list
 end

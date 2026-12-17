@@ -235,6 +235,8 @@ export type ClubState = {
 
 -- Bait Merchant bundles bought in rotation `rotationId` (os.time() // rotation seconds).
 export type MerchantState = { rotationId: number, bought: number }
+-- Bait Crate stock: crates opened in Merchant rotation `rotationId` (Baits.Crate.StockPerRotation).
+export type CrateState = { rotationId: number, opened: number }
 
 -- Phase 3.3: the last offline payout, so a rewarded ad can pay it once more.
 export type LastOfflineState = {
@@ -267,7 +269,7 @@ export type Profile = {
 	equippedRod: string,
 	baits: { [string]: number },
 	equippedBait: string,
-	pity: { rod: number },
+	pity: { rod: number, bait: number }, -- bait = crates since the last Epic-or-better bait
 	-- Rod pulls paid for with Gold; prices the next pull (Rods.GetPullCost). Free and
 	-- Robux pulls don't count.
 	rodPullsBought: number,
@@ -300,6 +302,7 @@ export type Profile = {
 	-- server memory, so changing server cannot reset the per-rotation cap that is the real
 	-- throttle on the chase baits.
 	merchant: MerchantState,
+	crate: CrateState,
 }
 
 -- What the owning client receives over StateSync (profile + derived values).
@@ -312,7 +315,8 @@ export type Snapshot = {
 	equippedRod: string,
 	baits: { [string]: number },
 	equippedBait: string,
-	pity: { rod: number },
+	pity: { rod: number, bait: number },
+	crate: CrateState, -- crate stock left this rotation: Baits.Crate.StockPerRotation - opened
 	rodPullsBought: number, -- price the shop shows: Rods.GetPullCost / Rods.GetMultiCost of this
 	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },
 	discovered: { [string]: boolean },

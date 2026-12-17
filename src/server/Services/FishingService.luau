@@ -324,8 +324,14 @@ local function describeModifiers(
 			table.insert(baitParts, `rod Luck lifts the higher tiers (up to ×{trimNumber(Creatures.Floor.TiltCap)})`)
 		end
 	end
-	if baitDef and baitDef.weightPowerMult then
+	if baitDef and baitDef.weightPowerMult and baitDef.weightPowerMult ~= 1 then
 		table.insert(baitParts, `weight ×{trimNumber(baitDef.weightPowerMult)}`)
+	end
+	if baitDef and baitDef.mutationBonus and baitDef.mutationBonus > 0 then
+		table.insert(baitParts, `mutations +{percentText(baitDef.mutationBonus)}`)
+	end
+	if baitDef and baitDef.fishSlow and baitDef.fishSlow > 0 then
+		table.insert(baitParts, `fish {percentText(baitDef.fishSlow)} slower`)
 	end
 	if baitDef and baitDef.minWeightRatio then
 		table.insert(baitParts, `minimum size ×{trimNumber(baitDef.minWeightRatio)}`)
@@ -558,15 +564,24 @@ local function handleCast(player: Player): { [string]: any }
 
 	-- Modifiers (the same context GetCatchOdds discloses)
 	local rollContext, _, bonuses = FishingService.BuildRollContext(player, profile, biome, baitDef)
+	-- Rod and bait tiers both add weight, mutation chance and (rod) Colossal chance: the bait's
+	-- tier perks are on its def (Config/Baits TierPerks), the rod's in Rods.GetStats.
 	local baitWeightMult = if baitDef and baitDef.weightPowerMult then baitDef.weightPowerMult else 1
+	local baitMutationBonus = if baitDef and baitDef.mutationBonus then baitDef.mutationBonus else 0
 	local weightPower = rodStats.weight * (1 + bonuses.weightBonus) * baitWeightMult
-	local mutationBonus = (1 + rodStats.mutationBonus) * LiveConfigService.GetMutationMultiplier() - 1
+	local mutationBonus =
+		Mutations.CombineBonus(rodStats.mutationBonus, baitMutationBonus, LiveConfigService.GetMutationMultiplier())
 
 	-- Rolls (all server-side)
 	local rarity: Types.Rarity = Creatures.RollRarity(rng, rollContext)
 	-- Seasonal species (Config/Seasons.luau) roll only in their published UTC window.
 	local species = Creatures.RollSpecies(rng, biome, rarity, os.time())
-	local ratio, colossal = Creatures.RollWeightRatio(rng, weightPower, if baitDef then baitDef.minWeightRatio else nil)
+	local ratio, colossal = Creatures.RollWeightRatio(
+		rng,
+		weightPower,
+		if baitDef then baitDef.minWeightRatio else nil,
+		1 + rodStats.colossalBonus
+	)
 	local mutation: MutationId = Mutations.Roll(rng, {
 		mutationBonus = mutationBonus,
 		isNight = WeatherService.IsNight(),
@@ -597,8 +612,15 @@ local function handleCast(player: Player): { [string]: any }
 		+ (Prestige.GetMultiplier(profile.prestige, "ReelZone") - 1) -- Phase 3.1 Steady Hands
 	reel.zoneSize = math.min(Rarities.MaxZoneSize, base.zoneSize * (1 + zoneBonus))
 	-- The species' movement personality (Config/ReelProfiles), scaled by rarity.
+	-- Rod Resilience: less progress lost while the fish is outside the zone (drain only, so
+	-- MinReelTime and the Perfect window are unchanged).
+	reel.drainRate = base.drainRate * (1 - rodStats.resilience)
 	local motion: ReelProfiles.ReelMotion
 	reel, motion = ReelProfiles.Build(species.id, species.rarity, reel)
+	-- Bait tier: a calmer fish (slower and fewer dashes). Movement only, so validation is unchanged.
+	local fishSlow = if baitDef and baitDef.fishSlow then baitDef.fishSlow else 0
+	reel.fishSpeed *= 1 - fishSlow
+	reel.dashChance *= 1 - fishSlow
 
 	nextSessionId += 1
 	local sessionId = nextSessionId
