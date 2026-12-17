@@ -57,6 +57,7 @@ local function onEvent(player: Player, name: string, _amount: number, context: {
 		speciesId = speciesId,
 		weight = weight,
 		mutation = context.mutation,
+		mutations = if type(context.mutations) == "table" then context.mutations else nil,
 	}
 	Net.Event("BestCatches"):FireAllClients(ranked())
 end

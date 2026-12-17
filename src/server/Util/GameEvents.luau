@@ -8,7 +8,8 @@
 --
 -- Events fired today (amount, context):
 --   Cast         1      { biome }
---   Catch        1      { uid, speciesId, rarity, biome, mutation, ratio, weight, colossal }
+--   Catch        1      { uid, speciesId, rarity, biome, mutation, mutations, ratio, weight, colossal }
+--                                     mutation = the primary; mutations = every one, rarest first
 --   PondSlotted  count  {}            amount = creatures now slotted (absolute)
 --   Sell         1      { gold }
 --   BuySlot      1      { slot, cost }

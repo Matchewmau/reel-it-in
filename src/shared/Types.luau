@@ -1,7 +1,8 @@
 --!strict
 -- Shared type definitions. No runtime logic lives here.
 
-export type Rarity = "Common" | "Uncommon" | "Rare" | "Epic" | "Legendary" | "Mythic"
+-- "Secret" (2026-12-18) sits above Mythic: one meme-nod species per water (reports/Mutation stacking and roster expansion.md).
+export type Rarity = "Common" | "Uncommon" | "Rare" | "Epic" | "Legendary" | "Mythic" | "Secret"
 -- "Thermal" is the Ember Grotto (volcanic vents; was the Hot Springs), the third biome (plan 3.2), opened by a Tide Reset (3.1).
 export type Biome = "Freshwater" | "Saltwater" | "Thermal"
 export type MutationId = "Normal" | "Albino" | "Golden" | "Bioluminescent" | "StormCharged" | "VoidTouched"
@@ -13,7 +14,13 @@ export type CreatureInstance = {
 	uid: string,
 	speciesId: string,
 	weight: number,
+	-- The primary mutation: the highest-multiplier one in `mutations` ("Normal" when none).
+	-- Kept so code that shows one badge or one tint still works.
 	mutation: MutationId,
+	-- Every mutation the creature carries, rarest first, no duplicates, never "Normal"
+	-- (stacking, 2026-12-18). nil on saves from before stacking: read it through
+	-- Mutations.ListOf(creature), which falls back to { mutation }.
+	mutations: { MutationId }?,
 	colossal: boolean,
 	caughtAt: number,
 	locked: boolean?,
@@ -55,6 +62,7 @@ export type BestCatch = {
 	speciesId: string,
 	weight: number,
 	mutation: MutationId,
+	mutations: { MutationId }?, -- every mutation, rarest first (Mutations.ListOf)
 }
 
 export type DailyState = {
@@ -360,6 +368,7 @@ export type PondFish = {
 	speciesId: string,
 	weight: number,
 	mutation: MutationId,
+	mutations: { MutationId }?, -- every mutation, rarest first (Mutations.ListOf)
 	colossal: boolean,
 	goldPerSec: number,
 }

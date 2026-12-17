@@ -175,13 +175,23 @@ export type PullOdds = {
 -- are set against the 25M price with tools/sim/longhorizon.luau (200 runs, seeds 1-3): Mythic rod
 -- median 8.5-9.2 h (target >= 8 h; 8.8 h with the old rising price), Legendary 4.8-5.0 h (was 3.5 h),
 -- ~220 pulls a run.
+-- 2026-12-18 (roster expansion): Mythic 0.25 -> 0.18, Epic 4.5 -> 4.57. The 36 new species (their
+-- tier tops: Pearlking Ammonite 1150 over the old best Legendary 750, Benthic Hydra 5200 over 4400),
+-- a more varied pond under Tidal Harmony (6.8 unique species in an 8-slot pond, was 5.3), the Secret
+-- tier and stacking mutations lift hour-6 pond income ~60% (272k -> 439k Gold/s), and the flat 25M
+-- pull turns that straight into pulls: Mythic rod median 7.2-8.0 h (seeds 1-3, under the 8 h
+-- target). That income is wanted content, so the chase rod is made rarer instead: at 0.18 the
+-- median is back to 8.4-8.9 h (seeds 1-3; 8.2-8.9 h over seeds 1-5), 40-46% of runs owning it by
+-- 8 h (37-46% before the expansion). Legendary rod 4.1-4.4 h (was 4.7-4.8 h). The
+-- 0.07 moves to Epic so Epic+ stays 6.0%: the 40-pull pity rate and the consolidated Epic+ rate
+-- are unchanged. Median pulls to the Mythic rod: 277 -> 385.
 local GACHA_WEIGHTS: { [Rarity]: number } = {
 	Common = 44.0,
 	Uncommon = 30.0,
 	Rare = 20.0,
-	Epic = 4.5,
+	Epic = 4.57, -- was 4.5
 	Legendary = 1.25,
-	Mythic = 0.25,
+	Mythic = 0.18, -- was 0.25
 }
 
 -- Shard fusion at the Rod Shrine: buy one shard for an owned rod with Gold instead

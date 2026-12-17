@@ -39,7 +39,12 @@
 	Contract with the game code (do not rename without updating the services):
 	  Workspace.Map.FishingZones.<any part>   attribute Biome = "Freshwater" | "Saltwater" | "Thermal"
 	  Workspace.Map.Ponds.Pond<1..6>          attributes Plot, OwnerUserId, OwnerName
-	      .Water                              swim volume for PondVisualController
+	      .Water                              the MAXIMUM swim volume (invisible): the full
+	                                          Gold-slot pond, top 1.5 studs under the ground
+	      .WaterBody, .WaterTop, .Floor,      the visible pond, built at the 3-slot size; each
+	      .BankN/.BankS/.BankE/.BankW         client resizes them to the owner's slot tier
+	                                          (PondVisualController, Config/PondConfig Growth)
+	      .Cover                              invisible walkable lid over the whole hole
 	      ...OwnerLabel (TextLabel)           sign text, set by the client
 	      ...ProximityPrompt                  attribute Action = "Bless"
 	      .Spawn                              where the owner (and visitors) arrive
@@ -74,7 +79,9 @@ local Workspace = game:GetService("Workspace")
 
 -- v3 -> v4: the Hot Springs (Thermal zone, travel point, boardwalk)
 -- v4 -> v5: the Ember Grotto replaces the Hot Springs (cave, rotated Thermal zone)
-local VERSION = 5
+-- v5 -> v6: pond holes dug at their largest size (70 x 16 x 70 water, was 46 x 6.5 x 46);
+--           the client grows the visible pond inside the hole with the owner's slots
+local VERSION = 6
 
 -- Layout (studs). North is -Z, east is +X. Ground level is y = 0. ---------------------
 local CELL = 4 -- terrain grid size
@@ -83,15 +90,37 @@ local BASIN_RADIUS = 236 -- radius of the walkable floor
 local HUB_RADIUS = 40 -- sand plaza
 local LOOP_RADIUS = 105 -- circulation boardwalk linking all six ponds
 local PATH_WIDTH = 14
-local POND_RADIUS = 158 -- distance from the hub to each pond's centre
+-- Distance from the hub to each pond's centre (158 until v6). 164 is as far out as the corner
+-- ponds (P1, P3, P4, P6) go: their axis-aligned square points a corner at the hub, which must
+-- stay off the circulation loop, while the far corners keep clear of the cliff ledges and the
+-- Ember Grotto. Centres snap to the CELL grid (corners at 116, 116), so a square hole
+-- rasterises to exactly its size.
+local POND_RADIUS = 164
 -- Compass angles (0 = east, 90 = south). Plot order matches the reference map:
 -- P1 north-east, P2 east, P3 south-east, P4 north-west, P5 west, P6 south-west.
 local POND_ANGLES = { 315, 0, 45, 225, 180, 135 }
-local POND_HALF = 26 -- half-size of a pond hole (a rounded square)
-local POND_RIM = 30 -- half-size including its stone rim
+-- v6 holes are dug at the full Gold-slot size (v5: half 26, rim 30, water 46 x 6.5). With a
+-- grid-aligned centre, half 38 at power 8 rasterises to a square hole 72 studs across, and a
+-- rim half of 41 to a 4-stud square rim with its outer corner cells cut (it keeps the corner
+-- clear of the loop, the cliffs and the Ember Grotto). Clearances (arithmetic on the grid):
+-- a corner pond's hole corner is ~1 stud off the loop's outer edge and its rim ~8 inside the
+-- cliff ledges, ~12 off the Abyss ring walk (P3, P6) and ~5 off the grotto apron (P4); an
+-- east / west pond's rim is 12 studs past the loop. dryrun.luau checks the lid, the open
+-- water and that everything stays walkable.
+local POND_HALF = 38 -- half-size of a pond hole (superellipse, before rasterising)
+local POND_RIM = 41 -- half-size including its stone rim
 local POND_POWER = 8 -- superellipse exponent: higher = squarer corners
-local WATER_SIZE = 46 -- pond swim volume (must fit inside the hole)
-local WATER_DEPTH = 6.5
+-- The largest swim volume (Config/PondConfig Growth.FullFootprint / MaxDepth must match):
+-- one stud inside the 72-stud hole so a stone lip shows even at the top tier, and 16 deep,
+-- which leaves the floor just above SOIL_BOTTOM (the hole's walls are the soil's sides).
+local WATER_SIZE = 70
+local WATER_DEPTH = 16
+local WATER_TOP_Y = -1.5 -- pond surface (v5 too): 1.5 studs under the ground and the lid
+-- The 3-slot pond the server draws (Growth.BaseFootprint / BaseDepth; the v5 pond's size).
+local BASE_WATER_SIZE = 46
+local BASE_WATER_DEPTH = 6.5
+local BANK_TOP_Y = -0.6 -- the shelf around a small pond, just under the lid (top y = 0)
+local BANK_TUCK = 2 -- banks reach this far under the rim / soil past the hole's edge
 local ABYSS = { x = 0, z = 115, radius = 50, ring = 14, waterY = -38, floorY = -72 }
 local LAGOON = { x = -70, z = 5, radiusX = 22, radiusZ = 45 } -- west lake
 -- River centre line from The Falls to the Abyss: { x, z, width }.
@@ -167,6 +196,7 @@ local COLOR = {
 	AbyssWall = Color3.fromRGB(46, 58, 96),
 	Foam = Color3.fromRGB(236, 248, 255),
 	Shrine = Color3.fromRGB(120, 230, 255),
+	Bank = Color3.fromRGB(150, 152, 136), -- pale mossy stone: the undug shelf round a small pond
 	Sign = Color3.fromRGB(28, 40, 72),
 	-- Ember Grotto: dark blue-grey basalt, orange glow, teal water, sulfur yellow, pale
 	-- carbonate. Warm = vents and magma, cool = water, crystals and the way out; no
@@ -304,7 +334,14 @@ end
 
 local pondCenters = {}
 for plot, degrees in POND_ANGLES do
-	pondCenters[plot] = radial(degrees) * POND_RADIUS
+	local at = radial(degrees) * POND_RADIUS
+	pondCenters[plot] = Vector3.new(math.round(at.X / CELL) * CELL, 0, math.round(at.Z / CELL) * CELL)
+end
+
+-- Where a ray from a pond's centre toward the hub leaves the rim's superellipse (studs).
+local function rimExit(center)
+	local toHub = -center.Unit
+	return POND_RIM / (math.abs(toHub.X) ^ POND_POWER + math.abs(toHub.Z) ^ POND_POWER) ^ (1 / POND_POWER)
 end
 
 -- Distance from (x, z) to segment a-b, and how far along it (0..1) the nearest point is.
@@ -415,9 +452,10 @@ local function onPath(x, z)
 	if toAbyss >= ABYSS.radius and toAbyss < ABYSS.radius + ABYSS.ring then
 		return true
 	end
-	for _, degrees in POND_ANGLES do
-		local direction = radial(degrees)
-		local from, to = direction * (HUB_RADIUS - 4), direction * (POND_RADIUS - POND_RIM + 2)
+	for _, center in pondCenters do
+		-- From the plaza to 2 studs over the rim (for a corner pond that is inside the loop).
+		local direction = center.Unit
+		local from, to = direction * (HUB_RADIUS - 4), direction * (center.Magnitude - rimExit(center) + 2)
 		if segmentDistance(x, z, from.X, from.Z, to.X, to.Z) <= half then
 			return true
 		end
@@ -1506,13 +1544,51 @@ vendor("FishAppraiser", "FISH APPRAISER", "Backpack", Vector3.new(24, 0, -24), f
 end)
 
 -- Sunken player ponds ----------------------------------------------------------------
+-- v6: every hole is dug at the full Gold-slot size. `Water` is that largest swim volume
+-- (invisible). The visible pond (WaterBody, WaterTop, Floor and four Bank blocks) is built
+-- here at the 3-slot size; PondVisualController resizes it on every client to the owner's
+-- slot tier (Config/PondConfig Growth) and keeps the fish inside that tier. Everything under
+-- the Cover lid is visual only, so the banks neither collide nor take raycasts.
 
 local ponds = folder("Ponds", map)
-local pondFloorY = -1 - WATER_DEPTH - 0.5 -- top of the pond floor
+local WATER_PROPS = {
+	CanCollide = false,
+	CanQuery = false,
+	CanTouch = false,
+	CastShadow = false,
+}
+
+-- The hole as rasterised: half-size (studs) of the square that holds every "pond" cell of
+-- a plot, so the lid and the banks cover what was actually dug.
+local function holeHalfOf(plot, center)
+	local half = 0
+	local reach = POND_RIM + CELL
+	for j = 1, COUNT do
+		local z = -EXTENT + (j - 0.5) * CELL
+		if math.abs(z - center.Z) <= reach then
+			for i = 1, COUNT do
+				local x = -EXTENT + (i - 0.5) * CELL
+				if math.abs(x - center.X) <= reach and grid[j][i] == "pond" and pondAt(x, z, POND_HALF) == plot then
+					half = math.max(half, math.abs(x - center.X) + CELL / 2, math.abs(z - center.Z) + CELL / 2)
+				end
+			end
+		end
+	end
+	return half
+end
+
+local maxFloorTopY = WATER_TOP_Y - WATER_DEPTH
+local bankBottomY = maxFloorTopY - 1 -- under the deepest floor
+local baseFloorTopY = WATER_TOP_Y - BASE_WATER_DEPTH
 
 for plot, center in pondCenters do
 	local toHub = -center.Unit
 	local side = Vector3.new(-toHub.Z, 0, toHub.X)
+	local holeHalf = holeHalfOf(plot, center)
+	assert(
+		WATER_SIZE / 2 <= holeHalf,
+		`Pond{plot}: the {WATER_SIZE}-stud water does not fit its {holeHalf * 2}-stud hole`
+	)
 
 	-- Persistent: the swim volume, owner sign and map-wide owner markers are drawn by
 	-- every client wherever the camera is (PondVisualController).
@@ -1521,20 +1597,30 @@ for plot, center in pondCenters do
 	pond:SetAttribute("OwnerUserId", 0)
 	pond:SetAttribute("OwnerName", "")
 
-	part(
-		pond,
-		"Floor",
-		Vector3.new(POND_HALF * 2 + 2, 1, POND_HALF * 2 + 2),
-		CFrame.new(center.X, pondFloorY - 0.5, center.Z),
-		COLOR.StoneDark
-	)
-
-	-- Swim volume. PondVisualController keeps creatures inside this part's bounds.
+	-- The largest swim volume. PondVisualController keeps creatures inside the owner's tier,
+	-- a box with the same top and centre line inside this part.
 	local water = part(
 		pond,
 		"Water",
 		Vector3.new(WATER_SIZE, WATER_DEPTH, WATER_SIZE),
-		CFrame.new(center.X, pondFloorY + WATER_DEPTH / 2, center.Z),
+		CFrame.new(center.X, WATER_TOP_Y - WATER_DEPTH / 2, center.Z),
+		COLOR.Pond,
+		{
+			Transparency = 1,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+			CastShadow = false,
+		}
+	)
+	pond.PrimaryPart = water
+
+	-- The visible 3-slot pond: water body, surface sheet and bed.
+	part(
+		pond,
+		"WaterBody",
+		Vector3.new(BASE_WATER_SIZE, BASE_WATER_DEPTH, BASE_WATER_SIZE),
+		CFrame.new(center.X, WATER_TOP_Y - BASE_WATER_DEPTH / 2, center.Z),
 		COLOR.Pond,
 		{
 			Transparency = 0.78,
@@ -1544,14 +1630,11 @@ for plot, center in pondCenters do
 			CastShadow = false,
 		}
 	)
-	pond.PrimaryPart = water
-
-	-- Fills the rounded corners of the hole that the box-shaped swim volume leaves dry.
 	part(
 		pond,
-		"WaterSurface",
-		Vector3.new(POND_HALF * 2 + 1, 0.3, POND_HALF * 2 + 1),
-		CFrame.new(center.X, -1.2, center.Z),
+		"WaterTop",
+		Vector3.new(BASE_WATER_SIZE, 0.3, BASE_WATER_SIZE),
+		CFrame.new(center.X, WATER_TOP_Y + 0.25, center.Z),
 		COLOR.Pond,
 		{
 			Transparency = 0.6,
@@ -1561,12 +1644,47 @@ for plot, center in pondCenters do
 			CastShadow = false,
 		}
 	)
+	part(
+		pond,
+		"Floor",
+		Vector3.new(BASE_WATER_SIZE + 2, 1, BASE_WATER_SIZE + 2),
+		CFrame.new(center.X, baseFloorTopY - 0.5, center.Z),
+		COLOR.StoneDark,
+		WATER_PROPS
+	)
+
+	-- The shelf round a small pond: four blocks from below the deepest floor up to just under
+	-- the lid, from the water's edge to BANK_TUCK under the rim. Their inner faces are the
+	-- small pond's walls; at the top tier they shrink to the lip between water and rim.
+	local outer = holeHalf + BANK_TUCK
+	local inner = BASE_WATER_SIZE / 2
+	local bankHeight = BANK_TOP_Y - bankBottomY
+	local bankY = (BANK_TOP_Y + bankBottomY) / 2
+	local BANK_PROPS = { CanCollide = false, CanQuery = false, CanTouch = false }
+	for _, spec in
+		{
+			{ "BankN", Vector3.new(outer * 2, bankHeight, outer - inner), Vector3.new(0, 0, -(outer + inner) / 2) },
+			{ "BankS", Vector3.new(outer * 2, bankHeight, outer - inner), Vector3.new(0, 0, (outer + inner) / 2) },
+			{ "BankE", Vector3.new(outer - inner, bankHeight, inner * 2), Vector3.new((outer + inner) / 2, 0, 0) },
+			{ "BankW", Vector3.new(outer - inner, bankHeight, inner * 2), Vector3.new(-(outer + inner) / 2, 0, 0) },
+		}
+	do
+		local offset = spec[3]
+		part(
+			pond,
+			spec[1],
+			spec[2],
+			CFrame.new(center.X + offset.X, bankY, center.Z + offset.Z),
+			COLOR.Bank,
+			BANK_PROPS
+		)
+	end
 
 	-- Invisible lid so nobody falls into a pond they can't climb out of.
 	part(
 		pond,
 		"Cover",
-		Vector3.new(POND_HALF * 2 + 1, 0.5, POND_HALF * 2 + 1),
+		Vector3.new(holeHalf * 2 + 1, 0.5, holeHalf * 2 + 1),
 		CFrame.new(center.X, -0.25, center.Z),
 		COLOR.Pond,
 		{
@@ -1576,8 +1694,11 @@ for plot, center in pondCenters do
 		}
 	)
 
-	-- Claimable gate + signpost where the hub boardwalk arrives.
-	local gate = center + toHub * (POND_RIM + 1)
+	-- Claimable gate + signpost where the hub boardwalk arrives: just past the rim, or, where
+	-- a corner pond reaches the circulation loop, at the loop's outer edge (posts on the grass
+	-- either side of the corner, the sign over it).
+	local gateDistance = math.min(rimExit(center) + 1, center.Magnitude - (LOOP_RADIUS + PATH_WIDTH / 2 + 1.5))
+	local gate = center + toHub * gateDistance
 	local facing = CFrame.lookAt(gate, gate + toHub) -- local -Z points at the hub
 	for _, sign in { -1, 1 } do
 		part(

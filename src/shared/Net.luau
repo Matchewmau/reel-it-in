@@ -45,7 +45,9 @@ Net.Functions = {
 	"ResetLine",
 	"Equip",
 	-- HUD plan step 4 (FishingService): (biome: string, baitId: string?) -> { ok, biome, baitId,
-	--   weather, odds: { [Rarity]: pct }, baseOdds: { [Rarity]: pct }, species: { [Rarity]: { speciesId } },
+	--   weather, odds: { [Rarity]: pct }, baseOdds: { [Rarity]: pct }, species: { [Rarity]: { { id?, known, pct } } }
+	--   (per-species chance; id omitted for a species the player has not caught, undiscovered ones weigh
+	--   Creatures.Discovery.UndiscoveredWeight within their tier),
 	--   modifiers: { { label, value } } } read-only catch odds from the cast's own roll context
 	--   (FishingService.BuildRollContext). baitId omitted = equipped bait, "" = bare hook. Refusals
 	--   carry `reason` "BiomeLocked" / "BaitMismatch" like Cast. One call per second.

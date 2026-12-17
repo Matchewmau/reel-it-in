@@ -881,7 +881,9 @@ end
 
 -- Rarity ------------------------------------------------------------------------------------
 -- Rarity owns the frame: rim colour, a tinted gradient, pips (one per tier) and, for Mythic,
--- a moving prismatic rim. Colour never carries rarity alone (pips + names do too).
+-- a moving prismatic rim; for Secret, a moving monochrome scanline rim (a rainbow reads as a
+-- mutation in the genre, so the tier above Mythic gets a different motion and palette, not a
+-- brighter rainbow). Colour never carries rarity alone (pips + names do too).
 
 function Kit.RarityColor(rarity: Rarity): Color3
 	return Rarities.Get(rarity).color
@@ -891,7 +893,9 @@ function Kit.RarityTier(rarity: Rarity): number
 	return table.find(Rarities.Order, rarity) or 1
 end
 
-local prismaticRims: { [UIGradient]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+-- Animated rims by kind: "Prismatic" (Mythic) rotates, "Secret" sweeps a scanline across.
+type RimKind = "Prismatic" | "Secret"
+local prismaticRims: { [UIGradient]: RimKind } = setmetatable({}, { __mode = "k" }) :: any
 local prismaticConnection: RBXScriptConnection? = nil
 
 local PRISMATIC = ColorSequence.new({
@@ -903,6 +907,22 @@ local PRISMATIC = ColorSequence.new({
 })
 -- The Mythic rainbow, for anything that should match the rim (confetti, the bite mark).
 Kit.Prismatic = PRISMATIC
+
+-- The Secret scanline: spectral aquamarine with one hard-edged white band and a dark Ink
+-- seam (the "glitch"), swept left to right once per SECRET_SWEEP_SECONDS. Monochrome on
+-- purpose (see the Rarity header); a smooth sweep, never a flash.
+local SECRET_TEAL = Color3.fromRGB(30, 236, 190) -- = Rarities.Info.Secret.color
+local SECRET_SCANLINE = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, SECRET_TEAL),
+	ColorSequenceKeypoint.new(0.4, SECRET_TEAL),
+	ColorSequenceKeypoint.new(0.44, Color3.fromRGB(10, 24, 36)),
+	ColorSequenceKeypoint.new(0.46, Color3.new(1, 1, 1)),
+	ColorSequenceKeypoint.new(0.56, Color3.new(1, 1, 1)),
+	ColorSequenceKeypoint.new(0.6, SECRET_TEAL),
+	ColorSequenceKeypoint.new(1, SECRET_TEAL),
+})
+Kit.SecretRim = SECRET_SCANLINE
+local SECRET_SWEEP_SECONDS = 2.5 -- one pass per 2.5 s (0.4 Hz), the title sweeps' pace
 
 -- True when the stroke's frame and every GuiObject above it are visible and its ScreenGui
 -- is enabled; hidden Mythic rims (a closed panel) are not rotated.
@@ -921,21 +941,27 @@ local function rimOnScreen(gradient: UIGradient): boolean
 	return false
 end
 
-local function trackPrismatic(gradient: UIGradient)
-	prismaticRims[gradient] = true
+local function trackPrismatic(gradient: UIGradient, kind: RimKind?)
+	prismaticRims[gradient] = kind or "Prismatic"
 	if prismaticConnection then
 		return
 	end
-	-- One connection drives every Mythic rim; it rotates the gradient, never rewrites it.
+	-- One connection drives every Mythic and Secret rim; it moves the gradient, never rewrites it.
 	prismaticConnection = game:GetService("RunService").Heartbeat:Connect(function(dt: number)
 		if Kit.ReducedMotion() then
 			return
 		end
 		local any = false
-		for rimGradient in prismaticRims do
+		for rimGradient, rimKind in prismaticRims do
 			if rimGradient.Parent then
 				if rimOnScreen(rimGradient) then
-					rimGradient.Rotation = (rimGradient.Rotation + dt * 90) % 360
+					if rimKind == "Secret" then
+						-- Offset runs -1 -> 1 so the band enters and leaves the rim fully.
+						local x = rimGradient.Offset.X + dt * 2 / SECRET_SWEEP_SECONDS
+						rimGradient.Offset = Vector2.new(if x > 1 then x - 2 else x, 0)
+					else
+						rimGradient.Rotation = (rimGradient.Rotation + dt * 90) % 360
+					end
 				end
 				any = true
 			else
@@ -1026,18 +1052,22 @@ function Kit.RarityFrame(frame: GuiObject, rarity: Rarity, options: RarityFrameO
 	end
 	local rimStroke = rim :: UIStroke
 	rimStroke.Thickness = if tier >= 5 then Tokens.Stroke.Rim + 0.5 else Tokens.Stroke.Rim
-	rimStroke.Color = if rarity == "Mythic" then Color3.new(1, 1, 1) else color
+	local animated = rarity == "Mythic" or rarity == "Secret"
+	rimStroke.Color = if animated then Color3.new(1, 1, 1) else color
 
 	local prismatic = rimStroke:FindFirstChild("Prismatic")
-	if rarity == "Mythic" then
+	if animated then
 		if not (prismatic and prismatic:IsA("UIGradient")) then
 			local created = Instance.new("UIGradient")
 			created.Name = "Prismatic"
-			created.Color = PRISMATIC
 			created.Parent = rimStroke
 			prismatic = created
 		end
-		trackPrismatic(prismatic :: UIGradient)
+		local rimGradient = prismatic :: UIGradient
+		rimGradient.Color = if rarity == "Secret" then SECRET_SCANLINE else PRISMATIC
+		rimGradient.Rotation = 0
+		rimGradient.Offset = Vector2.zero
+		trackPrismatic(rimGradient, if rarity == "Secret" then "Secret" else "Prismatic")
 	elseif prismatic then
 		prismatic:Destroy()
 	end

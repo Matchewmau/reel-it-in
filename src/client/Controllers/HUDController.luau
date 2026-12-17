@@ -395,25 +395,30 @@ end
 
 -- Text helpers ------------------------------------------------------------------------
 
--- A creature's name, rarity colour, rarity, and its tag pill text: only the Colossal and
--- mutation tags ("Colossal · Golden", "Storm-Charged"), nil for a Normal non-Colossal. The
--- rarity goes in the row's `rarity` field (the panel draws its own rarity pill and pips), so
--- one pill never mixes rarity and mutation.
+-- A creature's name, rarity colour, rarity, and its tag pill text. Stacking (2026-12-18): the
+-- name carries every mutation as a prefix ("Golden Albino Spotted Koi") and the panel draws one
+-- mutation icon each, so the tag is the Colossal mark and, for a stack, the combined value
+-- ("Colossal · x3.75"); nil for a plain fish. The rarity goes in the row's `rarity` field (the
+-- panel draws its own rarity pill), so one pill never mixes rarity and mutation.
 local function creatureTitle(creature: CreatureInstance): (string, Color3, Rarity?, string?)
 	local species = Creatures.Get(creature.speciesId)
 	if not species then
 		return "Unknown", Color.Foam, nil, nil
 	end
+	local mutations = Mutations.ListOf(creature)
 	local tags: { string } = {}
 	if creature.colossal then
 		table.insert(tags, "Colossal")
 	end
-	if creature.mutation ~= "Normal" then
-		table.insert(tags, Mutations.Get(creature.mutation).name)
+	if #mutations > 1 then
+		table.insert(tags, `x{Format.Multiplier(Mutations.CombinedMultiplier(mutations))}`)
 	end
 	local rarity: Rarity = species.rarity
 	local rarityInfo = Rarities.Get(rarity)
-	return species.name, rarityInfo.color, rarity, if #tags > 0 then table.concat(tags, " · ") else nil
+	return Mutations.WithPrefix(mutations, species.name),
+		rarityInfo.color,
+		rarity,
+		if #tags > 0 then table.concat(tags, " · ") else nil
 end
 
 -- "1.14M Gold" on buttons and labels: a bare "1.14Mg" reads as megagrams.
@@ -530,7 +535,7 @@ local function matchesBackpackFilter(creature: CreatureInstance, filterMode: Fil
 		return true
 	end
 	if filterMode == "Mutated" then
-		return creature.mutation ~= "Normal"
+		return #Mutations.ListOf(creature) > 0
 	end
 	local species = Creatures.Get(creature.speciesId)
 	if not species then
@@ -563,9 +568,8 @@ local function matchesBackpackSearch(creature: CreatureInstance, query: string):
 			return true
 		end
 	end
-	if creature.mutation ~= "Normal" then
-		local mutDef = Mutations.Get(creature.mutation)
-		if string.find(string.lower(mutDef.name), needle, 1, true) then
+	for _, id: MutationId in Mutations.ListOf(creature) do
+		if string.find(string.lower(Mutations.Get(id).name), needle, 1, true) then
 			return true
 		end
 	end
@@ -587,7 +591,7 @@ local function sortKeyForCreature(creature: CreatureInstance, sortMode: SortMode
 		local species = Creatures.Get(creature.speciesId)
 		return if species then Rarities.Get(species.rarity).order else 0
 	elseif sortMode == "Mutation" then
-		return Mutations.GetMultiplier(creature.mutation)
+		return Mutations.CombinedMultiplier(Mutations.ListOf(creature))
 	end
 	return Creatures.BaseIncome(creature)
 end
@@ -721,7 +725,12 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 			rarity = rarity,
 			color = color,
 			subtitle = `{Format.Weight(creature.weight)} · {Format.Rate(fishIncome)}`,
-			preview = { kind = "Creature", id = creature.speciesId, mutation = creature.mutation },
+			preview = {
+				kind = "Creature",
+				id = creature.speciesId,
+				mutation = creature.mutation,
+				mutations = Mutations.ListOf(creature),
+			},
 			buttons = if keepsake
 				then {
 					{
@@ -1318,7 +1327,12 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 				title = `Slot {slot} • {title}`,
 				quality = quality,
 				rarity = rarity,
-				preview = { kind = "Creature", id = creature.speciesId, mutation = creature.mutation },
+				preview = {
+					kind = "Creature",
+					id = creature.speciesId,
+					mutation = creature.mutation,
+					mutations = Mutations.ListOf(creature),
+				},
 				color = color,
 				subtitle = `Weight: {Format.Weight(creature.weight)} • Gain: {Format.Rate(
 					snapshot.incomePerSlot[slotKey] or 0
@@ -1723,6 +1737,14 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 			table.insert(parts, `"{titleDef.name}" title`)
 		end
 		local capstone = msId == "CompleteAll"
+		-- SecretKeeper (2026-12-18): a luck milestone of its own. Secret species count toward no
+		-- other milestone or the capstone (IndexRewards: Rarities.CountsForCompletion), so the
+		-- card says so and wears a SECRET mark instead of reading like a roster goal.
+		local msDef = IndexRewards.Get(msId)
+		local secretMilestone = ms.secret == true or (msDef ~= nil and msDef.secret == true)
+		local secretNote = if secretMilestone
+			then "\nSecrets are a bonus: they don't count toward the other milestones or the capstone."
+			else ""
 
 		local buttons: { RowButton }? = nil
 		if ready and msId ~= "" then
@@ -1749,7 +1771,11 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 				then "CLAIMED ✓"
 				elseif ready then "READY TO CLAIM!"
 				else `{math.min(progress, goal)}/{goal}`,
-			highlight = if ready then "★ READY!" elseif capstone and not claimed then "CAPSTONE" else nil,
+			highlight = if ready
+				then "★ READY!"
+				elseif capstone and not claimed then "CAPSTONE"
+				elseif secretMilestone and not claimed then "SECRET"
+				else nil,
 			color = if ready
 				then Color.Sun
 				elseif claimed then Color.Kelp
@@ -1764,7 +1790,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 					label = `{math.min(progress, goal)} / {goal}`,
 					color = if ready then Color.Sun else Color.Kelp,
 				},
-			subtitle = `{tostring(ms.description or "")}\nReward: {table.concat(parts, " · ")}`,
+			subtitle = `{tostring(ms.description or "")}\nReward: {table.concat(parts, " · ")}{secretNote}`,
 			buttons = buttons,
 		})
 	end

@@ -197,8 +197,9 @@ end
 local function onSpectacle(data: { [string]: any })
 	local catcher = if type(data.userId) == "number" then Players:GetPlayerByUserId(data.userId) else nil
 	local root = rootOf(catcher)
-	-- Colossal owns the gold display treatment (Brass), a Mythic keeps its own colour.
-	local color = if data.colossal == true and data.rarity ~= "Mythic" then C.Brass else rarityColor(data.rarity)
+	-- Colossal owns the gold display treatment (Brass), a Mythic or Secret keeps its own colour.
+	local keepsTier = data.rarity == "Mythic" or data.rarity == "Secret"
+	local color = if data.colossal == true and not keepsTier then C.Brass else rarityColor(data.rarity)
 	local radius = if type(data.radius) == "number" then data.radius else Social.RideAlong.Radius
 	if root and not Lod.LowVfx() then
 		drawRideAlongRing(root.Position, radius, color)

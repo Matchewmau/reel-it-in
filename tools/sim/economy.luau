@@ -121,31 +121,192 @@ for _, power in { 1.0, 1.4, 2.2 } do
 	end
 end
 check("ModelScale(4.0) = 4^0.65", near(Creatures.ModelScale(4), 4 ^ 0.65, 1e-6))
+-- Colossal size jump (report "Colossals need a size jump"): x ColossalScaleBoost from the
+-- Colossal range up, judged from the ratio when no flag is passed; never below it.
+do
+	local boost = Creatures.Weight.ColossalScaleBoost
+	check(
+		string.format("Colossal 7x draws at %.2f (7^0.65 x %.2f)", Creatures.ModelScale(7), boost),
+		near(Creatures.ModelScale(7), 7 ^ 0.65 * boost, 1e-6) and near(Creatures.ModelScale(7), 4.78, 0.01)
+	)
+	check(
+		string.format("Colossal 12x draws at %.2f", Creatures.ModelScale(12)),
+		near(Creatures.ModelScale(12), 6.79, 0.01)
+	)
+	check(
+		"the 6x non-Colossal cap draws unboosted (3.20), and an explicit flag wins",
+		near(Creatures.ModelScale(6), 6 ^ 0.65, 1e-6)
+			and near(Creatures.ModelScale(6, true), 6 ^ 0.65 * boost, 1e-6)
+			and near(Creatures.ModelScale(7, false), 7 ^ 0.65, 1e-6)
+	)
+	check("ModelScale never shrinks a Colossal below the 6x cap", Creatures.ModelScale(7) > Creatures.ModelScale(6))
+end
 
 -- 3. Mutations --------------------------------------------------------------------------
 
-print("\n== Mutation rates (starter rod) ==")
+-- Stacking (2026-12-18): RollAll rolls every mutation independently; CombinedMultiplier
+-- values the set (best colour variant outside, the rest add m - 1 inside one bracket).
+print("\n== Mutation stacking: CombinedMultiplier ==")
+do
+	local allOk = true
+	for _, id in Mutations.RollOrder do
+		if not near(Mutations.CombinedMultiplier({ id }), Mutations.GetMultiplier(id), 1e-9) then
+			allOk = false
+		end
+	end
+	check("one mutation alone pays exactly its own multiplier", allOk)
+	check("no mutation = x1", Mutations.CombinedMultiplier({}) == 1)
+	check(
+		"Golden + Void-Touched = 2.5 x 10 = 25",
+		near(Mutations.CombinedMultiplier({ "Golden", "VoidTouched" }), 25, 1e-9),
+		tostring(Mutations.CombinedMultiplier({ "Golden", "VoidTouched" }))
+	)
+	check(
+		"Golden + Albino = 3.75 (the higher variant multiplies, the other joins the bracket)",
+		near(Mutations.CombinedMultiplier({ "Albino", "Golden" }), 3.75, 1e-9)
+	)
+	local full = Mutations.CombinedMultiplier(Mutations.RollOrder)
+	check("all five = 2.5 x 18.5 = 46.25 (pure product would be 900)", near(full, 46.25, 1e-9), tostring(full))
+	-- The documented ceiling: no subset of today's mutations is worth more than all five.
+	local maxSubset = 0
+	local order = Mutations.RollOrder
+	for mask = 1, 2 ^ #order - 1 do
+		local list = {}
+		for bit = 1, #order do
+			if (mask // 2 ^ (bit - 1)) % 2 == 1 then
+				table.insert(list, order[bit])
+			end
+		end
+		maxSubset = math.max(maxSubset, Mutations.CombinedMultiplier(list))
+	end
+	check("no stack beats the all-five ceiling of x46.25", near(maxSubset, 46.25, 1e-9), tostring(maxSubset))
+	check(
+		"duplicates, Normal and order don't change the value",
+		near(Mutations.CombinedMultiplier({ "VoidTouched", "Golden", "Golden", "Normal" }), 25, 1e-9)
+	)
+	local legacy =
+		{ uid = "x", speciesId = "AlligatorGar", weight = 30, mutation = "Golden", colossal = false, caughtAt = 0 }
+	local stacked = table.clone(legacy)
+	stacked.mutations = { "Golden" }
+	check(
+		"a save from before stacking (no `mutations`) earns what it did",
+		near(Creatures.BaseIncome(legacy), Creatures.BaseIncome(stacked), 1e-9)
+			and near(Creatures.BaseIncome(legacy), 36 * 2.5, 1e-9)
+	)
+	check(
+		'ParseList refuses a typo and reads "Golden+VoidTouched"',
+		Mutations.ParseList("Golden+Voidtouched") == nil
+			and #(Mutations.ParseList("Golden+VoidTouched") or {}) == 2
+			and Mutations.ParseList("VoidTouched+Golden")[1] == "VoidTouched"
+	)
+	check(
+		"HeldMutations attribute round-trips rarest first",
+		Mutations.ToAttribute({ "Albino", "VoidTouched" }) == "VoidTouched,Albino"
+			and #Mutations.FromAttribute("VoidTouched,Albino,Bogus") == 2
+	)
+end
+
+print("\n== Mutation rates (starter rod, RollAll) ==")
 for _, scenario in
 	{
 		{ name = "clear day", ctx = { mutationBonus = 0, isNight = false, weather = "Clear" } },
 		{ name = "storm night", ctx = { mutationBonus = 0, isNight = true, weather = "Storm" } },
+		{
+			name = "storm night, Void unlocked, +60% x +50% (Chronos + Mythic bait)",
+			ctx = {
+				mutationBonus = Mutations.CombineBonus(0.6, 0.5, 1),
+				isNight = true,
+				weather = "Storm",
+				unlocked = { VoidTouched = true },
+			},
+		},
 	}
 do
 	local counts = {}
+	local stackSizes = {}
 	for _ = 1, N do
-		local id = Mutations.Roll(rng, scenario.ctx)
-		counts[id] = (counts[id] or 0) + 1
+		local list = Mutations.RollAll(rng, scenario.ctx)
+		for _, id in list do
+			counts[id] = (counts[id] or 0) + 1
+		end
+		stackSizes[#list] = (stackSizes[#list] or 0) + 1
 	end
 	local parts = {}
-	for _, id in { "Normal", "Albino", "Golden", "Bioluminescent", "StormCharged", "VoidTouched" } do
-		table.insert(parts, string.format("%s %.2f%%", id, (counts[id] or 0) / N * 100))
+	local freqOk = true
+	local worst = ""
+	for _, id in Mutations.RollOrder do
+		local freq = (counts[id] or 0) / N
+		local p = Mutations.GetChance(id, scenario.ctx)
+		-- Independent rolls: each mutation's frequency is its own GetChance (5 sigma + slack).
+		local tolerance = 5 * math.sqrt(p * (1 - p) / N) + 1e-4
+		if not near(freq, p, tolerance) then
+			freqOk = false
+			worst ..= string.format(" %s %.4f vs %.4f", id, freq, p)
+		end
+		table.insert(parts, string.format("%s %.2f%%", id, freq * 100))
 	end
 	print(`  {scenario.name}: ` .. table.concat(parts, " | "))
+	print(
+		string.format(
+			"    stack sizes: 0 = %.2f%% | 1 = %.2f%% | 2 = %.3f%% | 3+ = %.4f%%",
+			(stackSizes[0] or 0) / N * 100,
+			(stackSizes[1] or 0) / N * 100,
+			(stackSizes[2] or 0) / N * 100,
+			((stackSizes[3] or 0) + (stackSizes[4] or 0) + (stackSizes[5] or 0)) / N * 100
+		)
+	)
+	check(`{scenario.name}: every mutation's frequency equals GetChance`, freqOk, worst)
 	if scenario.name == "clear day" then
 		check("Albino ~8% and Golden ~3% by day", near((counts.Albino or 0) / N, 0.08, 0.004))
 		check("no Void-Touched without an unlock", (counts.VoidTouched or 0) == 0)
 		check("no Storm-Charged in clear weather", (counts.StormCharged or 0) == 0)
 	end
+end
+
+-- Expected income multiplier per catch (starter rod, by day): stacking vs the old single roll
+-- (first success rarest first, i.e. Mutations.Roll's old behaviour = Primary of RollAll).
+-- Weighted by the real weather time shares; a Storm stacks Storm-Charged on top of its 2.5x
+-- colour-mutation odds, so it moves most. Bound: the time-weighted lift stays under 5% (the
+-- report's estimate for a clear day is +0.3%), so stacking is a tail feature, not a raise.
+print("\n== Expected mutation income multiplier per catch (starter rod, day) ==")
+do
+	local shares = Weather.TimeShares()
+	local weightedStacked, weightedSingle = 0, 0
+	for _, weather in { "Clear", "Rain", "Storm" } do
+		local ctx = { mutationBonus = 0, isNight = false, weather = weather }
+		local stackedSum, singleSum = 0, 0
+		for _ = 1, N do
+			local list = Mutations.RollAll(rng, ctx)
+			stackedSum += Mutations.CombinedMultiplier(list)
+			singleSum += Mutations.GetMultiplier(Mutations.Primary(list))
+		end
+		local stacked, single = stackedSum / N, singleSum / N
+		weightedStacked += stacked * (shares[weather] or 0)
+		weightedSingle += single * (shares[weather] or 0)
+		print(
+			string.format(
+				"  %-5s stacked x%.4f | single (pre-stacking) x%.4f | change %+.2f%%",
+				weather,
+				stacked,
+				single,
+				(stacked / single - 1) * 100
+			)
+		)
+		check(`{weather}: stacking never lowers the average catch`, stacked >= single)
+	end
+	print(
+		string.format(
+			"  time-weighted: stacked x%.4f | single x%.4f | change %+.2f%%",
+			weightedStacked,
+			weightedSingle,
+			(weightedStacked / weightedSingle - 1) * 100
+		)
+	)
+	check(
+		"time-weighted stacking lift under 5%",
+		weightedStacked / weightedSingle < 1.05,
+		string.format("(x%.4f)", weightedStacked / weightedSingle)
+	)
 end
 
 -- 4. Pond income + auras ------------------------------------------------------------------
@@ -915,7 +1076,7 @@ end
 
 print("\n== Fish Index rewards config ==")
 do
-	check("IndexRewards has 8 milestones (7 run-1 + Grotto Keeper)", #IndexRewards.Milestones == 8)
+	check("IndexRewards has 9 milestones (7 run-1 + Grotto Keeper + Secret Keeper)", #IndexRewards.Milestones == 9)
 	local milestonesOk = true
 	local totalLuck = 0
 	local seenIds: { [string]: boolean } = {}
@@ -942,12 +1103,27 @@ do
 	)
 
 	-- The Basin Bestiary counts the two starting waters, so a run-1 player can finish it
-	-- (the Ember Grotto opens after a Tide Reset and have their own milestone).
+	-- (the Ember Grotto opens after a Tide Reset and have their own milestone). Secret
+	-- species (about 1 in 5,000 casts) count toward none of the roster goals: they have
+	-- their own milestone, Secret Keeper (2026-12-18).
 	local all12 = IndexRewards.Get("CompleteAll")
-	local startingSpecies = 0
+	local startingSpecies, thermalSpecies, startingSecrets = 0, 0, 0
+	local everySecret: { [string]: boolean } = {}
+	local everyNonSecret: { [string]: boolean } = {}
 	for _, species in Creatures.List do
-		if species.biome ~= "Thermal" then
-			startingSpecies += 1
+		local secret = not Rarities.CountsForCompletion(species.rarity)
+		if secret then
+			everySecret[species.id] = true
+			if species.biome ~= "Thermal" then
+				startingSecrets += 1
+			end
+		else
+			everyNonSecret[species.id] = true
+			if species.biome == "Thermal" then
+				thermalSpecies += 1
+			else
+				startingSpecies += 1
+			end
 		end
 	end
 	check(
@@ -958,21 +1134,49 @@ do
 			and all12.reward.freeRodPull == true
 	)
 	local thermal = IndexRewards.Get("ThermalMaster")
-	local thermalSpecies = #Creatures.List - startingSpecies
 	check(
-		"ThermalMaster requires every Thermal species",
-		thermal ~= nil and thermalSpecies == 6 and thermal.goal == thermalSpecies
+		"ThermalMaster requires every Thermal species (Secret aside)",
+		thermal ~= nil and thermalSpecies == 6 and thermal.goal == thermalSpecies,
+		`({thermalSpecies} Thermal species)`
+	)
+	-- Secret Keeper: both starting-water Secrets, nothing else; Secrets never complete the rest.
+	local secretKeeper = IndexRewards.Get("SecretKeeper")
+	local secretsDone, nonSecretProgress, allButSecrets, onlySecretsProgress = false, 1, false, 1
+	if secretKeeper and all12 then
+		secretsDone = select(3, IndexRewards.GetProgress(secretKeeper, everySecret))
+		nonSecretProgress = IndexRewards.GetProgress(secretKeeper, everyNonSecret)
+		allButSecrets = select(3, IndexRewards.GetProgress(all12, everyNonSecret))
+		onlySecretsProgress = IndexRewards.GetProgress(all12, everySecret)
+	end
+	check(
+		"Secret Keeper needs both starting-water Secrets and pays no Luck",
+		secretKeeper ~= nil
+			and startingSecrets == 2
+			and secretKeeper.goal == startingSecrets
+			and secretKeeper.reward.luckBonus == 0
+			and secretsDone
+			and nonSecretProgress == 0,
+		`({startingSecrets} starting Secrets)`
+	)
+	check(
+		"Secrets are out of every roster goal: CompleteAll completes without them and ignores them",
+		allButSecrets == true and onlySecretsProgress == 0
 	)
 
 	-- Goals follow the roster (plan 3.2): nothing in IndexRewards names a species count.
 	local freshOnly: { [string]: boolean } = {}
 	local freshCount, saltCount = 0, 0
 	for _, species in Creatures.List do
+		-- A Freshwater Secret is in the map too: it must not count toward the water Master.
 		if species.biome == "Freshwater" then
 			freshOnly[species.id] = true
-			freshCount += 1
-		elseif species.biome == "Saltwater" then
-			saltCount += 1
+		end
+		if Rarities.CountsForCompletion(species.rarity) then
+			if species.biome == "Freshwater" then
+				freshCount += 1
+			elseif species.biome == "Saltwater" then
+				saltCount += 1
+			end
 		end
 	end
 	local fProg, fGoal, fDone = IndexRewards.GetProgress(IndexRewards.Get("FreshwaterMaster"), freshOnly)
@@ -1040,7 +1244,12 @@ do
 		end
 	end
 	check("all Index Roe <= 8 (one-off, under a day of Merchant supply)", allRoe <= 8, `{allRoe} Roe`)
-	-- First-catch bonus over the starting roster stays under the capstone's Gold time.
+	check(
+		"the Secret Keeper title sits below the Prismatic capstones (tier 6)",
+		Titles.ForMilestone("SecretKeeper") ~= nil and (Titles.ForMilestone("SecretKeeper") :: any).tier == 6
+	)
+	-- First-catch bonus over the starting roster (the two Secrets included) stays under the
+	-- capstone's Gold time.
 	local firstCatchSeconds = 0
 	for _, species in Creatures.List do
 		if species.biome ~= "Thermal" then
@@ -1053,6 +1262,15 @@ do
 		completeAll ~= nil and firstCatchSeconds < completeAll.reward.incomeSeconds,
 		`({firstCatchSeconds} s vs {if completeAll then completeAll.reward.incomeSeconds else 0} s)`
 	)
+	local firstCatchOrdered = true
+	for index = 2, #Rarities.Order do
+		local lower = IndexRewards.FirstCatch[Rarities.Order[index - 1]]
+		local upper = IndexRewards.FirstCatch[Rarities.Order[index]]
+		if not (lower and upper and upper.gold > lower.gold and upper.incomeSeconds > lower.incomeSeconds) then
+			firstCatchOrdered = false
+		end
+	end
+	check("every tier, Secret included, has a first-catch bonus that rises with rarity", firstCatchOrdered)
 	check(
 		"first-catch bonus pays the floor at zero income and scales with income",
 		IndexRewards.FirstCatchGold("Mythic", 0) == IndexRewards.FirstCatch.Mythic.gold
@@ -1224,9 +1442,28 @@ do
 	local lastTitle = MutationIndex.Titles[#MutationIndex.Titles]
 	check("an empty grid has no cells, Luck or title", empty.cells == 0 and empty.luck == 0 and firstTitle == nil)
 	check("an empty grid points at the first title", nextTitle == MutationIndex.Titles[1])
+	-- Secrets fill cells and Colossal marks but have no Luck row and no tier-title credit.
+	local gridSpecies = MutationIndex.GridSpeciesCount
 	check(
-		`a full grid fills {MutationIndex.TotalCells} cells, {speciesCount} Golds and {speciesCount} Colossal marks`,
-		full.cells == MutationIndex.TotalCells and full.atLeast[3] == speciesCount and full.colossal == speciesCount
+		`a full grid fills {MutationIndex.TotalCells} cells, {gridSpecies} Golds (Secrets aside) and {speciesCount} Colossal marks`,
+		full.cells == MutationIndex.TotalCells and full.atLeast[3] == gridSpecies and full.colossal == speciesCount
+	)
+	local secretsOnly: { [string]: any } = {}
+	local secretRows = 0
+	for _, species in Creatures.List do
+		if not Rarities.CountsForCompletion(species.rarity) then
+			secretsOnly[species.id] = fullStats[species.id]
+			secretRows += 1
+		end
+	end
+	local secretGrid = MutationIndex.Summarize(secretsOnly)
+	check(
+		`Secret rows earn no grid Luck and no tier-title credit ({secretRows} Secrets)`,
+		secretRows > 0
+			and secretGrid.luck == 0
+			and secretGrid.atLeast[1] == 0
+			and gridSpecies == speciesCount - secretRows
+			and near(full.luck, MutationIndex.GridLuck, 1e-9)
 	)
 	check("a full grid earns the top title", topTitle == lastTitle)
 	local partial = MutationIndex.Summarize({
@@ -1330,13 +1567,19 @@ do
 						break
 					end
 				end
-				local mutation = Mutations.Roll(rng, {
+				-- Stacking: every mutation on a catch fills its own cell (as IndexService does).
+				local mutations = Mutations.RollAll(rng, {
 					mutationBonus = 0,
 					isNight = rng:NextNumber() < nightShare,
 					weather = weather,
 					unlocked = if voidUnlocked then { VoidTouched = true } else nil,
 				})
-				seen[mutation] = true
+				if #mutations == 0 then
+					seen.Normal = true
+				end
+				for _, id in mutations do
+					seen[id] = true
+				end
 			until MutationIndex.GetTierRank(MutationIndex.CountCells(seen)) >= rank or catches >= 100_000
 			table.insert(samples, catches)
 		end
@@ -1591,11 +1834,13 @@ do
 				local rarity = Creatures.RollRarity(rng, { luck = 1 })
 				local species = Creatures.RollSpecies(rng, biome, rarity, Seasons.Anchor + time)
 				local ratio, colossal = Creatures.RollWeightRatio(rng, 1)
+				local mutations = Mutations.RollAll(rng, { mutationBonus = 0, isNight = false, weather = "Clear" })
 				local caught = {
 					uid = "sim",
 					speciesId = species.id,
 					weight = species.baseWeight * ratio,
-					mutation = Mutations.Roll(rng, { mutationBonus = 0, isNight = false, weather = "Clear" }),
+					mutation = Mutations.Primary(mutations),
+					mutations = mutations,
 					colossal = colossal,
 					caughtAt = 0,
 				}
@@ -2007,16 +2252,21 @@ do
 				and report.baseOdds[rarity] == base[rarity] * 100
 			sum += report.odds[rarity]
 			baseSum += report.baseOdds[rarity]
-			local ids = report.species[rarity]
-			speciesOk = speciesOk and #ids > 0
-			for _, id in ids do
-				local species = Creatures.Get(id)
+			local entries = report.species[rarity]
+			speciesOk = speciesOk and #entries > 0
+			local tierSum = 0
+			for _, entry in entries do
+				local species = if entry.id then Creatures.Get(entry.id) else nil
 				speciesOk = speciesOk
+					and entry.known
 					and species ~= nil
 					and species.biome == case.biome
 					and species.rarity == rarity
-					and Seasons.IsInSeason(id, Seasons.Anchor)
+					and Seasons.IsInSeason(species.id, Seasons.Anchor)
+				tierSum += entry.pct
 			end
+			-- No player Index: the uniform split, summing to the tier's odds.
+			speciesOk = speciesOk and near(tierSum, report.odds[rarity], EPSILON)
 			table.insert(parts, string.format("%s %.4f%%", rarity, report.odds[rarity]))
 		end
 		print(`  {case.name}: ` .. table.concat(parts, " | "))
@@ -2060,6 +2310,65 @@ do
 		worst = math.max(worst, math.abs((counts[rarity] or 0) / rolls * 100 - disclosed[rarity]))
 	end
 	check("disclosed catch odds match RollRarity (max error < 0.25 pp)", worst < 0.25, string.format("%.3f", worst))
+
+	-- Discovery weighting (Creatures.Discovery): within a tier, a species the player has not
+	-- caught counts UndiscoveredWeight times one already caught; tier odds are untouched. The
+	-- sheet must disclose exactly the split RollSpecies uses and keep uncaught names hidden.
+	do
+		local weight = Creatures.Discovery.UndiscoveredWeight
+		local biome = "Saltwater"
+		local mythics = Creatures.GetAvailablePool(biome, "Mythic", Seasons.Anchor)
+		local discovered: { [string]: boolean } = { [mythics[1].id] = true }
+		local report = Creatures.GetCatchOddsReport(stormCtx, biome, Seasons.Anchor, discovered)
+		local splitOk, hiddenOk = true, true
+		for _, rarity in Rarities.Order do
+			local pool = Creatures.GetAvailablePool(biome, rarity, Seasons.Anchor)
+			local total = 0
+			for _, def in pool do
+				total += if discovered[def.id] then 1 else weight
+			end
+			local sum = 0
+			for index, entry in report.species[rarity] do
+				local def = pool[index]
+				local expected = report.odds[rarity] * (if discovered[def.id] then 1 else weight) / total
+				splitOk = splitOk and near(entry.pct, expected, EPSILON)
+				hiddenOk = hiddenOk
+					and entry.known == (discovered[def.id] == true)
+					and (entry.id == nil) == not entry.known
+				sum += entry.pct
+			end
+			splitOk = splitOk and near(sum, report.odds[rarity], EPSILON)
+		end
+		check(
+			`discovery: uncaught species weigh x{weight} in the disclosed split, tiers still sum to their odds`,
+			splitOk
+		)
+		check("discovery: the odds sheet names only caught species", hiddenOk)
+		-- The pick draws from that split (Monte Carlo on the Mythic tier, seeded).
+		math.randomseed(20261218)
+		local picks, draws = 0, 200_000
+		for _ = 1, draws do
+			if Creatures.RollSpecies(rng, biome, "Mythic", Seasons.Anchor, discovered).id == mythics[1].id then
+				picks += 1
+			end
+		end
+		local caughtShare = 1 / (1 + weight * (#mythics - 1))
+		check(
+			"discovery: RollSpecies picks a caught Mythic at its disclosed share (max error < 0.5 pp)",
+			math.abs(picks / draws - caughtShare) < 0.005,
+			string.format("%.4f vs %.4f", picks / draws, caughtShare)
+		)
+		-- A full Index (or no Index at all) is the plain uniform pick.
+		local all: { [string]: boolean } = {}
+		for _, def in mythics do
+			all[def.id] = true
+		end
+		local uniform = true
+		for _, entry in Creatures.GetCatchOddsReport(stormCtx, biome, Seasons.Anchor, all).species.Mythic do
+			uniform = uniform and near(entry.pct, report.odds.Mythic / #mythics, EPSILON)
+		end
+		check("discovery: a completed tier is an equal split again", uniform)
+	end
 
 	-- No tier is ever empty across a full season cycle, so RollSpecies never steps a tier
 	-- down and the tier odds are the catch odds in every water.
@@ -2139,7 +2448,9 @@ do
 	-- The two bait rules (2026-12-18): tier perks never fall as rarity rises and every bait carries
 	-- at least its tier's; Rare-or-better bait has its floor one tier below its own rarity.
 	local perksRise, perksApplied, floorRule = true, true, true
-	for index = 2, #Rarities.Order do
+	-- Baits stop at Mythic (no Secret bait), so the ladder walks the tiers that have perks.
+	local baitTiers = Rarities.Get("Mythic").order
+	for index = 2, baitTiers do
 		local lower = Baits.TierPerks[Rarities.Order[index - 1]]
 		local upper = Baits.TierPerks[Rarities.Order[index]]
 		perksRise = perksRise

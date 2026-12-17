@@ -29,7 +29,7 @@ local MARKET_PROP_HEIGHT = 12
 local VENDOR_HUG = 16 -- plaza props and NPCs stay this close to a vendor prompt
 local CLEAR_RADIUS = 7
 local LANE_HALF = 4.5
-local POND_VIEW_RADIUS = 34
+local POND_VIEW_RADIUS = 44 -- v6 ponds (rim half 40); was 34 for the v5 pond
 local POND_VIEW_HEIGHT = 9
 local ABYSS_HOLE = 50
 local ABYSS_PROP_RADIUS = 46
@@ -723,7 +723,7 @@ do
 		ruleD.none(),
 		ruleD.detail()
 	)
-	check("e. nothing taller than 9 studs within 34 studs of a pond centre", ruleE.none(), ruleE.detail())
+	check("e. nothing taller than 9 studs within 44 studs of a pond centre", ruleE.none(), ruleE.detail())
 	check(`land decor rests on y = 0 ({landProps} props)`, restLand.none() and landProps > 0, restLand.detail())
 	check("every prop outside the cliffs and the sky is on the floor or the water", grounded.none(), grounded.detail())
 end

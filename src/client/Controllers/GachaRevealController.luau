@@ -496,10 +496,15 @@ end
 
 -- Every rarity colour in ladder order: Mythic's confetti and inner god-rays use the whole
 -- ladder, the "rainbow" players read as the top tier.
+-- Stops at Mythic: Secret's aquamarine is its own signature, not a band of the rainbow
+-- (and no rod or bait is Secret, so this screen never reveals one).
 local function prismaticPalette(): { Color3 }
 	local palette: { Color3 } = {}
 	for _, tier: Rarity in Rarities.Order do
 		table.insert(palette, Kit.RarityColor(tier))
+		if tier == "Mythic" then
+			break
+		end
 	end
 	return palette
 end

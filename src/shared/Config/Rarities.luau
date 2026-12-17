@@ -28,6 +28,11 @@ export type RarityInfo = {
 	color: Color3,
 	hasAura: boolean,
 	announce: boolean, -- server-wide catch announcement
+	-- Counts toward the completion goals: the Fish Index milestones that share the roster
+	-- (DiscoverHalf / DiscoverMost / CompleteAll / the water Masters) and the Mutation Index
+	-- grid Luck and "all species" titles. False for Secret: a 1-in-5,000 fish must never gate
+	-- the capstone, so Secrets have their own milestone (IndexRewards "SecretKeeper").
+	countsForCompletion: boolean,
 	reel: ReelDifficulty,
 }
 
@@ -43,7 +48,7 @@ Rarities.MaxZoneSize = 0.72 -- cap after rod barSizeBonus and the beginner assis
 -- catches use it up: a player who keeps losing fish keeps the full help.
 -- The bonus adds to the rod's barSizeBonus (not multiplied), and the result is
 -- still capped by MaxZoneSize. Starter rod: Common 0.38 -> 0.57 on catch 1,
--- Mythic 0.20 -> 0.30. MinReelTime (the anti-cheat floor) does not depend on the
+-- Mythic 0.20 -> 0.30, Secret 0.18 -> 0.27. MinReelTime (the anti-cheat floor) does not depend on the
 -- zone, so the assist does not loosen validation.
 Rarities.BeginnerAssist = {
 	Catches = 10, -- lifetime catches the assist covers
@@ -62,7 +67,11 @@ Rarities.BeginnerAssist = {
 -- through Rarities.RefundsLostFishBait.)
 local LOST_FISH_REFUND_MAX_BAIT: Rarity = "Common"
 
-local ORDER: { Rarity } = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic" }
+-- Secret (2026-12-18) sits above Mythic. Leave room after it: Fisch (Divine Secret) and
+-- Fish It (Forgotten) both later added one more tier on top (reports/Mutation stacking and
+-- roster expansion.md). Rods and baits stop at Mythic: code that walks this list must cope
+-- with a tier that has no rod or bait (Rods.RollPull and Baits only use tiers they hold).
+local ORDER: { Rarity } = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret" }
 Rarities.Order = ORDER
 
 Rarities.Info = {
@@ -76,6 +85,7 @@ Rarities.Info = {
 		color = Color3.fromRGB(205, 208, 214),
 		hasAura = false,
 		announce = false,
+		countsForCompletion = true,
 		reel = {
 			zoneSize = 0.38, -- was 0.34
 			fishSpeed = 0.35,
@@ -98,6 +108,7 @@ Rarities.Info = {
 		color = Color3.fromRGB(88, 212, 96), -- was 64,156,255 (blue): UI redesign restores the green-blue-purple-orange ladder
 		hasAura = false,
 		announce = false,
+		countsForCompletion = true,
 		reel = {
 			zoneSize = 0.34, -- was 0.30
 			fishSpeed = 0.5,
@@ -120,6 +131,7 @@ Rarities.Info = {
 		color = Color3.fromRGB(56, 150, 255), -- was 72,214,104 (green): see Uncommon
 		hasAura = false,
 		announce = false,
+		countsForCompletion = true,
 		reel = {
 			zoneSize = 0.30, -- was 0.26
 			fishSpeed = 0.7,
@@ -142,6 +154,7 @@ Rarities.Info = {
 		color = Color3.fromRGB(178, 92, 255),
 		hasAura = true,
 		announce = false,
+		countsForCompletion = true,
 		reel = {
 			zoneSize = 0.26, -- was 0.22
 			fishSpeed = 0.95,
@@ -164,6 +177,7 @@ Rarities.Info = {
 		color = Color3.fromRGB(255, 150, 36), -- was 255,176,46: moved toward orange, away from Gold-currency yellow
 		hasAura = true,
 		announce = true,
+		countsForCompletion = true,
 		reel = {
 			zoneSize = 0.22, -- was 0.18
 			fishSpeed = 1.2,
@@ -186,6 +200,7 @@ Rarities.Info = {
 		color = Color3.fromRGB(255, 70, 170), -- was 255,72,88: red is reserved for alerts (Coral); Mythic is rose-magenta
 		hasAura = true,
 		announce = true,
+		countsForCompletion = true,
 		reel = {
 			-- Boss-style tug-of-war: long fight, punishing drain.
 			zoneSize = 0.20, -- was 0.16
@@ -199,6 +214,43 @@ Rarities.Info = {
 			startProgress = 0.4,
 		},
 	},
+	Secret = {
+		-- One condition-flavoured meme-nod species per water (reports/Mutation stacking and roster
+		-- expansion.md, research_notes/.../roster_secret_meme.md). Fisch and Fish It run Secrets at
+		-- 1 in 10k to 1 in millions, but they are built on fast or AFK casting; Reel It In has a skill
+		-- reel and a MinReelTime floor, so the research suggests dropWeight 0.01-0.03 (1 in 3,300 to
+		-- 1 in 10,000 base casts, 10-30x rarer than Mythic). 0.02 = about 1 in 5,000 base casts, 15x
+		-- rarer than Mythic. [PLACEHOLDER, not sourced: the sims model it, live data must tune it.]
+		id = "Secret",
+		order = 7,
+		dropWeight = 0.02,
+		goldMin = 12000,
+		goldMax = 30000,
+		luckScaling = 1,
+		-- Spectral aquamarine (hue ~167): off every rarity hue, off red (Coral alerts), the Gold
+		-- yellow, Mythic's rose-magenta and its rainbow rim (a rainbow reads as a *mutation* in the
+		-- genre), Bioluminescent's glow cyan (62,234,255), Pearl's prestige cyan and Void-Touched's
+		-- dark violet. The UI adds a monochrome "glitch" scanline rim (Kit.SecretRim) instead of
+		-- Mythic's rotating rainbow; the name and a 7th pip carry the tier too.
+		color = Color3.fromRGB(30, 236, 190),
+		hasAura = true,
+		announce = true,
+		countsForCompletion = false, -- own milestone, never part of CompleteAll (see RarityInfo)
+		reel = {
+			-- One step past Mythic on every axis, as Fisch's Secrets fight harder (research: low
+			-- progress speed). gainRate 0.12 makes MinReelTime 5.0 s (Mythic 4.6 s), so the
+			-- anti-cheat floor and the Perfect window move with it.
+			zoneSize = 0.18,
+			fishSpeed = 1.55,
+			retargetMin = 0.3,
+			retargetMax = 0.8,
+			dashChance = 0.55, -- ReelProfiles.MaxDashChance (0.6) still caps a darting Secret
+			thrash = 0.04,
+			gainRate = 0.12,
+			drainRate = 0.28,
+			startProgress = 0.4,
+		},
+	},
 } :: { [Rarity]: RarityInfo }
 
 -- Use Get("Epic") rather than Info.Epic: the analyzer rejects literal/dot access
@@ -209,6 +261,13 @@ end
 
 function Rarities.IsAtLeast(rarity: Rarity, minimum: Rarity): boolean
 	return Rarities.Info[rarity].order >= Rarities.Info[minimum].order
+end
+
+-- True when species of this rarity count toward the roster-wide completion goals (see
+-- RarityInfo.countsForCompletion).
+function Rarities.CountsForCompletion(rarity: Rarity): boolean
+	local info: RarityInfo? = Rarities.Info[rarity]
+	return info ~= nil and info.countsForCompletion
 end
 
 -- Extra catch-zone width (fraction, added to the rod's barSizeBonus) for a player
@@ -226,7 +285,7 @@ end
 -- player can still unlock any of them by hand (Backpack > Unlock). Only new catches: fish
 -- already in a backpack keep their lock state.
 Rarities.AutoLock = {
-	MinRarity = "Epic" :: Rarity, -- Epic, Legendary, Mythic
+	MinRarity = "Epic" :: Rarity, -- Epic, Legendary, Mythic, Secret
 	Colossal = true, -- every Colossal catch, whatever its rarity
 }
 

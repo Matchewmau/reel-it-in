@@ -100,6 +100,163 @@ PondConfig.SlotCosts = slotCosts
 -- with every other paid item; MaxSlots leaves room for both (+2 each).
 PondConfig.MaxSlots = PondConfig.MaxGoldSlots + 4
 
+-- Pond growth (presentation only) ---------------------------------------------------
+-- Owner request (2026-12-18): "make the pond bigger and deeper for each upgrade". The map
+-- digs every pond hole at its largest size (tools/studio/BuildGreybox v6: Water 70 x 16 x 70,
+-- surface 1.5 studs under the ground) and PondVisualController shows the owner's tier inside
+-- it: a square water body with the same surface, a stone shelf filling the rest of the hole.
+-- Research: reports/Mutation stacking and roster expansion.md ("Deepen ponds on every slot").
+-- The report kept water volume per slot about constant (46 -> 54 studs, 6.5 -> 12 deep); this
+-- grows more because fish are getting bigger (Colossals x1.35) and the old pond was crowded:
+-- volume per slot 4,600 at 3 slots, 5,600 at 5, 8,000 at 8, 6,500 at 12. No gameplay value:
+-- slot count, income and prices are untouched.
+PondConfig.Growth = {
+	BaseFootprint = 46, -- studs (square) at FreeSlots: the v5 pond, so nobody's pond shrinks
+	BaseDepth = 6.5, -- studs at FreeSlots (v5)
+	FullFootprint = 70, -- studs at MaxGoldSlots: the whole dug hole (BuildGreybox WATER_SIZE)
+	FullDepth = 13, -- studs at MaxGoldSlots: +1.3 a slot, double the v5 depth
+	MaxDepth = 16, -- studs at MaxSlots (BuildGreybox WATER_DEPTH): Robux pond passes add
+	-- depth only (+0.75 a slot), so a paid pond is never wider than a Gold one
+	TweenSeconds = 1.2, -- growth animation (research: tycoon build-ins tween 1-1.5 s)
+	SplashSound = "SplashBig", -- Config/Audio event played at the pond when it grows
+	SplashScale = 2.2, -- Effects.Splash scale at the centre of the grown pond
+	RippleCount = 8, -- ripples spaced round the new edge
+	EffectDistance = 220, -- studs from the camera: growth splash / ripples / sound only nearer
+}
+
+-- Footprint (studs, square) and depth of a pond showing `maxSlots` slots. Unclaimed ponds
+-- (maxSlots 0) and anything below FreeSlots show the base tier.
+function PondConfig.GrowthTier(maxSlots: number): (number, number)
+	local growth = PondConfig.Growth
+	local slots = math.clamp(maxSlots, PondConfig.FreeSlots, PondConfig.MaxSlots)
+	local goldSteps = PondConfig.MaxGoldSlots - PondConfig.FreeSlots
+	local gold = math.min(slots - PondConfig.FreeSlots, goldSteps) / goldSteps
+	local footprint = growth.BaseFootprint + (growth.FullFootprint - growth.BaseFootprint) * gold
+	local depth = growth.BaseDepth + (growth.FullDepth - growth.BaseDepth) * gold
+	local paidSteps = PondConfig.MaxSlots - PondConfig.MaxGoldSlots
+	if slots > PondConfig.MaxGoldSlots and paidSteps > 0 then
+		depth = growth.FullDepth + (growth.MaxDepth - growth.FullDepth) * (slots - PondConfig.MaxGoldSlots) / paidSteps
+	end
+	return footprint, depth
+end
+
+-- Pond swimming (presentation only) -------------------------------------------------
+-- Owner report (2026-12-18): "sometimes the fish are stuck in the middle". Uniform random
+-- targets in a box (the "random waypoint" model) pile density in the centre, and the old
+-- length-based inset left big fish a fraction of a stud to move in. Research:
+-- research_notes/Mutation stacking and roster expansion/pond_swimming_growth.md. No game
+-- publishes its fish AI numbers, so these are starting values to tune in a playtest.
+export type SwimHabit = "Bottom" | "Mid" | "Surface"
+PondConfig.Swim = {
+	-- Targets: this share lands on a ring at EdgeRing of the half-extent ("random border
+	-- point", which moves density outward); the rest uniformly in the box.
+	EdgeChance = 0.4,
+	EdgeRing = { 0.7, 0.95 },
+	-- A target must be at least this share of the box's mean width away, or the fish dithers.
+	MinTravel = 0.35,
+	Candidates = 4, -- targets drawn per segment; the one farthest from other fish wins
+	-- Roam box per fish: never smaller than this share of the tier's half-extent (X / Z) ...
+	MinRoamFraction = 0.35,
+	-- ... or this many studs of vertical travel (or this share of the tier depth, if more).
+	MinRoamDepth = 1.5,
+	MinRoamDepthFraction = 0.3,
+	BodyInset = 0.6, -- horizontal inset in fish lengths (half the body plus its turning sweep)
+	EdgeMargin = 0.5, -- studs between a fish's body and a wall, the bed or the surface
+	-- Displayed length cap in the pond (fraction of the tier footprint): a fish always has
+	-- about 3 body lengths of room (aquarium guidance); Colossals may fill half the pond.
+	-- The true size still shows in hand, on the catch card and in every menu.
+	LengthCap = 1 / 3,
+	ColossalLengthCap = 1 / 2,
+	-- ... and the drawn height (measured from the built model, so an upright fish such as the
+	-- Aura Farmer counts its real height) at most this share of the tier depth, which leaves
+	-- every fish at least ~40% of the depth to rise and dive in.
+	MaxHeightFraction = 0.55,
+	-- Path shape. Handles: the Bezier handle as a share of the segment length (wider for the
+	-- manta's banking glide). EaseMix: share of smoothstep in each segment's timing (1 = a
+	-- full stop at every waypoint, 0 = constant speed); 0.5 keeps a gentle surge without the
+	-- stop-start of the old full ease. TurnRate: how fast the body swings to its new heading
+	-- (1/s, exponential), so a short handle at a wall never snaps the fish round.
+	HandleScale = 0.35,
+	MantaHandleScale = 0.48,
+	EaseMix = 0.5,
+	TurnRate = 5,
+	-- Speed: small fish dart, giants cruise (studs/s = SpeedScale / sqrt(length), clamped),
+	-- then a fixed +/- FishJitter per fish and a fresh +/- SegmentJitter per segment.
+	SpeedScale = 7,
+	SpeedMin = 1.6,
+	SpeedMax = 6.5,
+	FishJitter = 0.15,
+	SegmentJitter = 0.25,
+	-- Idle: after this share of arrivals a short hover and turn (drift studs, seconds) with a
+	-- slow tail. 15-25% is the research's guess; pauses at edge-biased targets keep the
+	-- density off the centre.
+	IdleChance = 0.2,
+	IdleDrift = { 0.4, 1.4 },
+	IdleSeconds = { 0.7, 1.8 },
+	IdleIntensity = 0.45,
+	-- Preferred depth, as a range of the fish's own vertical roam (0 = bed, 1 = surface).
+	DepthBands = {
+		Bottom = { 0, 0.3 },
+		Mid = { 0.2, 0.8 },
+		Surface = { 0.65, 1 },
+	} :: { [SwimHabit]: { number } },
+	-- Habit by species id: the first rule whose word is in the lower-cased id wins, else Mid.
+	-- Words, not ids, so a new "...Crab" or "...Eel" swims right without an entry here.
+	HabitRules = {
+		{ "crab", "Bottom" },
+		{ "crayfish", "Bottom" },
+		{ "shrimp", "Bottom" },
+		{ "isopod", "Bottom" },
+		{ "sculpin", "Bottom" },
+		{ "loach", "Bottom" },
+		{ "bullhead", "Bottom" },
+		{ "catfish", "Bottom" },
+		{ "sturgeon", "Bottom" },
+		{ "angler", "Bottom" },
+		{ "scorchsole", "Bottom" },
+		{ "hydra", "Bottom" },
+		{ "moray", "Bottom" },
+		{ "goby", "Bottom" },
+		{ "octopus", "Bottom" },
+		{ "axolotl", "Bottom" },
+		{ "salamander", "Bottom" },
+		{ "newt", "Bottom" },
+		{ "lungfish", "Bottom" },
+		{ "coelacanth", "Bottom" },
+		{ "darter", "Bottom" },
+		{ "gulper", "Bottom" },
+		{ "spookfish", "Bottom" },
+		{ "turtle", "Bottom" },
+		{ "terrapin", "Bottom" },
+		{ "minnow", "Surface" },
+		{ "shiner", "Surface" },
+		{ "pumpkinseed", "Surface" },
+		{ "betta", "Surface" },
+		{ "glider", "Surface" },
+		{ "jelly", "Surface" },
+		{ "sprat", "Surface" },
+		{ "arowana", "Surface" },
+		{ "pupfish", "Surface" },
+		{ "koi", "Surface" },
+		{ "lotus", "Surface" },
+	} :: { { string } },
+}
+
+-- The depth habit for a species id (Swim.HabitRules).
+function PondConfig.SwimHabit(speciesId: string): SwimHabit
+	local lower = string.lower(speciesId)
+	for _, rule in PondConfig.Swim.HabitRules do
+		if string.find(lower, rule[1], 1, true) then
+			local habit: SwimHabit = if rule[2] == "Bottom"
+				then "Bottom"
+				elseif rule[2] == "Surface" then "Surface"
+				else "Mid"
+			return habit
+		end
+	end
+	return "Mid"
+end
+
 -- Selling -------------------------------------------------------------------------
 
 -- The Fish Appraiser pays this many seconds of a creature's un-aura'd income.

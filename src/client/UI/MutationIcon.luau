@@ -171,4 +171,71 @@ function MutationIcon.Create(mutationId: string?, size: number, zIndex: number?)
 	return coin
 end
 
+-- Overlap between coins in a stack, as a fraction of the coin size.
+local STACK_STEP = 0.62
+
+-- Stacked mutations (2026-12-18) in a small space (a Backpack / Pond tile): up to `maxIcons`
+-- coins fanned left to right, rarest first and on top, then a "+N" coin for the rest
+-- (reports/Mutation stacking and roster expansion.md: prefixes for one or two, then a badge
+-- row with "+N"). Frames and a label only, no UIStroke. Returns nil when there is nothing to draw.
+function MutationIcon.CreateStack(ids: { string }, size: number, zIndex: number?, maxIcons: number?): Frame?
+	local drawable: { string } = {}
+	for _, id in ids do
+		if ICONS[id] then
+			table.insert(drawable, id)
+		end
+	end
+	if #drawable == 0 then
+		return nil
+	end
+	local z = zIndex or 1
+	local shown = math.min(#drawable, math.max(1, maxIcons or #drawable))
+	local rest = #drawable - shown
+	local step = math.floor(size * STACK_STEP + 0.5)
+	local slots = shown + (if rest > 0 then 1 else 0)
+	local holder = Kit.Frame({
+		Name = "MutationStack",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(size + (slots - 1) * step, size),
+		Active = false,
+		ZIndex = z,
+	})
+	for index = 1, shown do
+		-- Earlier (rarer) coins sit above later ones; each coin uses two ZIndex layers.
+		local coinZ = z + (shown - index + 1) * 2
+		local coin = MutationIcon.Create(drawable[index], size, coinZ)
+		if coin then
+			coin.Position = UDim2.fromOffset((index - 1) * step, 0)
+			coin.Parent = holder
+		end
+	end
+	if rest > 0 then
+		local more = Kit.Frame({
+			Name = "More",
+			BackgroundColor3 = C.Ink,
+			BackgroundTransparency = COIN_TRANSPARENCY,
+			Position = UDim2.fromOffset(shown * step, 0),
+			Size = UDim2.fromOffset(size, size),
+			Active = false,
+			ZIndex = z,
+			Parent = holder,
+		})
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0.5, 0)
+		corner.Parent = more
+		Kit.Label({
+			Name = "Count",
+			Text = `+{rest}`,
+			Font = Kit.FontHeavy,
+			TextSize = math.max(8, math.floor(size * 0.5)),
+			TextColor3 = C.Foam,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = z + 1,
+			Parent = more,
+		})
+	end
+	return holder
+end
+
 return MutationIcon

@@ -81,4 +81,13 @@ function Format.Odds(pct: number): string
 	return text .. "%"
 end
 
+-- A value multiplier with at most two decimals, trailing zeros trimmed (no "x": callers add
+-- it where it reads best). 2.5 -> "2.5", 46.25 -> "46.25", 25 -> "25", 1.084 -> "1.08".
+function Format.Multiplier(value: number): string
+	local text = string.format("%.2f", value)
+	text = string.gsub(text, "0+$", "")
+	text = string.gsub(text, "%.$", "")
+	return text
+end
+
 return Format

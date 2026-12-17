@@ -76,6 +76,7 @@ local STRENGTH: { [Rarity]: number } = {
 	Epic = 0.9,
 	Legendary = 1.0,
 	Mythic = 1.0,
+	Secret = 1.0, -- the tier's own reel (Rarities) is already harder; the personality stays full
 }
 
 -- Neutral values: a profile lists only what makes it different.
@@ -184,6 +185,26 @@ ReelProfiles.BySpecies = {
 	GlowmossTurtle = "Lurker", -- tucks into its shell, then bolts
 	AuricArowana = "Darter", -- leaping surface hunter
 	LotusElder = "Drifter", -- ancient and unhurried
+	-- Roster expansion, Freshwater (2026-12-18): with five species a tier, each tier spreads
+	-- its personalities so no two new tier-mates reel alike where the look allows it.
+	PebbleDarter = "Lurker", -- perches on its fins, then zips off
+	SilverstreakShiner = "Zigzag", -- flashing side to side
+	WhiskeredBullhead = "Thrasher", -- squat and grumpy on the line
+	LilypadPumpkinseed = "Zigzag", -- panfish wobble
+	FreckledBrookTrout = "Diver", -- dives for cover
+	CopperbackCrayfish = "Lurker", -- backs into its burrow, then tail-flicks away
+	TigerstripeMuskie = "Darter", -- ambush strikes
+	SpoonbillPaddlefish = "Drifter", -- slow filter-feeding sweeps
+	GhostglassKnifefish = "Zigzag", -- swims forwards and backwards
+	MoonpetalBetta = "Thrasher", -- a fighting fish
+	WisplightEel = "Zigzag", -- serpentine S-curves
+	MossdrakeNewt = "Diver", -- scrambles for the bottom
+	DragongateCarp = "Diver", -- leaps for the edge of the falls
+	ElderbarkPike = "Lurker", -- an old ambush predator
+	RainveinLungfish = "Drifter", -- slow and heavy until it is not
+	MistmaneWaterhorse = "Diver", -- drags riders into the deep
+	ThousandYearSalamander = "Lurker", -- a thousand years of patience
+	AuraFarmer = "Drifter", -- unbothered sway
 	CoralShrimp = "Darter", -- tail-flick escapes
 	PlumedLionfish = "Drifter", -- slow hover behind its fans
 	IronheadHammerhead = "Zigzag", -- sweeps its head side to side
@@ -196,6 +217,26 @@ ReelProfiles.BySpecies = {
 	OpalPupfish = "Zigzag", -- territorial pupfish dart side to side
 	CinderSturgeon = "Thrasher", -- armoured bulk shaking on the line
 	SunforgeCoelacanth = "Geyser", -- molten core, slow build then a surge
+	-- Roster expansion, Saltwater (2026-12-18): each reels differently from most of its tier-mates.
+	TidepoolSculpin = "Lurker", -- sits on its fans, then bolts
+	CandystripeGoby = "Darter", -- perch-hop-perch
+	BottlecapHermitCrab = "Zigzag", -- scuttles sideways
+	FlamboyantCuttlefish = "Zigzag", -- jets back and forth
+	SpeckledMoray = "Lurker", -- ambush from the crevice
+	LonghornCowfish = "Drifter", -- a hovering box
+	LanterneyeSpookfish = "Drifter", -- hangs still, looking up
+	PelicanGulper = "Diver", -- sounds for the trench
+	TrenchIsopod = "Thrasher", -- rolls and kicks
+	LanternwingGlider = "Darter", -- skips over the swell
+	CoralcrownOctopus = "Lurker", -- hides in its coral, then jets
+	MirageLeafdragon = "Drifter", -- drifts like kelp
+	MonsoonSawshark = "Thrasher", -- slashes its saw
+	PearlkingAmmonite = "Diver", -- sinks into the dark under its shell
+	LighthouseOarfish = "Drifter", -- slow ribbon undulation
+	Aspidochelone = "Drifter", -- an island does not hurry
+	BenthicHydra = "Thrasher", -- three heads pull three ways
+	JugglingSnapper = "Zigzag", -- side to side, like the pearls
+	SideEyeScorchsole = "Lurker", -- unbothered on the basalt, then gone
 } :: { [string]: string }
 
 function ReelProfiles.Get(profileId: string): ReelProfile

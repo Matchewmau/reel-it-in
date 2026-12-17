@@ -4,7 +4,7 @@
 -- Tracks 3 boards:
 --   * heaviest -> HeaviestKg_v1 (stored as centi-kg integer, returned in kg)
 --   * richest  -> TotalGold_v1  (lifetime gold earned)
---   * mythics  -> MythicsCaught_v1 (lifetime Mythic catches)
+--   * mythics  -> MythicsCaught_v1 (lifetime Mythic and Secret catches; key kept for old saves)
 --
 -- Skips DataStore writes in Studio unless Workspace attribute
 -- `StudioSavesEnabled = true`, while still maintaining an in-memory cache so

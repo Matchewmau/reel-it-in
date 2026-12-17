@@ -37,7 +37,7 @@
 	     from each pond Spawn to its water.
 	  d. The hub plaza stays empty apart from small market props hugging the
 	     vendors on its north side.
-	  e. Nothing taller than 9 studs stands within 34 studs of a pond centre.
+	  e. Nothing taller than 9 studs stands within 44 studs of a pond centre.
 	  Nothing is placed in the Falls corridor (x -22..22, z < -200).
 
 	CONTRACT WITH THE CLIENT (AmbientController)
@@ -63,7 +63,7 @@ local HUB_RADIUS = 40 -- sand plaza, centred on the origin
 local MARKET_Z = -14 -- plaza props must stay north of this line
 local CLEAR_RADIUS = 7 -- kept free around prompts, spawns and travel markers
 local CORRIDOR_HALF = 4.5 -- half-width of the lane from a pond Spawn to its water
-local POND_VIEW_RADIUS = 34 -- nothing tall this close to a pond centre...
+local POND_VIEW_RADIUS = 44 -- nothing tall this close to a pond centre (rim + 4; was 34 for the v5 pond)...
 local POND_VIEW_HEIGHT = 9 -- ...where tall means above this
 local FLOOR_SCOPE_Y = 12 -- parts whose bottom is at or below this are floor decor
 local FLOOR_SCOPE_RADIUS = 234 -- ...when they are inside this radius
@@ -424,6 +424,8 @@ for _, pond in pondsFolder:GetChildren() do
 		end
 		local record = {
 			plot = pond:GetAttribute("Plot") or #ponds + 1,
+			-- Half-size of the dug hole (its lid covers it); the stone rim adds 4 studs.
+			half = if pond:FindFirstChild("Cover") then pond.Cover.Size.X / 2 else 26,
 			x = center.X,
 			z = center.Z,
 			toHub = toHub,
@@ -1488,7 +1490,9 @@ do
 	-- from the centre line, preferred side first. True once a lamp stands.
 	local function lampAlong(out, side, distances, prefer)
 		for _, distance in distances do
-			for _, offset in { 10.5, 12, 13.5, 15 } do
+			-- 18 / 21: a corner pond's gate sits on the loop (GreyboxVersion 6), so the nearer
+			-- offsets fall inside its posts' and feed node's keep-clear circles.
+			for _, offset in { 10.5, 12, 13.5, 15, 18, 21 } do
 				for _, flip in { prefer, -prefer } do
 					local x = out.X * distance + side.X * offset * flip
 					local z = out.Z * distance + side.Z * offset * flip
@@ -1544,7 +1548,16 @@ do
 				end
 			end
 		end
-		local corner = { loopOuter + 3, loopOuter + 4, loopOuter + 2, loopOuter + 5, loopOuter + 1.5 }
+		-- The last two are fallbacks for a corner pond, whose gate stands on the loop (v6).
+		local corner = {
+			loopOuter + 3,
+			loopOuter + 4,
+			loopOuter + 2,
+			loopOuter + 5,
+			loopOuter + 1.5,
+			loopOuter + 8,
+			loopOuter + 11,
+		}
 		for index, pond in ponds do
 			local prefer = if index % 2 == 0 then 1 else -1
 			lampAlong(-pond.toHub, pond.side, halfway, prefer)
@@ -1585,7 +1598,9 @@ do
 		local kit = kits[(index - 1) % #kits + 1]
 		local flip = if index % 2 == 0 then 1 else -1
 		-- One at a front corner beside the gate, one at the far back corner.
-		local spots = { { 33, 25 * flip }, { -31, -31 * flip } }
+		-- Measured from the rim's edge (hole + 4): { 33, 25 } and { -31, -31 } for the v5 pond.
+		local rim = pond.half + 4
+		local spots = { { rim + 3, (rim - 5) * flip }, { -(rim + 1), -(rim + 1) * flip } }
 		for slot, kind in kit do
 			local along, across = spots[slot][1], spots[slot][2]
 			local x = pond.x + pond.toHub.X * along + pond.side.X * across
@@ -1811,7 +1826,7 @@ local perchBoulder = nil
 do
 	local rng = newRng(90210)
 	local FLOOR_EDGE = rim.inner - 10 -- foot of the cliff ledges
-	local TREE = { minRadius = 62, pondGap = 44, abyssGap = abyss.ringRadius + 14, waterGap = 8 }
+	local TREE = { minRadius = 62, pondGap = 54, abyssGap = abyss.ringRadius + 14, waterGap = 8 }
 	local TREE_OPTS = { margin = 3 } -- trees stand further off the boardwalks than small props
 
 	-- Clusters are thin near the hub and thick in the outer band, so paths stay readable.

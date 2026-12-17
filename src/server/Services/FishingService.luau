@@ -444,7 +444,7 @@ local function handleGetCatchOdds(player: Player, rawBiome: any, rawBaitId: any)
 	end
 
 	local context, factors = FishingService.BuildRollContext(player, profile, biome, baitDef)
-	local report = Creatures.GetCatchOddsReport(context, biome, os.time())
+	local report = Creatures.GetCatchOddsReport(context, biome, os.time(), profile.discovered)
 	return {
 		ok = true,
 		biome = biome,
@@ -574,21 +574,24 @@ local function handleCast(player: Player): { [string]: any }
 
 	-- Rolls (all server-side)
 	local rarity: Types.Rarity = Creatures.RollRarity(rng, rollContext)
-	-- Seasonal species (Config/Seasons.luau) roll only in their published UTC window.
-	local species = Creatures.RollSpecies(rng, biome, rarity, os.time())
+	-- Seasonal species (Config/Seasons.luau) roll only in their published UTC window; species
+	-- not in the player's Index yet are weighted up within the tier (Creatures.Discovery).
+	local species = Creatures.RollSpecies(rng, biome, rarity, os.time(), profile.discovered)
 	local ratio, colossal = Creatures.RollWeightRatio(
 		rng,
 		weightPower,
 		if baitDef then baitDef.minWeightRatio else nil,
 		1 + rodStats.colossalBonus
 	)
-	local mutation: MutationId = Mutations.Roll(rng, {
+	-- Stacking (2026-12-18): every mutation rolls on its own, so a catch can carry several
+	-- (Golden + Albino and Colossals included); value combines in Mutations.CombinedMultiplier.
+	local mutations: { MutationId } = Mutations.Normalize(Mutations.RollAll(rng, {
 		mutationBonus = mutationBonus,
 		isNight = WeatherService.IsNight(),
 		weather = WeatherService.GetWeather(),
 		affinity = Mutations.MergeAffinity(rodDef.mutationAffinity, if baitDef then baitDef.mutationAffinity else nil),
 		unlocked = Mutations.MergeUnlocks(rodDef.unlocksMutations, if baitDef then baitDef.unlocksMutations else nil),
-	})
+	}))
 
 	local uid = "c" .. profile.nextUid
 	profile.nextUid += 1
@@ -596,7 +599,8 @@ local function handleCast(player: Player): { [string]: any }
 		uid = uid,
 		speciesId = species.id,
 		weight = species.baseWeight * ratio,
-		mutation = mutation,
+		mutation = Mutations.Primary(mutations),
+		mutations = mutations,
 		colossal = colossal,
 		caughtAt = os.time(),
 	}
@@ -855,7 +859,8 @@ local function handleReelFinish(player: Player, castId: any, success: any, perfe
 	profile.discovered[species.id] = true
 	profile.stats.catches += 1
 	profile.stats.heaviestKg = math.max(profile.stats.heaviestKg, creature.weight)
-	if species.rarity == "Mythic" then
+	-- Mythic or rarer (the Secret tier above it counts too) feeds the Mythics board.
+	if Rarities.IsAtLeast(species.rarity, "Mythic") then
 		profile.stats.mythicsCaught += 1
 	end
 	-- Over the backpack cap: sell the cheapest unprotected creature (possibly this
@@ -871,6 +876,7 @@ local function handleReelFinish(player: Player, castId: any, success: any, perfe
 		rarity = species.rarity,
 		biome = species.biome,
 		mutation = creature.mutation,
+		mutations = Mutations.ListOf(creature),
 		ratio = creature.weight / species.baseWeight,
 		weight = creature.weight,
 		colossal = creature.colossal,
@@ -885,11 +891,12 @@ local function handleReelFinish(player: Player, castId: any, success: any, perfe
 	DataService.MarkDirty(player)
 
 	local info = Rarities.Info[species.rarity]
-	if info.announce or creature.colossal then
-		local mutationName = if creature.mutation ~= "Normal" then Mutations.Get(creature.mutation).name .. " " else ""
+	-- Mythic and anything rarer (Secret) always announce, whatever a tier's flag says.
+	if info.announce or Rarities.IsAtLeast(species.rarity, "Mythic") or creature.colossal then
+		local fullName = Mutations.WithPrefix(Mutations.ListOf(creature), species.name)
 		local sizeTag = if creature.colossal then "COLOSSAL " else ""
 		Net.Event("Announce"):FireAllClients(
-			`{player.DisplayName} reeled in a {sizeTag}{mutationName}{species.name} ({Format.Weight(creature.weight)})!`,
+			`{player.DisplayName} reeled in a {sizeTag}{fullName} ({Format.Weight(creature.weight)})!`,
 			species.rarity,
 			player.UserId
 		)

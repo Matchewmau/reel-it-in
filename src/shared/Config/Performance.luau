@@ -63,6 +63,19 @@ Performance.Creature = {
 	-- round in one frame); farther off-screen ponds only advance path time.
 }
 
+-- Stacked mutations (2026-12-18) on one creature (Visual/CreatureModel). Each mutation aura is
+-- two emitters at a combined Rate of at most 14; every aura is drawn, rarest first, up to
+-- MaxAuras (owner: "every mutation adds its aura", capped for phones), and the stack's emitter
+-- rates are scaled by StackRateScale[aura count]: 1 aura 14/s, 2 auras <= 19.6/s, 3 auras
+-- <= 23.1/s, against the ~100/s mobile scene cap the Ember Grotto budget used. `economy.luau`:
+-- 3+ stacks are 0% of clear-day starter-rod catches, 0.55% on a storm night, and ~7% on a storm
+-- night with Void unlocked and the top rod + Mythic bait bonuses, so a full pond of 3-aura fish
+-- is possible late; pond LOD (Performance.Creature.AuraDistance) still bounds what draws.
+Performance.MutationAuras = {
+	MaxAuras = 3,
+	StackRateScale = { 1, 0.7, 0.55 },
+}
+
 -- Creatures carried in hand (HoldVisualController), one per player at most.
 Performance.Hold = {
 	NearDistance = 70, -- joints every frame

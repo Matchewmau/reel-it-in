@@ -517,7 +517,9 @@ local function showCatch(response: { [string]: any })
 		return
 	end
 	local info = Rarities.Get(species.rarity)
-	local mutation = Mutations.Get(creature.mutation)
+	-- Stacking: every mutation, rarest first; the name carries them as a prefix.
+	local mutations = Mutations.ListOf(creature)
+	local fullName = Mutations.WithPrefix(mutations, species.name)
 
 	catchUid = creature.uid
 	local perfect = response.perfect == true
@@ -540,10 +542,14 @@ local function showCatch(response: { [string]: any })
 
 	-- A first catch lands as "???" and the name is revealed once the card is up.
 	local revealName = response.isNew == true
-	cardName.Text = if revealName then "???" else species.name
+	cardName.Text = if revealName then "???" else fullName
 	local details = { `[{species.rarity}]`, Format.Weight(creature.weight) }
-	if creature.mutation ~= "Normal" then
-		table.insert(details, `{mutation.name} ×{mutation.multiplier}`)
+	if #mutations == 1 then
+		local mutation = Mutations.Get(mutations[1])
+		table.insert(details, `{mutation.name} ×{Format.Multiplier(mutation.multiplier)}`)
+	elseif #mutations > 1 then
+		-- The name lists them; the detail gives the combined value (Mutations.CombinedMultiplier).
+		table.insert(details, `{#mutations} mutations ×{Format.Multiplier(Mutations.CombinedMultiplier(mutations))}`)
 	end
 	if perfect then
 		table.insert(details, `Perfect +{string.format("%.3g", perfectBonus * 100)}%`)
@@ -587,7 +593,12 @@ local function showCatch(response: { [string]: any })
 
 	-- Spinning 3D model of the catch, in its mutation colours.
 	cardPreview:ClearAllChildren()
-	local preview = ModelPreview.Create({ kind = "Creature", id = species.id, mutation = creature.mutation })
+	local preview = ModelPreview.Create({
+		kind = "Creature",
+		id = species.id,
+		mutation = creature.mutation,
+		mutations = mutations,
+	})
 	preview.Size = UDim2.fromScale(1, 1)
 	preview.Parent = cardPreview
 	ModelPreview.SetSpin(preview, true)
@@ -658,7 +669,7 @@ local function showCatch(response: { [string]: any })
 				if catchRevealSeq ~= mySeq then
 					return
 				end
-				cardName.Text = species.name
+				cardName.Text = fullName
 				local pop = cardName:FindFirstChild("RevealScale") :: UIScale?
 				if not pop then
 					local created = Instance.new("UIScale")
@@ -1966,6 +1977,13 @@ local function build()
 	)
 	cardName.TextColor3 = C.Foam
 	cardName.TextTruncate = Enum.TextTruncate.AtEnd
+	-- Stacked mutation prefixes ("Void-Touched Storm-Charged Golden Koi") shrink to fit rather
+	-- than cut the species name off; a plain name keeps its full size.
+	cardName.TextScaled = true
+	local nameSize = Instance.new("UITextSizeConstraint")
+	nameSize.MaxTextSize = if compact then 20 else 26
+	nameSize.MinTextSize = if compact then 11 else 13
+	nameSize.Parent = cardName
 
 	cardDetail = centeredText(
 		cardBody,

@@ -341,6 +341,7 @@ type MilestoneProgress = {
 	goal: number,
 	completed: boolean,
 	claimed: boolean,
+	secret: boolean, -- a Secret-species milestone: luck, so never offered as the next goal
 }
 
 local function milestoneProgress(snapshot: Snapshot): { MilestoneProgress }
@@ -361,6 +362,7 @@ local function milestoneProgress(snapshot: Snapshot): { MilestoneProgress }
 			goal = if view then view.goal else goal,
 			completed = if view then view.completed else completed,
 			claimed = if view then view.claimed else false,
+			secret = def.secret == true,
 		})
 	end
 	return list
@@ -381,7 +383,9 @@ local function longGoal(snapshot: Snapshot): Goal?
 				action = action,
 			}
 		end
-		if not entry.completed then
+		-- A Secret milestone (about 1 in 5,000 casts per fish) is a chase, not a goal to steer
+		-- toward: it only shows here once it is ready to claim (above).
+		if not entry.completed and not entry.secret then
 			local left = entry.goal - entry.progress
 			local current = best
 			if

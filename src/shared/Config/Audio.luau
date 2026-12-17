@@ -243,6 +243,9 @@ Audio.CatchRarityMap = {
 	Epic = "CatchEpic",
 	Legendary = "CatchEpic",
 	Mythic = "CatchMythic",
+	-- No Secret sound has been sourced yet: it shares Mythic's, and the reveal beat
+	-- (ReelMastery "Secret") adds a deeper sting on top. Swap in a "CatchSecret" when one is picked.
+	Secret = "CatchMythic",
 } :: { [string]: string }
 
 -- Gacha reveal trigger to SFX event mapping.

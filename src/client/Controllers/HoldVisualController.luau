@@ -152,7 +152,8 @@ local function destroy(player: Player)
 	end
 end
 
-local function addCard(built: CreatureModel.Built, weight: number, mutation: Types.MutationId, size: Vector3)
+local function addCard(built: CreatureModel.Built, weight: number, size: Vector3)
+	local mutations = built.mutations
 	local info = Rarities.Get(built.species.rarity)
 	local weightRatio = weight / built.species.baseWeight
 	local isColossal = weightRatio >= Creatures.Weight.ColossalMinRatio
@@ -218,7 +219,7 @@ local function addCard(built: CreatureModel.Built, weight: number, mutation: Typ
 	notchStroke.Parent = notch
 
 	local isRareOrBetter = Rarities.IsAtLeast(built.species.rarity, "Rare")
-	local isSpecial = isColossal or isRareOrBetter or mutation ~= "Normal"
+	local isSpecial = isColossal or isRareOrBetter or #mutations > 0
 
 	local nameLabel = Instance.new("TextLabel")
 	nameLabel.Name = "SpeciesName"
@@ -244,8 +245,9 @@ local function addCard(built: CreatureModel.Built, weight: number, mutation: Typ
 	if isColossal then
 		table.insert(detailParts, `<font color="#{COLOSSAL_GOLD:ToHex()}">★ COLOSSAL</font>`)
 	end
-	if mutation ~= "Normal" then
-		table.insert(detailParts, Mutations.Get(mutation).name)
+	-- Stacked mutations: every name, rarest first ("Void-Touched Golden"); the card text scales.
+	if #mutations > 0 then
+		table.insert(detailParts, Mutations.PrefixName(mutations))
 	end
 
 	local detailLabel = Instance.new("TextLabel")
@@ -264,13 +266,20 @@ local function addCard(built: CreatureModel.Built, weight: number, mutation: Typ
 	detailLabel.Parent = card
 end
 
-local function create(player: Player, seq: number, speciesId: string, weight: number, mutation: Types.MutationId): Held?
-	local built = CreatureModel.Build(speciesId, weight, mutation, true)
+local function create(
+	player: Player,
+	seq: number,
+	speciesId: string,
+	weight: number,
+	mutation: Types.MutationId,
+	mutations: { Types.MutationId }
+): Held?
+	local built = CreatureModel.Build(speciesId, weight, mutation, true, { mutations = mutations })
 	if not built then
 		return nil
 	end
 	local size = built.model:GetExtentsSize()
-	addCard(built, weight, mutation, size)
+	addCard(built, weight, size)
 
 	local from: Vector3? = nil
 	local leapTrail: Effects.TrailHandle? = nil
@@ -303,7 +312,7 @@ local function create(player: Player, seq: number, speciesId: string, weight: nu
 
 	local highlightColor: Color3? = nil
 	local highlighted = false
-	if Rarities.IsAtLeast(built.species.rarity, "Rare") or mutation ~= "Normal" then
+	if Rarities.IsAtLeast(built.species.rarity, "Rare") or #built.mutations > 0 then
 		highlightColor = rarityColor
 		highlighted = HighlightPool.Acquire(
 			"hold_" .. player.UserId,
@@ -489,7 +498,15 @@ function HoldVisualController.Start()
 				local existing: Held? = held[player]
 				if not existing or existing.seq ~= seq then
 					destroy(player)
-					existing = create(player, seq, speciesId, weight, toMutation(player:GetAttribute("HeldMutation")))
+					-- HeldMutations (stacking) lists every mutation; HeldMutation is the primary.
+					existing = create(
+						player,
+						seq,
+						speciesId,
+						weight,
+						toMutation(player:GetAttribute("HeldMutation")),
+						Mutations.FromAttribute(player:GetAttribute("HeldMutations"))
+					)
 					if existing then
 						held[player] = existing
 					end
