@@ -117,6 +117,8 @@ local function defaultProfile(): Profile
 		daily = { streak = 0, lastClaimAt = 0 },
 		indexStats = {},
 		claimedIndexRewards = {},
+		seen = {},
+		titles = { owned = {}, equipped = "" },
 		settings = defaultSettings(),
 		-- Phase 2.4/2.5: referral (ReferralService) and notification opt-in (NotificationService)
 		referral = { referredBy = 0, inviteeRewarded = false, inviterRewards = 0, credited = {} },
@@ -182,6 +184,22 @@ local function reconcile(profile: Profile)
 	end
 	if type(profile.claimedIndexRewards) ~= "table" then
 		profile.claimedIndexRewards = {}
+	end
+	if type(profile.seen) ~= "table" then
+		profile.seen = {}
+	end
+	do
+		local titles: any = target.titles
+		if type(titles) ~= "table" then
+			titles = {}
+			target.titles = titles
+		end
+		if type(titles.owned) ~= "table" then
+			titles.owned = {}
+		end
+		if type(titles.equipped) ~= "string" then
+			titles.equipped = ""
+		end
 	end
 	-- Phase 2.4/2.5: repair the referral / notify tables field by field (the top-level
 	-- loop above only adds them when missing entirely).

@@ -14,6 +14,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStor
 local Types = require(Shared.Types)
 local Format = require(Shared.Util.Format)
 local Creatures = require(Shared.Config.Creatures)
+local Biomes = require(Shared.Config.Biomes)
 local Rarities = require(Shared.Config.Rarities)
 local Mutations = require(Shared.Config.Mutations)
 local MutationIndex = require(Shared.Config.MutationIndex)
@@ -23,6 +24,8 @@ local Kit = require(script.Parent.Kit)
 local Tokens = require(script.Parent.Tokens)
 local ModelPreview = require(script.Parent.ModelPreview)
 local MutationIcon = require(script.Parent.MutationIcon)
+local ButtonIcon = require(script.Parent.ButtonIcon)
+local TitleTag = require(script.Parent.TitleTag)
 local PlacePreview = require(script.Parent.PlacePreview)
 local ClientState = require(script.Parent.Parent.ClientState)
 
@@ -33,9 +36,14 @@ export type Action = {
 	-- inverted white face with Robux-green text, Pearl as prestige, and so on.
 	role: Tokens.Role?,
 	disabled: boolean?,
+	-- UI/ButtonIcon id drawn left of the label (Place, Lock, Unlock, ShowOff, Sell, ...).
+	icon: string?,
 	onClick: () -> (),
 }
 export type Pill = { text: string, color: Color3 }
+-- Title preview chip on a Titles row (design px; Kit.AutoScale scales the panel).
+local TITLE_PREVIEW_WIDTH = 230
+local TITLE_PREVIEW_HEIGHT = 32
 export type Progress = { current: number, max: number, label: string?, color: Color3? }
 export type SortMode = "Income" | "Sell" | "Weight" | "Rarity" | "Mutation"
 export type FilterMode = "All" | "Mutated" | "Freshwater" | "Saltwater" | "Thermal" | "EpicPlus"
@@ -80,6 +88,9 @@ export type Row = {
 	-- is read from a creature preview's species. Never inferred from `color`: a row whose
 	-- colour happens to match a rarity (the Rod Shrine) must not show false rarity pips.
 	rarity: Types.Rarity?,
+	-- Config/Titles id: the card leads with that title's live tag (UI/TitleTag) instead of a
+	-- plain title line (the Fish Index Titles list).
+	titleTag: string?,
 }
 type Rarity = Types.Rarity
 type Card = { frame: Frame, row: Row, subtitleLabel: TextLabel? }
@@ -1429,6 +1440,7 @@ local function sameStructure(a: Row, b: Row): boolean
 		or a.locked ~= b.locked
 		or a.contextNote ~= b.contextNote
 		or a.contextColor ~= b.contextColor
+		or a.titleTag ~= b.titleTag
 	then
 		return false
 	end
@@ -1474,6 +1486,7 @@ local function sameStructure(a: Row, b: Row): boolean
 			or button.color ~= ba[i].color
 			or button.role ~= ba[i].role
 			or button.disabled ~= ba[i].disabled
+			or button.icon ~= ba[i].icon
 		then
 			return false
 		end
@@ -1790,6 +1803,9 @@ local function createActionButton(
 		lipPadding.PaddingLeft = UDim.new(0, T.Space.XS)
 		lipPadding.PaddingRight = UDim.new(0, T.Space.XS)
 	end
+	if spec.icon then
+		ButtonIcon.Attach(button, spec.icon)
+	end
 
 	button.Activated:Connect(function()
 		local action = getAction()
@@ -1958,7 +1974,20 @@ local function makeCard(view: View, row: Row, index: number): Card
 		Parent = content,
 	})
 	Kit.List(copy, Enum.FillDirection.Vertical, 5)
-	line(copy, row.title, ink:Lerp(WHITE, 0.45), T.Text.Body, 1, Kit.FontHeavy, 1.5)
+	local tagArt = if row.titleTag then TitleTag.Create(row.titleTag, 3) else nil
+	if tagArt then
+		-- The title as players will see it over your head, effects and all.
+		local holder = Kit.Frame({
+			Name = "TitlePreview",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(TITLE_PREVIEW_WIDTH, TITLE_PREVIEW_HEIGHT),
+			LayoutOrder = 1,
+			Parent = copy,
+		})
+		tagArt.Parent = holder
+	else
+		line(copy, row.title, ink:Lerp(WHITE, 0.45), T.Text.Body, 1, Kit.FontHeavy, 1.5)
+	end
 	if rarity or row.quality or (row.pills and #row.pills > 0) then
 		pillsStrip(copy, row.quality, ink, row.pills, 2, rarity, rowMutation(row))
 	end
@@ -2651,6 +2680,7 @@ end
 type IndexEntry = {
 	id: string,
 	discovered: boolean,
+	seen: boolean, -- bit at least once (Pokémon "seen"): reveals rarity and catch conditions
 	count: number,
 	best: number,
 	mutations: { [string]: boolean },
@@ -2665,11 +2695,18 @@ type IndexData = {
 }
 
 local INDEX_SECTION_ORDER = 2 -- right below the HUD's Fish Index header card
-local GRID_ROW_HEIGHT = 34
+local GRID_ROW_HEIGHT = 40 -- was 34; room for the species icon
 local GRID_CHIP_WIDTH = 38 -- "VOID" at the 14 px caption floor
 local GRID_NAME_WIDTH = 128
 local GRID_GAP = 4
-local PICKER_BUTTON_WIDTH = 140 -- two lines of a long species name at the 14 px floor
+local PICKER_BUTTON_WIDTH = 176 -- the 36 px icon plus two lines of a long name at the 14 px floor
+local PICKER_ICON_SIZE = 36
+local GRID_ICON_SIZE = GRID_ROW_HEIGHT - 6
+local DETAIL_ICON_SIZE = 84
+-- Undiscovered species: their model drawn as a solid shadow. Until it has bitten once it
+-- also wears a "?" badge in the corner (this share of the well's side).
+local SILHOUETTE_COLOR = Color3.fromRGB(20, 26, 38)
+local UNSEEN_BADGE_SHARE = 0.46
 -- The phone picker stacks species in this many rows and scrolls sideways, so a 24-30
 -- species roster stays about 12-15 buttons wide instead of 24-30.
 local PICKER_ROWS = 2
@@ -2701,6 +2738,7 @@ local function readIndexData(): IndexData?
 		table.insert(entries, {
 			id = species.id,
 			discovered = (view ~= nil and view.discovered) or snapshot.discovered[species.id] == true,
+			seen = (view ~= nil and (view.discovered or view.seen == true)) or snapshot.discovered[species.id] == true,
 			count = if view then view.count else 0,
 			best = if view then view.bestWeight else 0,
 			mutations = mutations,
@@ -2730,7 +2768,7 @@ local function indexSignature(data: IndexData, compact: boolean, selected: strin
 		end
 		table.insert(
 			parts,
-			`{entry.id}:{entry.discovered}:{entry.count}:{math.floor(entry.best * 100)}:{entry.colossal}:{mask}`
+			`{entry.id}:{entry.discovered}:{entry.seen}:{entry.count}:{math.floor(entry.best * 100)}:{entry.colossal}:{mask}`
 		)
 		-- Seasonal countdowns are part of the picture: the grid rebuilds when one ticks
 		-- over (at most once a minute while the Index is open).
@@ -2751,6 +2789,63 @@ end
 local function speciesLabel(entry: IndexEntry): string
 	local species = Creatures.ById[entry.id]
 	return if entry.discovered and species then species.name else "???"
+end
+
+-- Name colour: the rarity once the species is seen; plain sub-text while it is a mystery.
+local function speciesInk(entry: IndexEntry): Color3
+	local species = Creatures.ById[entry.id]
+	if species and entry.seen then
+		return onPaper(Rarities.Get(species.rarity).color)
+	end
+	return paperSubText
+end
+
+-- The species' icon in a paper well: its real 3D model once caught; until then a solid
+-- silhouette of that model (Fisch, WEBFISHING, Pokémon) with a "?" badge until it has been seen. A
+-- black silhouette on the light logbook paper keeps well over 3:1 contrast (WCAG 1.4.11), and
+-- the "???" name says it in text too, so the state never rides on darkness alone.
+local function speciesIcon(parent: Instance, entry: IndexEntry, size: number, order: number, spin: boolean?): Frame
+	local well = Kit.Frame({
+		Name = "Icon",
+		BackgroundColor3 = if entry.discovered then paperWell:Lerp(WHITE, 0.35) else paperWell,
+		Size = UDim2.fromOffset(size, size),
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	Kit.Corner(well, T.Radius.XS + 2)
+	local art = ModelPreview.Create({ kind = "Creature", id = entry.id, mutation = "Normal", zoom = 1.15 })
+	art.Size = UDim2.fromScale(1, 1)
+	art.Parent = well
+	if not entry.discovered then
+		art.ImageColor3 = SILHOUETTE_COLOR
+		if not entry.seen then
+			local side = math.max(14, math.floor(size * UNSEEN_BADGE_SHARE))
+			local badge = Kit.Frame({
+				Name = "Unknown",
+				BackgroundColor3 = SILHOUETTE_COLOR,
+				AnchorPoint = Vector2.new(1, 1),
+				Position = UDim2.new(1, 1, 1, 1),
+				Size = UDim2.fromOffset(side, side),
+				ZIndex = art.ZIndex + 1,
+				Parent = well,
+			})
+			Kit.Corner(badge, math.floor(side / 2))
+			Kit.Label({
+				Text = "?",
+				Font = Kit.FontHeavy,
+				TextSize = math.max(CAPTION - 2, math.floor(side * 0.72)),
+				TextColor3 = paper,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				TextWrapped = false,
+				Size = UDim2.fromScale(1, 1),
+				ZIndex = art.ZIndex + 2,
+				Parent = badge,
+			})
+		end
+	elseif spin and not Kit.ReducedMotion() then
+		ModelPreview.SetSpin(art, true)
+	end
+	return well
 end
 
 local function indexChip(parent: Instance, text: string, color: Color3, filled: boolean, size: UDim2, order: number)
@@ -2814,10 +2909,36 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 	Kit.List(card, Enum.FillDirection.Vertical, 5)
 
 	local tier = MutationIndex.GetTier(entry.tier)
-	local rarityColor = Rarities.Get(species.rarity).color
 	local tierText = if tier then tier.name .. " tier" else "No tier yet"
-	line(card, `{speciesLabel(entry)}  [{species.rarity}]  {tierText}`, onPaper(rarityColor), 16, 1, Kit.FontHeavy, nil)
-	local stats = "Not discovered yet. The conditions below show where to look."
+	-- Header: the model (spinning once caught, a silhouette before) beside the name line.
+	local header = Kit.Frame({
+		Name = "Header",
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, DETAIL_ICON_SIZE),
+		LayoutOrder = 0,
+		Parent = card,
+	})
+	local headerLayout = Kit.List(header, Enum.FillDirection.Horizontal, 10)
+	headerLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	speciesIcon(header, entry, DETAIL_ICON_SIZE, 1, true)
+	local water = Biomes.Get(species.biome)
+	local rarityText = if entry.seen then species.rarity else "???"
+	local nameBlock = Kit.Frame({
+		Name = "NameBlock",
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -(DETAIL_ICON_SIZE + 10), 1, 0),
+		LayoutOrder = 2,
+		Parent = header,
+	})
+	local nameLayout = Kit.List(nameBlock, Enum.FillDirection.Vertical, 2)
+	nameLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	line(nameBlock, speciesLabel(entry), speciesInk(entry), 18, 1, Kit.FontHeavy, nil)
+	line(nameBlock, `[{rarityText}]  {tierText}`, speciesInk(entry), CAPTION, 2, Kit.Font, nil)
+	line(nameBlock, `Habitat: {water.place} ({water.name})`, paperSubText, CAPTION, 3, Kit.FontBody, nil)
+
+	local stats = if entry.seen
+		then "Seen, but it got away. Land one to reveal its name."
+		else "Not discovered yet. Hook one to learn more."
 	if entry.discovered then
 		local best = if entry.best > 0 then Format.Weight(entry.best) else "-"
 		local colossalText = if entry.colossal then " · Colossal" else ""
@@ -2875,8 +2996,17 @@ local function indexDetail(parent: Instance, entry: IndexEntry, compact: boolean
 	end
 
 	line(card, "HOW TO CATCH", woodDark, CAPTION, 6, Kit.FontHeavy, nil)
-	for i, condition in MutationIndex.GetConditions(entry.id, serverNow()) do
-		line(card, `{condition.label}: {condition.text}`, paperSubText, CAPTION, 6 + i, Kit.FontBody, nil)
+	if entry.seen then
+		for i, condition in MutationIndex.GetConditions(entry.id, serverNow()) do
+			line(card, `{condition.label}: {condition.text}`, paperSubText, CAPTION, 6 + i, Kit.FontBody, nil)
+		end
+	else
+		-- One hint only (the water) until it has bitten once.
+		line(card, `??? · Fish {water.place} until it bites.`, paperSubText, CAPTION, 7, Kit.FontBody, nil)
+	end
+	if not entry.discovered then
+		line(card, "VARIANTS: ??? (catch one to start its row)", woodDark, CAPTION, 20, Kit.FontHeavy, nil)
+		return
 	end
 	line(card, "VARIANTS", woodDark, CAPTION, 20, Kit.FontHeavy, nil)
 	for i, cell in MutationIndex.Cells do
@@ -2936,13 +3066,14 @@ local function gridRow(view: View, parent: Instance, entry: IndexEntry, order: n
 	local layout = Kit.List(button, Enum.FillDirection.Horizontal, GRID_GAP)
 	layout.VerticalAlignment = Enum.VerticalAlignment.Center
 
-	medal(button, entry.tier, GRID_ROW_HEIGHT - 10, 1)
+	medal(button, entry.tier, GRID_ROW_HEIGHT - 10, 0)
+	speciesIcon(button, entry, GRID_ICON_SIZE, 1)
 	Kit.Label({
 		Name = "Name",
 		Text = speciesLabel(entry),
 		Font = Kit.Font,
 		TextSize = CAPTION,
-		TextColor3 = onPaper(Rarities.Get(species.rarity).color),
+		TextColor3 = speciesInk(entry),
 		TextWrapped = false,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Size = UDim2.new(0, GRID_NAME_WIDTH, 1, 0),
@@ -2954,7 +3085,12 @@ local function gridRow(view: View, parent: Instance, entry: IndexEntry, order: n
 		indexChip(button, cell.short, cell.color, entry.mutations[cell.id] == true, chipSize, 2 + i)
 	end
 	indexChip(button, "COL", MutationIndex.ColossalColor, entry.colossal, chipSize, 10)
-	local fixedWidth = (GRID_ROW_HEIGHT - 10) + GRID_NAME_WIDTH + 7 * GRID_CHIP_WIDTH + 9 * GRID_GAP + 12
+	local fixedWidth = (GRID_ROW_HEIGHT - 10)
+		+ GRID_ICON_SIZE
+		+ GRID_NAME_WIDTH
+		+ 7 * GRID_CHIP_WIDTH
+		+ 10 * GRID_GAP
+		+ 12
 	-- Seasonal species show their countdown here (the detail card has the full line).
 	local season = Seasons.GetStatus(entry.id, serverNow())
 	local bestText = if entry.best > 0 then Format.Weight(entry.best) else "-"
@@ -3001,6 +3137,16 @@ local function pickerButton(view: View, parent: Instance, entry: IndexEntry, ord
 		Parent = parent,
 	})
 	fitText(button, CAPTION)
+	button.TextColor3 = if season and season.inSeason and not selected then SEASON_COLOR else speciesInk(entry)
+	-- The icon sits in the left of the button; the label keeps the rest.
+	local icon = speciesIcon(button, entry, PICKER_ICON_SIZE, 0)
+	icon.AnchorPoint = Vector2.new(0, 0.5)
+	local padding = Instance.new("UIPadding")
+	padding.PaddingLeft = UDim.new(0, PICKER_ICON_SIZE + 6)
+	padding.PaddingRight = UDim.new(0, 4)
+	padding.Parent = button
+	-- Children sit in the padded box, so pull the icon back to 4 px from the left edge.
+	icon.Position = UDim2.new(0, -(PICKER_ICON_SIZE + 2), 0.5, 0)
 	Kit.Stroke(button, if selected then C.LagoonDark else tierInk(entry.tier), if selected then 2 else 1.2)
 	button.Activated:Connect(function()
 		selectIndexSpecies(view, entry.id)

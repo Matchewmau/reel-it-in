@@ -96,8 +96,11 @@ export type IndexSpeciesStat = {
 	colossal: boolean?, -- Phase 2.1: a Colossal of this species was caught (nil = never)
 }
 
+export type TitleState = { owned: { [string]: boolean }, equipped: string }
+
 export type IndexSpeciesView = {
 	discovered: boolean,
+	seen: boolean?, -- bit at least once (always true once discovered)
 	count: number,
 	bestWeight: number,
 	mutations: { [string]: boolean },
@@ -131,6 +134,17 @@ export type IndexMilestoneRewardView = {
 	baitCount: number?,
 	luckBonus: number,
 	freeRodPull: boolean?,
+	baits: { { baitId: string, count: number } }?, -- every bait it pays (baitId + bonus baits)
+	titleId: string?, -- the title it unlocks (Config/Titles)
+}
+
+-- One Config/Titles entry as the owning client sees it.
+export type TitleView = {
+	id: string,
+	progress: number,
+	goal: number,
+	earned: boolean, -- rule met: claimable if not owned
+	owned: boolean,
 }
 
 export type IndexMilestoneView = {
@@ -151,6 +165,8 @@ export type IndexView = {
 	species: { [string]: IndexSpeciesView },
 	milestones: { IndexMilestoneView },
 	grid: MutationIndexView?, -- Phase 2.1
+	titles: { TitleView }?, -- Config/Titles order
+	equippedTitle: string?, -- "" or nil = none worn
 }
 
 export type PlayerSettings = {
@@ -266,6 +282,10 @@ export type Profile = {
 	daily: DailyState,
 	indexStats: { [string]: IndexSpeciesStat },
 	claimedIndexRewards: { [string]: boolean },
+	-- Species that bit at least once but were never landed (Fish Index "Seen" state).
+	seen: { [string]: boolean },
+	-- Index titles (Config/Titles): claimed ids and the one worn ("" = none).
+	titles: TitleState,
 	settings: PlayerSettings,
 	-- Phase 2.4/2.5
 	referral: ReferralState,

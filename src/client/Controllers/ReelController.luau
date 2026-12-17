@@ -42,6 +42,7 @@ local CameraController = require(script.Parent.CameraController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
 local HUDController = require(script.Parent.HUDController)
 local Kit = require(script.Parent.Parent.UI.Kit)
+local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
 local Effects = require(script.Parent.Parent.Visual.Effects)
@@ -55,6 +56,7 @@ type BitePayload = {
 	reel: ReelDifficulty,
 	motion: ReelProfiles.ReelMotion?, -- movement personality (absent from an older server)
 	combo: number?, -- current Perfect streak
+	known: boolean?, -- false: never landed, so the name stays "???" (nil from an older server)
 }
 
 -- Design tokens (UI/Tokens.luau, "Give every colour a job"): Abyss body, Deep wells,
@@ -79,6 +81,10 @@ local CLIENT_REEL_TIMEOUT = 60
 -- Server answers take well under a second; 12 s covers a bad mobile connection.
 local REQUEST_WATCHDOG_SECONDS = 12
 -- Unattended catches are kept after ReelMastery.Reveal(...).hold seconds. Casting again keeps one immediately.
+-- First-catch name reveal: "???" on the card, then the name pops in (Fish Index mystery).
+local NAME_REVEAL_DELAY = 0.45
+local NAME_REVEAL_POP = 1.35
+local NAME_REVEAL_TWEEN = TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local CATCH_CARD_DELAY = 0.80 -- Lets the 0.75s parabolic fish leap into raised hands finish cleanly.
 local CARD_SLIDE_TWEEN = T.Motion.CardSlide
 local SINK_ACTION = "ReelItInReelSink"
@@ -520,7 +526,7 @@ local function showCatch(response: { [string]: any })
 	if creature.colossal then
 		cardBanner.Text = "★ COLOSSAL CATCH! ★"
 	elseif response.isNew then
-		cardBanner.Text = "YOU CAUGHT A NEW CREATURE!"
+		cardBanner.Text = "NEW SPECIES DISCOVERED!"
 	elseif perfect then
 		cardBanner.Text = if combo >= 2 then `★ PERFECT x{combo}! ★` else "★ PERFECT CATCH! ★"
 	else
@@ -532,7 +538,9 @@ local function showCatch(response: { [string]: any })
 	cardTagStroke.Color = info.color
 	colossalBadge.Visible = creature.colossal
 
-	cardName.Text = species.name
+	-- A first catch lands as "???" and the name is revealed once the card is up.
+	local revealName = response.isNew == true
+	cardName.Text = if revealName then "???" else species.name
 	local details = { `[{species.rarity}]`, Format.Weight(creature.weight) }
 	if creature.mutation ~= "Normal" then
 		table.insert(details, `{mutation.name} ×{mutation.multiplier}`)
@@ -551,6 +559,7 @@ local function showCatch(response: { [string]: any })
 	-- the sale, so the card says so instead of offering it.
 	local catchAutoLocked = response.autoLocked == true and not catchAutoSold
 	keepCaption.Text = if catchAutoSold then "NICE!" else "KEEP"
+	ButtonIcon.Attach(sellButton, if catchAutoLocked then "Lock" else "Sell", saleLabel)
 	sellButton.Interactable = not catchAutoSold and not catchAutoLocked
 	Kit.SetRole(sellButton, if catchAutoLocked then "Disabled" else "Sun")
 	-- PLACE NOW row: hidden (and the card shorter) when this fish was auto-sold.
@@ -569,7 +578,7 @@ local function showCatch(response: { [string]: any })
 		saleLabel.Text = `AUTO-SOLD +{Format.Number(autoSold.gold :: number)}g`
 		cardIncome.Text = "Backpack full: sold for space"
 	elseif catchAutoLocked then
-		saleLabel.Text = "🔒 LOCKED"
+		saleLabel.Text = "LOCKED"
 	else
 		local snapshot = ClientState.Snapshot
 		local prestige = if snapshot then snapshot.prestige else nil
@@ -643,6 +652,30 @@ local function showCatch(response: { [string]: any })
 		cardScaleTween = scaleTween
 		slideTween:Play()
 		scaleTween:Play()
+
+		if revealName then
+			task.delay(NAME_REVEAL_DELAY, function()
+				if catchRevealSeq ~= mySeq then
+					return
+				end
+				cardName.Text = species.name
+				local pop = cardName:FindFirstChild("RevealScale") :: UIScale?
+				if not pop then
+					local created = Instance.new("UIScale")
+					created.Name = "RevealScale"
+					created.Parent = cardName
+					pop = created
+				end
+				local scale = pop :: UIScale
+				AudioController.Play("IndexMilestone")
+				if ClientSettings.Get().reducedMotion then
+					scale.Scale = 1
+				else
+					scale.Scale = NAME_REVEAL_POP
+					TweenService:Create(scale, NAME_REVEAL_TWEEN, { Scale = 1 }):Play()
+				end
+			end)
+		end
 
 		local confetti = math.max(beat.confetti, if response.isNew or perfect then 14 else 0)
 		if settings.lowVfx or Lod.LowVfx() then
@@ -836,7 +869,10 @@ local function startReel(payload: BitePayload)
 	-- frame rim, the header's inner rim and the tier chip take the rarity colour, and the chip
 	-- also spells the tier and shows its pips, so rarity never rides on colour alone.
 	local rarity: Types.Rarity = payload.rarity
-	local speciesName = string.upper(if species then species.name else "Unknown")
+	-- A species never landed stays a mystery until it is: "???" (the rarity still shows).
+	local speciesName = if payload.known == false
+		then "???"
+		else string.upper(if species then species.name else "Unknown")
 	reelTitle.Text = if Kit.IsCompact() then speciesName else `REELING: {speciesName}`
 	setRarityChip(rarity, info.color)
 	reelBannerAccent.Color = info.color
@@ -2019,6 +2055,10 @@ local function build()
 	)
 	roleCaption(saleLabel, "Sun")
 	saleLabel.ZIndex = 6
+
+	ButtonIcon.Attach(placeButton, "Place", placeCaption)
+	ButtonIcon.Attach(keepButton, "PutAway", keepCaption)
+	ButtonIcon.Attach(sellButton, "Sell", saleLabel)
 
 	keepButton.NextSelectionRight = sellButton
 	sellButton.NextSelectionLeft = keepButton

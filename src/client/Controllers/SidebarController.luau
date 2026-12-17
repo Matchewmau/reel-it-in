@@ -41,6 +41,7 @@ local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local AudioController = require(script.Parent.AudioController)
 local Kit = require(script.Parent.Parent.UI.Kit)
+local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
 
 type Action = GoalTracker.Action
@@ -906,6 +907,7 @@ local function buildColumn()
 		LayoutOrder = 1,
 		Parent = topRow,
 	}, "Lagoon", COMPACT_ROW_HEIGHT)
+	ButtonIcon.Attach(questsButton, "Quests")
 	questsButton.Activated:Connect(function()
 		SidebarController.Toggle()
 	end)

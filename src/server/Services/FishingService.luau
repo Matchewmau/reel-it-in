@@ -629,6 +629,15 @@ local function handleCast(player: Player): { [string]: any }
 		session.state = "Biting"
 		session.biteAt = os.clock()
 		setFishingState(player, "Biting")
+		-- Fish Index "Seen" (Pokémon-style): a species that bit counts as seen even if it gets
+		-- away, so its Index slot shows the silhouette and its catch conditions. The name stays
+		-- hidden ("???") until the first one is landed.
+		local biteProfile = DataService.Get(player)
+		local known = biteProfile ~= nil and biteProfile.discovered[species.id] == true
+		if biteProfile and not known and biteProfile.seen[species.id] ~= true then
+			biteProfile.seen[species.id] = true
+			DataService.MarkDirty(player)
+		end
 		-- If the client never reports back, release the line when the bite expires.
 		task.delay(MAX_REEL_TIME, function()
 			if sessions[player] == session then
@@ -646,6 +655,7 @@ local function handleCast(player: Player): { [string]: any }
 			reel = reel,
 			motion = motion,
 			combo = combos[player] or 0, -- current Perfect streak, for the reel meter
+			known = known, -- false: never landed, so the reel shows "???" instead of the name
 		})
 	end)
 

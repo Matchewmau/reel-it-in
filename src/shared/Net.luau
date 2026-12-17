@@ -70,6 +70,8 @@ Net.Functions = {
 	"BuyMerchantBait",
 	"FuseRod",
 	"ClaimIndexReward",
+	"ClaimTitle", -- (titleId: string) -> { ok, titleId, equipped } claim an earned Index title (Config/Titles)
+	"EquipTitle", -- (titleId: string) -> { ok, equipped } wear an owned title; "" takes it off
 	"EquipBestPond",
 	"SaveSettings",
 	"NotifyOptIn", -- (action: "Shown" | "Accepted" | "Declined") -> { ok } opt-in card result (Phase 2.5)

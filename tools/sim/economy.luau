@@ -941,6 +941,67 @@ do
 	)
 end
 
+-- 5d1. Index titles and the capstone (2026-12-18) ------------------------------------------
+
+print("\n== Index titles and capstone rewards ==")
+do
+	-- Titles.luau asserts at load that every milestone and Mutation Index rule names exactly one
+	-- title; requiring it here runs those checks under the sim.
+	local Titles = requireNode(shared.Config.Titles)
+	check(
+		"every milestone and Mutation Index title has one wearable title",
+		#Titles.List == #IndexRewards.Milestones + #MutationIndex.Titles,
+		`({#Titles.List} titles)`
+	)
+	local capstoneTop = true
+	for _, def in Titles.List do
+		if def.tier > 7 or (def.id ~= "BestiaryMaster" and def.id ~= "LivingLegend" and def.tier >= 7) then
+			capstoneTop = false
+		end
+	end
+	check("only the two completion titles reach the Prismatic tier", capstoneTop)
+	local completeAll = IndexRewards.Get("CompleteAll")
+	local roe = 0
+	if completeAll then
+		for _, grant in IndexRewards.BaitGrants(completeAll.reward) do
+			if grant.baitId == "StarlightRoe" then
+				roe += grant.count
+			end
+		end
+	end
+	check("completing the Bestiary pays Mythic bait (Starlight Roe)", roe >= 5, `{roe} Roe`)
+	-- Chase-bait supply ceiling: all milestone Roe together stay under a day of Merchant stock
+	-- (~0.33 per hour), so the Index never replaces the Merchant as the Roe faucet.
+	local allRoe = 0
+	for _, def in IndexRewards.Milestones do
+		for _, grant in IndexRewards.BaitGrants(def.reward) do
+			if grant.baitId == "StarlightRoe" then
+				allRoe += grant.count
+			end
+		end
+	end
+	check("all Index Roe <= 8 (one-off, under a day of Merchant supply)", allRoe <= 8, `{allRoe} Roe`)
+	-- First-catch bonus over the starting roster stays under the capstone's Gold time.
+	local firstCatchSeconds = 0
+	for _, species in Creatures.List do
+		if species.biome ~= "Thermal" then
+			local def = IndexRewards.FirstCatch[species.rarity]
+			firstCatchSeconds += if def then def.incomeSeconds else 0
+		end
+	end
+	check(
+		"first-catch bonuses over the starting waters < the capstone's income time",
+		completeAll ~= nil and firstCatchSeconds < completeAll.reward.incomeSeconds,
+		`({firstCatchSeconds} s vs {if completeAll then completeAll.reward.incomeSeconds else 0} s)`
+	)
+	check(
+		"first-catch bonus pays the floor at zero income and scales with income",
+		IndexRewards.FirstCatchGold("Mythic", 0) == IndexRewards.FirstCatch.Mythic.gold
+			and IndexRewards.FirstCatchGold("Mythic", 10_000)
+				== 10_000 * IndexRewards.FirstCatch.Mythic.incomeSeconds
+	)
+end
+
 -- 5d2. Seasonal species (plan 3.2) --------------------------------------------------------
 
 print("\n== Seasonal rotation ==")

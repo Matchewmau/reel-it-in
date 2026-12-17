@@ -20,6 +20,8 @@
 --   MerchantBuy  1      { baitId, bundles, cost }
 --   RodFuse      1      { rodId, cost, stars, starsGained }
 --   IndexClaim   1      { milestoneId, gold, baitId?, luckBonus, freeRodPull? }
+--   IndexDiscovery 1    { speciesId, rarity, gold }  first catch of a species paid its
+--                                     IndexRewards.FirstCatch bonus
 --   EquipBest    count  {}            amount = creatures slotted by EquipBestPond
 --   PondIncome   1      { gold }      passive income since the last report (batched, see
 --                                     PondConfig.IncomeReportSeconds) so analytics stays under its rate limit
@@ -72,6 +74,7 @@ GameEvents.NAMES = {
 	MerchantBuy = true,
 	RodFuse = true,
 	IndexClaim = true,
+	IndexDiscovery = true,
 	EquipBest = true,
 	PondIncome = true,
 	OfflineEarnings = true,

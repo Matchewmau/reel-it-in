@@ -38,7 +38,11 @@ export type IndexReward = {
 	baitCount: number?,
 	luckBonus: number,
 	freeRodPull: boolean?,
+	-- More bait on top of `baitId` (2026-12-18: the capstone pays several chase baits).
+	bonusBaits: { BaitGrant }?,
 }
+
+export type BaitGrant = { baitId: string, count: number }
 
 export type MilestoneDef = {
 	id: string,
@@ -111,6 +115,7 @@ IndexRewards.Milestones = {
 			baitId = "SquidInkCapsule",
 			baitCount = 5,
 			luckBonus = 0,
+			bonusBaits = { { baitId = "AmethystLure", count = 2 } },
 		},
 	},
 	{
@@ -124,6 +129,7 @@ IndexRewards.Milestones = {
 			baitId = "PhoenixEmber", -- was 3 Starlight Roe: a Roe is now a Legendary-or-better floor
 			baitCount = 3,
 			luckBonus = 0,
+			bonusBaits = { { baitId = "AmethystLure", count = 3 } },
 		},
 	},
 	{
@@ -137,6 +143,7 @@ IndexRewards.Milestones = {
 			baitId = "StarlightRoe",
 			baitCount = 2, -- was 3
 			luckBonus = 0,
+			bonusBaits = { { baitId = "PhoenixEmber", count = 3 } },
 		},
 	},
 	{
@@ -151,6 +158,7 @@ IndexRewards.Milestones = {
 			baitId = "GlowingFirefly",
 			baitCount = 10,
 			luckBonus = 0.05,
+			bonusBaits = { { baitId = "PhoenixEmber", count = 2 } },
 		},
 	},
 	{
@@ -165,6 +173,7 @@ IndexRewards.Milestones = {
 			baitId = "SquidInkCapsule",
 			baitCount = 10,
 			luckBonus = 0.05,
+			bonusBaits = { { baitId = "PhoenixEmber", count = 2 } },
 		},
 	},
 	{
@@ -173,13 +182,20 @@ IndexRewards.Milestones = {
 		description = `Discover all {STARTING} Freshwater and Saltwater species.`,
 		goal = STARTING,
 		biomes = STARTING_WATERS, -- Thermal has its own milestone (Grotto Keeper)
+		-- The capstone (owner, 2026-12-18: "a Mythic bait reward"). It already paid 3 Starlight
+		-- Roe, but the milestone card never showed its rewards; now it pays 5 Roe (about 15 h of
+		-- Merchant supply), 5 Phoenix Ember and 10 Amethyst Lure on top of the Gold, the
+		-- free rod pull and the prismatic "Bestiary Master" title (Config/Titles). The Gold
+		-- time stays 600 s and Luck stays +10%: research (`reports/Fish Index titles and
+		-- rewards.md`) says the capstone should be permanent and visible, not more Luck.
 		reward = {
 			gold = 500_000,
 			incomeSeconds = 600,
 			baitId = "StarlightRoe",
-			baitCount = 3, -- was 5
+			baitCount = 5, -- was 3 (first pass 5)
 			luckBonus = 0.10,
 			freeRodPull = true,
+			bonusBaits = { { baitId = "PhoenixEmber", count = 5 }, { baitId = "AmethystLure", count = 10 } },
 		},
 	},
 	{
@@ -196,6 +212,7 @@ IndexRewards.Milestones = {
 			baitId = "MineralGeode",
 			baitCount = 10,
 			luckBonus = 0.05,
+			bonusBaits = { { baitId = "StarlightRoe", count = 1 } },
 		},
 	},
 } :: { MilestoneDef }
@@ -234,9 +251,50 @@ for _, def in IndexRewards.Milestones do
 		assert(Baits.Get(baitId) ~= nil, `Unknown bait "{baitId}" on milestone "{def.id}"`)
 		assert((def.reward.baitCount or 0) >= 1, `Invalid baitCount on milestone "{def.id}"`)
 	end
+	local bonusBaits: { BaitGrant } = def.reward.bonusBaits or {}
+	for _, grant in bonusBaits do
+		assert(Baits.Get(grant.baitId) ~= nil, `Unknown bonus bait "{grant.baitId}" on milestone "{def.id}"`)
+		assert(grant.count >= 1, `Invalid bonus bait count on milestone "{def.id}"`)
+	end
 	byId[def.id] = def
 end
 assert(HALF > 6 and MOST > HALF and STARTING > MOST, "IndexRewards: roster too small for the discovery ladder")
+
+-- Every bait a milestone pays: `baitId` first, then `bonusBaits`.
+function IndexRewards.BaitGrants(reward: IndexReward): { BaitGrant }
+	local grants: { BaitGrant } = {}
+	if reward.baitId and (reward.baitCount or 0) > 0 then
+		table.insert(grants, { baitId = reward.baitId, count = reward.baitCount :: number })
+	end
+	local bonusBaits: { BaitGrant } = reward.bonusBaits or {}
+	for _, grant in bonusBaits do
+		table.insert(grants, grant)
+	end
+	return grants
+end
+
+-- First-catch bonus per new species (2026-12-18). The 18-to-24 stretch is the Index's slow
+-- part (the last species are the Legendaries and Mythics), so each new species pays
+-- max(floor, pond income x seconds), weighted to the rare tiers. Over the 24 starting species
+-- that is about 8 min of income in all, still under the 10 min capstone
+-- (`reports/Fish Index titles and rewards.md`; Pet Simulator 99 and Slime RNG pay per entry).
+IndexRewards.FirstCatch = {
+	Common = { gold = 500, incomeSeconds = 5 },
+	Uncommon = { gold = 1_000, incomeSeconds = 8 },
+	Rare = { gold = 2_500, incomeSeconds = 12 },
+	Epic = { gold = 5_000, incomeSeconds = 20 },
+	Legendary = { gold = 10_000, incomeSeconds = 30 },
+	Mythic = { gold = 25_000, incomeSeconds = 45 },
+} :: { [string]: { gold: number, incomeSeconds: number } }
+
+-- Gold for the first catch of a species of `rarity` at the given pond income (gold/sec).
+function IndexRewards.FirstCatchGold(rarity: string, pondIncome: number): number
+	local def = IndexRewards.FirstCatch[rarity]
+	if not def then
+		return 0
+	end
+	return math.max(def.gold, math.floor(math.max(0, pondIncome) * def.incomeSeconds))
+end
 
 function IndexRewards.Get(id: string): MilestoneDef?
 	return byId[id]

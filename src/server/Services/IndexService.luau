@@ -22,6 +22,7 @@ local Baits = require(Shared.Config.Baits)
 local IndexRewards = require(Shared.Config.IndexRewards)
 local MutationIndex = require(Shared.Config.MutationIndex)
 local Mutations = require(Shared.Config.Mutations)
+local Titles = require(Shared.Config.Titles)
 
 local DataService = require(script.Parent.DataService)
 local GachaService = require(script.Parent.GachaService)
@@ -40,6 +41,9 @@ local function fail(message: string): { [string]: any }
 end
 
 local TITLE_ATTRIBUTE = "IndexTitle"
+-- The worn Config/Titles id (nil = none). Every client draws the overhead tag and chat prefix
+-- from it (TitleController).
+local EQUIPPED_ATTRIBUTE = "EquippedTitle"
 
 -- Permanent luck from claimed Fish Index milestones (up to +0.20).
 local function milestoneLuck(profile: Profile): number
@@ -66,6 +70,43 @@ local function syncTitle(player: Player, summary: MutationIndex.GridSummary)
 	player:SetAttribute(TITLE_ATTRIBUTE, if title then title.name else nil)
 end
 
+-- Publishes the worn title; drops one that is no longer owned or no longer exists.
+local function syncEquipped(player: Player, profile: Profile)
+	local equipped = profile.titles.equipped
+	if equipped ~= "" and (profile.titles.owned[equipped] ~= true or Titles.Get(equipped) == nil) then
+		profile.titles.equipped = ""
+		equipped = ""
+	end
+	player:SetAttribute(EQUIPPED_ATTRIBUTE, if equipped ~= "" then equipped else nil)
+end
+
+local function titleEarned(profile: Profile, def: Titles.TitleDef, summary: MutationIndex.GridSummary): boolean
+	local _, _, earned = Titles.Progress(def, profile.discovered, summary)
+	return earned
+end
+
+-- Adds an earned title to the player's collection and wears it if nothing is worn or it
+-- outranks the worn one (a new title never replaces a better one the player chose). Returns
+-- true when it was newly added.
+local function grantTitle(player: Player, profile: Profile, def: Titles.TitleDef): boolean
+	if profile.titles.owned[def.id] == true then
+		return false
+	end
+	profile.titles.owned[def.id] = true
+	local worn = if profile.titles.equipped ~= "" then Titles.Get(profile.titles.equipped) else nil
+	if not worn or def.tier >= worn.tier then
+		profile.titles.equipped = def.id
+	end
+	syncEquipped(player, profile)
+	DataService.MarkDirty(player)
+	return true
+end
+
+local function titleFor(milestoneId: string): string?
+	local def = Titles.ForMilestone(milestoneId)
+	return if def then def.id else nil
+end
+
 local function buildIndexView(player: Player, profile: Profile): Types.IndexView
 	local discoveredCount = 0
 	local speciesViews: { [string]: Types.IndexSpeciesView } = {}
@@ -86,6 +127,7 @@ local function buildIndexView(player: Player, profile: Profile): Types.IndexView
 		local cells = MutationIndex.CountCells(mutations)
 		speciesViews[species.id] = {
 			discovered = isDiscovered,
+			seen = isDiscovered or profile.seen[species.id] == true,
 			count = if stat then stat.count elseif isDiscovered then 1 else 0,
 			bestWeight = if stat then stat.bestWeight else 0,
 			mutations = mutations,
@@ -132,7 +174,21 @@ local function buildIndexView(player: Player, profile: Profile): Types.IndexView
 				baitCount = def.reward.baitCount,
 				luckBonus = def.reward.luckBonus,
 				freeRodPull = def.reward.freeRodPull,
+				baits = IndexRewards.BaitGrants(def.reward),
+				titleId = titleFor(def.id),
 			},
+		})
+	end
+
+	local titles: { Types.TitleView } = {}
+	for _, def in Titles.List do
+		local progress, goal, earned = Titles.Progress(def, profile.discovered, summary)
+		table.insert(titles, {
+			id = def.id,
+			progress = progress,
+			goal = goal,
+			earned = earned,
+			owned = profile.titles.owned[def.id] == true,
 		})
 	end
 
@@ -143,6 +199,8 @@ local function buildIndexView(player: Player, profile: Profile): Types.IndexView
 		species = speciesViews,
 		milestones = milestones,
 		grid = grid,
+		titles = titles,
+		equippedTitle = profile.titles.equipped,
 	}
 end
 
@@ -179,16 +237,14 @@ local function handleClaimIndexReward(player: Player, milestoneId: any): { [stri
 	DataService.AddGold(player, gold)
 
 	local summaryParts: { string } = { `{Format.Number(gold)} Gold` }
-	local baitId = reward.baitId
-	local baitCount = reward.baitCount
-	if baitId and baitCount then
-		local baitDef = Baits.Get(baitId)
+	for _, grant in IndexRewards.BaitGrants(reward) do
+		local baitDef = Baits.Get(grant.baitId)
 		if baitDef then
-			profile.baits[baitId] = math.min(MAX_BAIT_STACK, (profile.baits[baitId] or 0) + baitCount)
-			if profile.equippedBait == baitId then
-				player:SetAttribute("BaitId", baitId)
+			profile.baits[grant.baitId] = math.min(MAX_BAIT_STACK, (profile.baits[grant.baitId] or 0) + grant.count)
+			if profile.equippedBait == grant.baitId then
+				player:SetAttribute("BaitId", grant.baitId)
 			end
-			table.insert(summaryParts, `{baitCount}x {baitDef.name}`)
+			table.insert(summaryParts, `{grant.count}x {baitDef.name}`)
 		end
 	end
 
@@ -201,6 +257,13 @@ local function handleClaimIndexReward(player: Player, milestoneId: any): { [stri
 	if reward.freeRodPull then
 		pullResults = GachaService.GrantFreeRodPull(player)
 		table.insert(summaryParts, "Free Rod Pull")
+	end
+
+	-- The milestone's title comes with it (the rule is the same milestone, so it is earned).
+	local title = Titles.ForMilestone(def.id)
+	local titleAdded = title ~= nil and grantTitle(player, profile, title)
+	if title and titleAdded then
+		table.insert(summaryParts, `the "{title.name}" title`)
 	end
 
 	DataService.MarkDirty(player)
@@ -222,7 +285,60 @@ local function handleClaimIndexReward(player: Player, milestoneId: any): { [stri
 		luckBonus = reward.luckBonus,
 		freeRodPull = reward.freeRodPull == true,
 		pullResults = pullResults,
+		baits = IndexRewards.BaitGrants(reward),
+		titleId = if title and titleAdded then title.id else nil,
 	}
+end
+
+local function handleClaimTitle(player: Player, titleId: any): { [string]: any }
+	if not RateLimiter.Check(player, "ClaimTitle", 0.5) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(titleId) ~= "string" then
+		return fail("Invalid request.")
+	end
+	local def = Titles.Get(titleId)
+	if not def then
+		return fail("Unknown title.")
+	end
+	if profile.titles.owned[def.id] == true then
+		return fail("You already have this title.")
+	end
+	if not titleEarned(profile, def, MutationIndex.Summarize(profile.indexStats)) then
+		return fail(Titles.Requirement(def))
+	end
+	grantTitle(player, profile, def)
+	Net.Event("Notify"):FireClient(player, `Title claimed: {def.name}!`, "good")
+	return { ok = true, titleId = def.id, equipped = profile.titles.equipped }
+end
+
+local function handleEquipTitle(player: Player, titleId: any): { [string]: any }
+	if not RateLimiter.Check(player, "EquipTitle", 0.5) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	if type(titleId) ~= "string" then
+		return fail("Invalid request.")
+	end
+	if titleId ~= "" then
+		if Titles.Get(titleId) == nil then
+			return fail("Unknown title.")
+		end
+		if profile.titles.owned[titleId] ~= true then
+			return fail("Claim this title in the Fish Index first.")
+		end
+	end
+	profile.titles.equipped = titleId
+	syncEquipped(player, profile)
+	DataService.MarkDirty(player)
+	return { ok = true, equipped = profile.titles.equipped }
 end
 
 local function onCatch(player: Player, name: string, _amount: number, context: { [string]: any })
@@ -273,6 +389,20 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 	end
 	local notify = Net.Event("Notify")
 
+	-- First catch of a species: the per-species discovery bonus (IndexRewards.FirstCatch).
+	if priorCount == 0 then
+		local bonus = IndexRewards.FirstCatchGold(species.rarity, PondService.GetIncome(player))
+		if bonus > 0 then
+			DataService.AddGold(player, bonus)
+			GameEvents.Fire(player, "IndexDiscovery", 1, {
+				speciesId = species.id,
+				rarity = species.rarity,
+				gold = bonus,
+			})
+			notify:FireClient(player, `New species logged! +{Format.Number(bonus)} Gold discovery bonus`, "good")
+		end
+	end
+
 	-- "New personal best!" only on a repeat catch that beats a recorded weight.
 	if priorCount > 0 and priorBest > 0 and weight > priorBest then
 		notify:FireClient(
@@ -310,13 +440,30 @@ local function onCatch(player: Player, name: string, _amount: number, context: {
 	local oldTitle = MutationIndex.GetTitles(before)
 	local newTitle = MutationIndex.GetTitles(after)
 	if newTitle and newTitle ~= oldTitle then
-		notify:FireClient(player, `New title: {newTitle.name}!`, "good")
 		syncTitle(player, after)
+	end
+	-- Titles this catch made claimable. FishingService marks the species discovered before
+	-- firing "Catch", so `before` judges the discovery milestones without this species.
+	local discoveredBefore = profile.discovered
+	if priorCount == 0 then
+		discoveredBefore = table.clone(profile.discovered)
+		discoveredBefore[speciesId] = nil
+	end
+	for _, def in Titles.List do
+		if profile.titles.owned[def.id] ~= true then
+			local _, _, earnedNow = Titles.Progress(def, profile.discovered, after)
+			local _, _, earnedBefore = Titles.Progress(def, discoveredBefore, before)
+			if earnedNow and not earnedBefore then
+				notify:FireClient(player, `Title unlocked: {def.name}! Claim it in the Fish Index.`, "good")
+			end
+		end
 	end
 end
 
 function IndexService.Init()
 	Net.Handle("ClaimIndexReward", handleClaimIndexReward)
+	Net.Handle("ClaimTitle", handleClaimTitle)
+	Net.Handle("EquipTitle", handleEquipTitle)
 	GameEvents.On(onCatch)
 
 	DataService.RegisterSnapshotExtension(function(player: Player, snapshot: { [string]: any })
@@ -329,6 +476,7 @@ function IndexService.Init()
 
 	DataService.OnProfileLoaded(function(player: Player, profile: Profile)
 		syncTitle(player, MutationIndex.Summarize(profile.indexStats))
+		syncEquipped(player, profile)
 	end)
 end
 

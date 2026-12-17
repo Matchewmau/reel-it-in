@@ -25,6 +25,7 @@ local GachaRevealController = require(Controllers.GachaRevealController)
 local LeaderboardController = require(Controllers.LeaderboardController)
 local SocialController = require(Controllers.SocialController)
 local LiveEventController = require(Controllers.LiveEventController)
+local TitleController = require(Controllers.TitleController)
 
 local ordered: { { Init: () -> (), Start: () -> () } } = {
 	AudioController,
@@ -46,6 +47,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	LeaderboardController,
 	SocialController,
 	LiveEventController,
+	TitleController,
 }
 
 for _, controller in ordered do
