@@ -42,6 +42,7 @@ local CameraController = require(script.Parent.CameraController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
 local HUDController = require(script.Parent.HUDController)
 local Kit = require(script.Parent.Parent.UI.Kit)
+local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
 local Effects = require(script.Parent.Parent.Visual.Effects)
@@ -55,6 +56,7 @@ type BitePayload = {
 	reel: ReelDifficulty,
 	motion: ReelProfiles.ReelMotion?, -- movement personality (absent from an older server)
 	combo: number?, -- current Perfect streak
+	known: boolean?, -- false: never landed, so the name stays "???" (nil from an older server)
 }
 
 -- Design tokens (UI/Tokens.luau, "Give every colour a job"): Abyss body, Deep wells,
@@ -74,7 +76,15 @@ local SETTLE_EDGE_THICKNESS = 3.6
 local SETTLE_EDGE_REST = 2.5
 local SETTLE_LABEL = "READY"
 local CLIENT_REEL_TIMEOUT = 60
+-- A Cast or ReelFinish request that has not answered after this many seconds is treated as lost:
+-- the line resets on both sides (ResetLine) instead of leaving the player stuck in "Casting...".
+-- Server answers take well under a second; 12 s covers a bad mobile connection.
+local REQUEST_WATCHDOG_SECONDS = 12
 -- Unattended catches are kept after ReelMastery.Reveal(...).hold seconds. Casting again keeps one immediately.
+-- First-catch name reveal: "???" on the card, then the name pops in (Fish Index mystery).
+local NAME_REVEAL_DELAY = 0.45
+local NAME_REVEAL_POP = 1.35
+local NAME_REVEAL_TWEEN = TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local CATCH_CARD_DELAY = 0.80 -- Lets the 0.75s parabolic fish leap into raised hands finish cleanly.
 local CARD_SLIDE_TWEEN = T.Motion.CardSlide
 local SINK_ACTION = "ReelItInReelSink"
@@ -149,6 +159,9 @@ local rng = Random.new()
 type State = "Idle" | "Casting" | "Waiting" | "Reeling" | "Result"
 local state: State = "Idle"
 local castId = 0
+-- Bumped by every hard reset (death, respawn, watchdog). A request started under an older
+-- generation drops its answer, so a late reply can never put a reset line back.
+local lineGen = 0
 local heldInputs = 0
 local promptsShown = 0
 local reelConnection: RBXScriptConnection? = nil
@@ -513,7 +526,7 @@ local function showCatch(response: { [string]: any })
 	if creature.colossal then
 		cardBanner.Text = "★ COLOSSAL CATCH! ★"
 	elseif response.isNew then
-		cardBanner.Text = "YOU CAUGHT A NEW CREATURE!"
+		cardBanner.Text = "NEW SPECIES DISCOVERED!"
 	elseif perfect then
 		cardBanner.Text = if combo >= 2 then `★ PERFECT x{combo}! ★` else "★ PERFECT CATCH! ★"
 	else
@@ -525,7 +538,9 @@ local function showCatch(response: { [string]: any })
 	cardTagStroke.Color = info.color
 	colossalBadge.Visible = creature.colossal
 
-	cardName.Text = species.name
+	-- A first catch lands as "???" and the name is revealed once the card is up.
+	local revealName = response.isNew == true
+	cardName.Text = if revealName then "???" else species.name
 	local details = { `[{species.rarity}]`, Format.Weight(creature.weight) }
 	if creature.mutation ~= "Normal" then
 		table.insert(details, `{mutation.name} ×{mutation.multiplier}`)
@@ -544,6 +559,7 @@ local function showCatch(response: { [string]: any })
 	-- the sale, so the card says so instead of offering it.
 	local catchAutoLocked = response.autoLocked == true and not catchAutoSold
 	keepCaption.Text = if catchAutoSold then "NICE!" else "KEEP"
+	ButtonIcon.Attach(sellButton, if catchAutoLocked then "Lock" else "Sell", saleLabel)
 	sellButton.Interactable = not catchAutoSold and not catchAutoLocked
 	Kit.SetRole(sellButton, if catchAutoLocked then "Disabled" else "Sun")
 	-- PLACE NOW row: hidden (and the card shorter) when this fish was auto-sold.
@@ -562,7 +578,7 @@ local function showCatch(response: { [string]: any })
 		saleLabel.Text = `AUTO-SOLD +{Format.Number(autoSold.gold :: number)}g`
 		cardIncome.Text = "Backpack full: sold for space"
 	elseif catchAutoLocked then
-		saleLabel.Text = "🔒 LOCKED"
+		saleLabel.Text = "LOCKED"
 	else
 		local snapshot = ClientState.Snapshot
 		local prestige = if snapshot then snapshot.prestige else nil
@@ -636,6 +652,30 @@ local function showCatch(response: { [string]: any })
 		cardScaleTween = scaleTween
 		slideTween:Play()
 		scaleTween:Play()
+
+		if revealName then
+			task.delay(NAME_REVEAL_DELAY, function()
+				if catchRevealSeq ~= mySeq then
+					return
+				end
+				cardName.Text = species.name
+				local pop = cardName:FindFirstChild("RevealScale") :: UIScale?
+				if not pop then
+					local created = Instance.new("UIScale")
+					created.Name = "RevealScale"
+					created.Parent = cardName
+					pop = created
+				end
+				local scale = pop :: UIScale
+				AudioController.Play("IndexMilestone")
+				if ClientSettings.Get().reducedMotion then
+					scale.Scale = 1
+				else
+					scale.Scale = NAME_REVEAL_POP
+					TweenService:Create(scale, NAME_REVEAL_TWEEN, { Scale = 1 }):Play()
+				end
+			end)
+		end
 
 		local confetti = math.max(beat.confetti, if response.isNew or perfect then 14 else 0)
 		if settings.lowVfx or Lod.LowVfx() then
@@ -750,7 +790,20 @@ local function finishReel(success: boolean, perfect: boolean)
 	if not success then
 		playLineSnap()
 	end
+	local gen = lineGen
+	task.delay(REQUEST_WATCHDOG_SECONDS, function()
+		if lineGen == gen and inState("Result") and not catchUid then
+			ReelController.ResetLine(true, "Lost the connection to the fish. Your line was reset.")
+		end
+	end)
 	local response = Net.Invoke("ReelFinish", castId, success, success and perfect)
+	if lineGen ~= gen then
+		-- Reset while waiting: the catch (if any) is already in the backpack.
+		if response.ok and response.caught then
+			HUDController.Toast("Your catch went to your Backpack.", "good")
+		end
+		return
+	end
 	if response.ok and response.caught then
 		showCatch(response)
 	else
@@ -762,7 +815,9 @@ local function finishReel(success: boolean, perfect: boolean)
 			"info"
 		)
 		task.wait(0.6)
-		state = "Idle"
+		if lineGen == gen then
+			state = "Idle"
+		end
 	end
 end
 
@@ -814,7 +869,10 @@ local function startReel(payload: BitePayload)
 	-- frame rim, the header's inner rim and the tier chip take the rarity colour, and the chip
 	-- also spells the tier and shows its pips, so rarity never rides on colour alone.
 	local rarity: Types.Rarity = payload.rarity
-	local speciesName = string.upper(if species then species.name else "Unknown")
+	-- A species never landed stays a mystery until it is: "???" (the rarity still shows).
+	local speciesName = if payload.known == false
+		then "???"
+		else string.upper(if species then species.name else "Unknown")
 	reelTitle.Text = if Kit.IsCompact() then speciesName else `REELING: {speciesName}`
 	setRarityChip(rarity, info.color)
 	reelBannerAccent.Color = info.color
@@ -1123,6 +1181,43 @@ local function showCastBlocked(response: { [string]: any })
 	end
 end
 
+-- Hard reset: puts the line, the reel HUD, the catch card and movement back to Idle whatever
+-- state they are in. Runs on death (Reset Character), on every respawn, and from the request
+-- watchdog. `askServer` also clears the server's session (death and respawn already do that
+-- on the server, FishingService.watchCharacter).
+function ReelController.ResetLine(askServer: boolean, message: string?)
+	lineGen += 1
+	castId = 0 -- a Bite for the old cast no longer matches (server ids start at 1)
+	if reelConnection then
+		reelConnection:Disconnect()
+		reelConnection = nil
+	end
+	ContextActionService:UnbindAction(SINK_ACTION)
+	reelFrame.Visible = false
+	heldInputs = 0
+	AudioController.StopLoop("reel")
+	CameraController.SetTargetFOV(nil)
+	setStatus(nil)
+	hideCastHelp()
+	-- A sell or place still in flight no longer pins the card; its late answer finds no card.
+	selling = false
+	placing = false
+	dismissCatch()
+	state = "Idle"
+	setMovementLocked(false)
+	if askServer then
+		task.spawn(function()
+			local response = Net.Invoke("ResetLine")
+			if response.ok and response.baitRefunded == true then
+				HUDController.Toast("Line reset. Your bait was saved.", "info")
+			end
+		end)
+	end
+	if message then
+		HUDController.Toast(message, "info")
+	end
+end
+
 tryCast = function()
 	if state == "Waiting" then
 		cancelCast()
@@ -1140,7 +1235,20 @@ tryCast = function()
 	setStatus("Casting...")
 
 	lastCastAttempt = os.clock()
+	local gen = lineGen
+	task.delay(REQUEST_WATCHDOG_SECONDS, function()
+		if lineGen == gen and inState("Casting") then
+			ReelController.ResetLine(true, "The cast didn't go through. Your line was reset.")
+		end
+	end)
 	local response = Net.Invoke("Cast")
+	if lineGen ~= gen then
+		-- Reset while the cast was in flight: make sure the server drops it too.
+		if response.ok then
+			task.spawn(Net.Invoke, "ResetLine")
+		end
+		return
+	end
 	if not response.ok then
 		setMovementLocked(false)
 		setStatus(nil)
@@ -1948,6 +2056,10 @@ local function build()
 	roleCaption(saleLabel, "Sun")
 	saleLabel.ZIndex = 6
 
+	ButtonIcon.Attach(placeButton, "Place", placeCaption)
+	ButtonIcon.Attach(keepButton, "PutAway", keepCaption)
+	ButtonIcon.Attach(sellButton, "Sell", saleLabel)
+
 	keepButton.NextSelectionRight = sellButton
 	sellButton.NextSelectionLeft = keepButton
 	placeButton.NextSelectionDown = keepButton
@@ -2083,13 +2195,28 @@ function ReelController.Start()
 			refreshPlaceButton()
 		end
 	end)
-	player.CharacterAdded:Connect(function()
-		setMovementLocked(false)
-		if state == "Reeling" then
-			AudioController.StopLoop("reel")
-			CameraController.SetTargetFOV(nil)
+	-- Death (Reset Character included) and every respawn reset the line. The server ends its
+	-- side of the cast on both too, so the client only cleans up locally here.
+	local function watchCharacter(character: Model)
+		local humanoid = character:WaitForChild("Humanoid", 10)
+		if humanoid and humanoid:IsA("Humanoid") then
+			humanoid.Died:Connect(function()
+				if player.Character == character then
+					local busy = state ~= "Idle"
+					ReelController.ResetLine(false, if busy then "Your line was reset." else nil)
+				end
+			end)
 		end
+	end
+	player.CharacterAdded:Connect(function(character: Model)
+		-- Usually already reset by Died; this covers a respawn without a death.
+		local wasBusy = state ~= "Idle"
+		ReelController.ResetLine(false, if wasBusy then "Your line was reset." else nil)
+		watchCharacter(character)
 	end)
+	if player.Character then
+		task.spawn(watchCharacter, player.Character)
+	end
 	local hud = player:WaitForChild("PlayerGui"):WaitForChild("HUD")
 	hud:GetAttributeChangedSignal("ActiveTab"):Connect(function()
 		if hud:GetAttribute("ActiveTab") then

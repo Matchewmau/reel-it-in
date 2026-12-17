@@ -33,6 +33,7 @@ local Biomes = require(Shared.Config.Biomes)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
 local IndexRewards = require(Shared.Config.IndexRewards)
+local Titles = require(Shared.Config.Titles)
 local Seasons = require(Shared.Config.Seasons)
 local Travel = require(Shared.Config.Travel)
 local WeatherConfig = require(Shared.Config.Weather)
@@ -720,6 +721,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 				then {
 					{
 						text = if holding then "Put Away" else "Show Off",
+						icon = if holding then "PutAway" else "ShowOff",
 						color = Color.Lagoon,
 						onClick = function()
 							if holding then
@@ -731,11 +733,18 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 							end
 						end,
 					},
-					{ text = "Keepsake", color = Color.Disabled, disabled = true, onClick = function() end },
+					{
+						text = "Keepsake",
+						icon = "Lock",
+						color = Color.Disabled,
+						disabled = true,
+						onClick = function() end,
+					},
 				}
 				else {
 					{
 						text = "Place",
+						icon = "Place",
 						color = Color.Kelp,
 						onClick = function()
 							task.spawn(HUDController.PlaceCreature, uid)
@@ -743,6 +752,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 					},
 					{
 						text = if locked then "Unlock" else "Lock",
+						icon = if locked then "Unlock" else "Lock",
 						color = Color.Lagoon,
 						onClick = function()
 							request("ToggleLock", nil, uid)
@@ -751,6 +761,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 					{
 						-- Carry it in your hands so other players can see it at full size.
 						text = if holding then "Put Away" else "Show Off",
+						icon = if holding then "PutAway" else "ShowOff",
 						color = Color.Lagoon,
 						onClick = function()
 							if holding then
@@ -764,6 +775,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 					},
 					{
 						text = if locked then "Locked" else `Sell {goldText(sellValue)}`,
+						icon = if locked then "Lock" else "Sell",
 						color = if locked then Color.Disabled else Color.Sun,
 						disabled = locked,
 						onClick = function()
@@ -1280,6 +1292,7 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 				buttons = {
 					{
 						text = "Show Off",
+						icon = "ShowOff",
 						color = Color.Lagoon,
 						onClick = function()
 							local fState = player:GetAttribute("FishingState")
@@ -1296,6 +1309,7 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 					},
 					{
 						text = "Remove",
+						icon = "Remove",
 						color = Color.Coral,
 						onClick = function()
 							request("PondRemove", nil, slot)
@@ -1466,21 +1480,6 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 				},
 			},
 		},
-		{
-			title = "Robux Store",
-			quality = "Robux",
-			color = Color.RobuxText,
-			subtitle = "Pond passes, rod finishes and the Angler's Club. Robux never buys Gold, Luck or odds.",
-			buttons = {
-				{
-					text = "Open Robux Store",
-					color = Color.RobuxText,
-					onClick = function()
-						HUDController.OpenTab("Store")
-					end,
-				},
-			},
-		},
 	}
 	return rows, "Tap Odds for every outcome. Shrine and crate use Gold only."
 end
@@ -1616,82 +1615,178 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 		},
 	}
 
-	-- Milestone Reward Cards (read from IndexService snapshot or graceful fallback)
-	local rawMilestones: any = if type(rawIndex) == "table" then (rawIndex.milestones or rawIndex.rewards) else nil
-	local milestonesList: { any } = {}
-	if type(rawMilestones) == "table" and #rawMilestones > 0 then
-		milestonesList = rawMilestones
-	else
-		milestonesList = {
-			{ id = "index_3", title = "Novice Collector (3 Species)", goal = 3, reward = "+5% Permanent Luck & Gold" },
-			{ id = "index_6", title = "Basin Explorer (6 Species)", goal = 6, reward = "+10% Permanent Luck & Gold" },
-			{
-				id = "index_9",
-				title = "Master Naturalist (9 Species)",
-				goal = 9,
-				reward = "+15% Permanent Luck & Gold",
-			},
-			{
-				id = "index_12",
-				title = "Grand Ichthyologist (12 Species)",
-				goal = 12,
-				reward = "+25% Permanent Luck & Mythic Bonus",
-			},
-		}
+	-- Milestone cards: every reward spelled out (Gold, each bait, Luck, pull, title) with the
+	-- best bait as the card art, so a milestone shows what it pays before it is reached.
+	local rawMilestones: any = if type(rawIndex) == "table" then rawIndex.milestones else nil
+	local milestonesList: { any } = if type(rawMilestones) == "table" then rawMilestones else {}
+	if #milestonesList > 0 then
+		table.insert(rows, { title = "Discovery Milestones" })
+	end
+	for _, ms in milestonesList do
+		if type(ms) ~= "table" then
+			continue
+		end
+		local msId = tostring(ms.id or "")
+		local goal = if type(ms.goal) == "number" then ms.goal else totalSpecies
+		local progress = if type(ms.progress) == "number" then ms.progress else discoveredCount
+		local claimed = ms.claimed == true or claimedMap[msId] == true
+		local ready = not claimed and (ms.completed == true or progress >= goal)
+		local msTitle = tostring(ms.title or `Discover {goal} Species`)
+		local reward: any = if type(ms.reward) == "table" then ms.reward else {}
+		local parts: { string } = {}
+		if type(reward.gold) == "number" and reward.gold > 0 then
+			table.insert(parts, `{Format.Number(reward.gold)} Gold`)
+		end
+		local grants: { any } = if type(reward.baits) == "table" then reward.baits else {}
+		if #grants == 0 and type(reward.baitId) == "string" then
+			grants = { { baitId = reward.baitId, count = reward.baitCount or 1 } }
+		end
+		local artBait: string? = nil
+		local artValue = -1
+		for _, grant in grants do
+			local baitDef = if type(grant) == "table" then Baits.Get(grant.baitId) else nil
+			if baitDef then
+				table.insert(parts, `{grant.count}x {baitDef.name}`)
+				local value = Rarities.Get(baitDef.rarity).order
+				if value > artValue then
+					artValue, artBait = value, baitDef.id
+				end
+			end
+		end
+		if type(reward.luckBonus) == "number" and reward.luckBonus > 0 then
+			table.insert(parts, `+{Format.Percent(reward.luckBonus)} Permanent Luck`)
+		end
+		if reward.freeRodPull == true then
+			table.insert(parts, "Free Rod Pull")
+		end
+		local titleDef = if type(reward.titleId) == "string" then Titles.Get(reward.titleId) else nil
+		if titleDef then
+			table.insert(parts, `"{titleDef.name}" title`)
+		end
+		local capstone = msId == "CompleteAll"
+
+		local buttons: { RowButton }? = nil
+		if ready and msId ~= "" then
+			buttons = {
+				{
+					text = "Claim Reward",
+					icon = "Claim",
+					color = Color.Sun, -- claiming earns Gold
+					onClick = function()
+						request("ClaimIndexReward", function(response: { [string]: any })
+							AudioController.Play("IndexMilestone")
+							AudioController.Play("CoinGain")
+							local gold = if type(response.gold) == "number" then response.gold else 0
+							HUDController.Toast(`{msTitle} claimed! +{Format.Number(gold)} Gold`, "good")
+						end, msId)
+					end,
+				},
+			}
+		end
+
+		table.insert(rows, {
+			title = msTitle,
+			quality = if claimed
+				then "CLAIMED ✓"
+				elseif ready then "READY TO CLAIM!"
+				else `{math.min(progress, goal)}/{goal}`,
+			highlight = if ready then "★ READY!" elseif capstone and not claimed then "CAPSTONE" else nil,
+			color = if ready
+				then Color.Sun
+				elseif claimed then Color.Kelp
+				elseif capstone then Color.Pearl
+				else Color.Shoal,
+			preview = if artBait then { kind = "Bait", id = artBait } else nil,
+			progress = if claimed
+				then nil
+				else {
+					current = math.min(progress, goal),
+					max = goal,
+					label = `{math.min(progress, goal)} / {goal}`,
+					color = if ready then Color.Sun else Color.Kelp,
+				},
+			subtitle = `{tostring(ms.description or "")}\nReward: {table.concat(parts, " · ")}`,
+			buttons = buttons,
+		})
 	end
 
-	for _, ms in milestonesList do
-		if type(ms) == "table" then
-			local msId = tostring(ms.id or "")
-			local goal = if type(ms.goal) == "number"
-				then ms.goal
-				elseif type(ms.target) == "number" then ms.target
-				elseif type(ms.required) == "number" then ms.required
-				else totalSpecies
-			local progress = if type(ms.progress) == "number" then ms.progress else discoveredCount
-			local claimed = ms.claimed == true or claimedMap[msId] == true
-			local ready = not claimed
-				and (ms.canClaim == true or ms.ready == true or ms.unlocked == true or progress >= goal)
-			local rewardText = if type(ms.reward) == "string" and ms.reward ~= ""
-				then ms.reward
-				elseif type(ms.rewardText) == "string" and ms.rewardText ~= "" then ms.rewardText
-				elseif type(ms.description) == "string" and ms.description ~= "" then ms.description
-				elseif type(ms.gold) == "number" then `+{Format.Number(ms.gold)} Gold`
-				else "Milestone Reward"
-			local msTitle = tostring(ms.title or ms.name or ms.label or `Discover {goal} Species`)
-
+	-- Titles: every Index title, earned or not, shown as it looks over your head. Claim one when
+	-- its rule is met, then wear it (one at a time) or take it off.
+	local titleViews: any = if type(rawIndex) == "table" then rawIndex.titles else nil
+	if type(titleViews) == "table" and #titleViews > 0 then
+		local equipped = if type(rawIndex.equippedTitle) == "string" then rawIndex.equippedTitle else ""
+		local owned = 0
+		for _, view in titleViews do
+			if type(view) == "table" and view.owned == true then
+				owned += 1
+			end
+		end
+		table.insert(rows, { title = `Titles · {owned}/{#titleViews}` })
+		for _, view in titleViews do
+			local def = if type(view) == "table" then Titles.Get(tostring(view.id)) else nil
+			if not def then
+				continue
+			end
+			local isOwned = view.owned == true
+			local claimable = not isOwned and view.earned == true
+			local worn = isOwned and equipped == def.id
 			local buttons: { RowButton }? = nil
-			if ready and msId ~= "" then
+			if claimable then
 				buttons = {
 					{
-						text = "★ Claim Reward",
-						color = Color.Sun, -- claiming earns Gold
+						text = "Claim Title",
+						icon = "Claim",
+						color = Color.Kelp,
 						onClick = function()
-							request("ClaimIndexReward", function(response: { [string]: any })
+							request("ClaimTitle", function()
 								AudioController.Play("IndexMilestone")
-								AudioController.Play("CoinGain")
-								local msg = if type(response.message) == "string" and response.message ~= ""
-									then response.message
-									elseif type(response.gold) == "number" then `Milestone claimed! +{Format.Number(
-										response.gold
-									)} Gold!`
-									else `Claimed {msTitle}!`
-								HUDController.Toast(msg, "good")
-							end, msId)
+							end, def.id)
+						end,
+					},
+				}
+			elseif worn then
+				buttons = {
+					{
+						text = "Take Off",
+						icon = "PutAway",
+						color = Color.Lagoon,
+						onClick = function()
+							request("EquipTitle", nil, "")
+						end,
+					},
+				}
+			elseif isOwned then
+				buttons = {
+					{
+						text = "Wear",
+						icon = "Equip",
+						color = Color.Kelp,
+						onClick = function()
+							request("EquipTitle", function()
+								AudioController.Play("UiClick")
+							end, def.id)
 						end,
 					},
 				}
 			end
-
+			local progressNow = if type(view.progress) == "number" then view.progress else 0
+			local goalNow = if type(view.goal) == "number" then view.goal else 1
 			table.insert(rows, {
-				title = msTitle,
-				quality = if claimed
-					then "CLAIMED ✓"
-					elseif ready then "READY TO CLAIM!"
-					else `{math.min(progress, goal)}/{goal}`,
-				highlight = if ready then "★ READY!" else nil,
-				color = if ready then Color.Sun elseif claimed then Color.Kelp else Color.Shoal,
-				subtitle = `Reward: {rewardText}`,
+				title = def.name,
+				titleTag = def.id,
+				quality = if worn
+					then "WEARING"
+					elseif isOwned then "OWNED"
+					elseif claimable then "READY TO CLAIM!"
+					else `LOCKED · {math.min(progressNow, goalNow)}/{goalNow}`,
+				highlight = if claimable then "★ NEW TITLE" else nil,
+				color = if claimable
+					then Color.Kelp
+					elseif worn then Color.Pearl
+					elseif isOwned then Color.Lagoon
+					else Color.Shoal,
+				pills = { { text = string.upper(Titles.TierNames[def.tier] or ""), color = def.colors[1] } },
+				subtitle = `{def.flavor}\n{Titles.Requirement(def)}`,
 				buttons = buttons,
 			})
 		end
@@ -1784,7 +1879,8 @@ local TABS: { [string]: { title: string, build: (Snapshot) -> ({ Row }, string) 
 	Store = { title = "ROBUX STORE", build = StorePage.Rows }, -- Phase 3.3
 }
 -- The bottom tray and the 1-7 hotkeys: the only way between panel tabs (the in-panel tab
--- strip was removed so players learn the tray). The Robux Store opens from the Shop. Seven
+-- strip was removed so players learn the tray). The Robux Store opens from its own button under
+-- the pinned NEXT GOAL card in the quest column (SidebarController). Seven
 -- 52 px tiles still fit between the thumbstick and the jump button on the smallest phone.
 local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop", "Tide" }
 
@@ -3760,9 +3856,6 @@ local function build()
 
 	-- Centre: management panel + Guide & Settings modals.
 	panel = ManagementPanel.Create(gui, HUDController.ClosePanel)
-	ManagementPanel.SetTabHandler(panel, function(tabName: string)
-		HUDController.OpenTab(tabName)
-	end)
 	ManagementPanel.SetBackpackHandlers(panel, {
 		onSortChanged = function(nextSort: SortMode)
 			backpackSort = nextSort

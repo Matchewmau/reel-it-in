@@ -134,7 +134,7 @@ Monetization.Items = {
 		id = 2116435439,
 		subscriptionId = "",
 		name = "Tidal Glass Rod Finish",
-		description = "Sea-glass finish for every rod you own. Cosmetic only: no stat changes.",
+		description = "A sea-glass rod of its own with a breaking-wave tip: droplets, a tide ribbon on every cast and bubbles rising around you. Worn on any rod you equip (a gem keeps its tier). Cosmetic only: no stat changes.",
 		fallbackRobux = 99,
 		isRandom = false,
 		adOnly = false,
@@ -148,7 +148,7 @@ Monetization.Items = {
 		id = 2117941487,
 		subscriptionId = "",
 		name = "Ember Forge Rod Finish",
-		description = "Forge-dark rods with glowing ember accents, for every rod you own. Cosmetic only: no stat changes.",
+		description = "A smith's rod with an anvil guard and a white-hot hook: embers rise around you in a warm forge glow, and every catch throws a shower of sparks. Worn on any rod you equip. Cosmetic only: no stat changes.",
 		fallbackRobux = 149,
 		isRandom = false,
 		adOnly = false,
@@ -162,7 +162,7 @@ Monetization.Items = {
 		id = 2117521370,
 		subscriptionId = "",
 		name = "Royal Gold Rod Finish",
-		description = "Polished gold leaf for every rod you own. Cosmetic only: no stat changes.",
+		description = "A golden sceptre rod with a crown pommel: gold dust at your feet, sparkles around you, a gem crown over your head and a gold burst on every catch. Worn on any rod you equip. Cosmetic only: no stat changes.",
 		fallbackRobux = 199,
 		isRandom = false,
 		adOnly = false,
@@ -177,7 +177,7 @@ Monetization.Items = {
 		id = 0,
 		subscriptionId = "EXP-2057832500794884605",
 		name = "Angler's Club",
-		description = "Monthly. A CLUB tag on your pond sign, the members-only Aurora rod finish, and a free bundle of everyday bait (10 Earthworm + 10 Krill Paste) each day. No Gold, Luck or odds.",
+		description = "Monthly. A CLUB tag on your pond sign, the members-only Aurora Spire rod (aurora curtains swirl around you), and a free bundle of everyday bait (10 Earthworm + 10 Krill Paste) each day. No Gold, Luck or odds.",
 		fallbackRobux = 120,
 		isRandom = false,
 		adOnly = false,
@@ -231,7 +231,10 @@ Monetization.Items = {
 } :: { ItemDef }
 
 -- Rod finishes. Applied by every client from the Player attribute `RodSkin`
--- (FishingVisualController); the server sets it only while the player is entitled.
+-- (FishingVisualController); the server sets it only while the player is entitled. The four
+-- Robux finishes (RodSkinOrder) each swap in their own signature rod (Assets/RodFinishes,
+-- tools/studio/BuildGear) and carry element effects on the rod and the player (Config/FinishFx);
+-- `color` / `material` / `accent` tint a rod only when no signature model is present.
 Monetization.RodSkins = {
 	TidalGlass = {
 		id = "TidalGlass",
@@ -240,7 +243,7 @@ Monetization.RodSkins = {
 		material = Enum.Material.Glass,
 		accent = Color3.fromRGB(170, 245, 255),
 		clubOnly = false,
-		description = "Sea-glass blue.",
+		description = "Sea-glass rod, bubbles and droplets.",
 	},
 	EmberForge = {
 		id = "EmberForge",
@@ -249,7 +252,7 @@ Monetization.RodSkins = {
 		material = Enum.Material.Slate,
 		accent = Color3.fromRGB(255, 120, 48),
 		clubOnly = false,
-		description = "Forge-dark with glowing embers.",
+		description = "Smith's rod, embers and forge glow.",
 	},
 	RoyalGold = {
 		id = "RoyalGold",
@@ -258,7 +261,7 @@ Monetization.RodSkins = {
 		material = Enum.Material.Foil,
 		accent = Color3.fromRGB(255, 230, 140),
 		clubOnly = false,
-		description = "Polished gold leaf.",
+		description = "Gold sceptre rod, gold dust and a crown.",
 	},
 	ClubAurora = {
 		id = "ClubAurora",
@@ -267,7 +270,7 @@ Monetization.RodSkins = {
 		material = Enum.Material.SmoothPlastic,
 		accent = Color3.fromRGB(120, 255, 214),
 		clubOnly = true,
-		description = "Angler's Club members only.",
+		description = "Aurora Spire rod and aurora curtains. Angler's Club members only.",
 	},
 	-- Earned, never sold: unlocked with Tide Pearls in the Tidekeeper's Exchange
 	-- (Prestige.Shop PearlescentFinish), worn from the Tide page. No Robux item grants it.
@@ -308,7 +311,7 @@ Monetization.Club = {
 	MaxBaitStack = 9999, -- same cap as the Bait Merchant (GachaService)
 	Perks = {
 		"CLUB tag on your pond sign",
-		"Club Aurora rod finish",
+		"Aurora Spire rod finish (aurora curtains around you)",
 		"10 Earthworm + 10 Krill Paste every day",
 	},
 }

@@ -10,7 +10,8 @@
 --   2. a utility slot that hosts the HUD's Daily-claim + "?" guide row (MountUtility);
 --   3. the pinned next-step card: the guide step with its one-tap action while the chain runs,
 --      then the top NEXT GOAL (D4). The beginner step never hides behind a button (Andersen et
---      al., CHI 2012: context-sensitive guidance beats on-demand help).
+--      al., CHI 2012: context-sensitive guidance beats on-demand help);
+--   4. the ROBUX STORE button (Robux role), right under the card so the store is easy to find.
 -- On phones the column ends Kit.Compact.ThumbstickClearance above the bottom; if the card
 -- would cross that line, its detail text is dropped (the action button always stays). QUESTS,
 -- the trophy and the card's action are COMPACT_ROW_HEIGHT tall on phones (Kit.HudRow).
@@ -40,6 +41,7 @@ local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local AudioController = require(script.Parent.AudioController)
 local Kit = require(script.Parent.Parent.UI.Kit)
+local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
 
 type Action = GoalTracker.Action
@@ -48,6 +50,7 @@ type Goal = GoalTracker.Goal
 export type Handlers = {
 	runAction: (action: Action) -> (),
 	openLeaderboard: () -> (),
+	openStore: () -> (),
 }
 
 export type HudQuestsMode = "Popup" | "Sidebar"
@@ -136,6 +139,7 @@ local nextCardPadding: UIPadding
 local nextCardTitle: TextLabel
 local nextCardDetail: TextLabel
 local nextCardButton: TextButton
+local storeButton: TextButton
 local nextCardAction: Action? = nil
 local nextCardKey = "" -- the card's title; the detail is re-tried when it changes
 local detailSuppressed = false -- the detail did not fit above the thumbstick zone
@@ -355,7 +359,7 @@ end
 local function fixedHeight(scale: number): number
 	local used = 0
 	local count = 0
-	for _, item: GuiObject in { topRow, utilitySlot, nextCard } :: { GuiObject } do
+	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeButton } :: { GuiObject } do
 		if item.Visible then
 			used += item.AbsoluteSize.Y / scale
 			count += 1
@@ -903,6 +907,7 @@ local function buildColumn()
 		LayoutOrder = 1,
 		Parent = topRow,
 	}, "Lagoon", COMPACT_ROW_HEIGHT)
+	ButtonIcon.Attach(questsButton, "Quests")
 	questsButton.Activated:Connect(function()
 		SidebarController.Toggle()
 	end)
@@ -999,7 +1004,25 @@ local function buildColumn()
 		runAction(nextCardAction)
 	end)
 
-	-- (d) "Sidebar" variant: the quest sections docked open under the card (non-modal).
+	-- (d) The Robux Store, straight under the pinned card where players already look (owner,
+	-- 2026-12-18: it used to be the last row of the Shop list and was hard to find). Robux role:
+	-- paid items only, never Sun.
+	storeButton = Kit.RoleButton({
+		Name = "RobuxStoreButton",
+		Text = "ROBUX STORE",
+		TextSize = CAPTION,
+		Size = UDim2.new(1, -8, 0, DESKTOP_ROW_HEIGHT),
+		LayoutOrder = 4,
+		Parent = column,
+	}, "Robux", COMPACT_ROW_HEIGHT)
+	storeButton.Activated:Connect(function()
+		local current = handlers
+		if current then
+			current.openStore()
+		end
+	end)
+
+	-- (e) "Sidebar" variant: the quest sections docked open under the store (non-modal).
 	dockBody = Instance.new("ScrollingFrame")
 	dockBody.Name = "QuestDock"
 	dockBody.BackgroundTransparency = 1
@@ -1010,7 +1033,7 @@ local function buildColumn()
 	dockBody.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	dockBody.CanvasSize = UDim2.fromOffset(0, 0)
 	dockBody.Size = UDim2.new(1, -8, 0, 0)
-	dockBody.LayoutOrder = 4
+	dockBody.LayoutOrder = 5
 	dockBody.Visible = false
 	dockBody.Parent = column
 	Kit.List(dockBody, Enum.FillDirection.Vertical, 10)
@@ -1032,6 +1055,12 @@ local function buildColumn()
 			outline.Thickness = ROW_LABEL_STROKE
 		end
 		trophyButton.Size = UDim2.fromOffset(rowHeight, rowHeight)
+		storeButton.Size = UDim2.new(1, -8, 0, rowHeight)
+		storeButton.TextSize = if compact then T.Text.Body else CAPTION
+		local storeOutline = storeButton:FindFirstChild("TextOutline")
+		if storeOutline and storeOutline:IsA("UIStroke") then
+			storeOutline.Thickness = ROW_LABEL_STROKE
+		end
 		trophyButton.TextSize = if compact then T.Text.Title else T.Text.Button
 		nextCardButton.Size = UDim2.new(1, 0, 0, if compact then COMPACT_ROW_HEIGHT else DESKTOP_CARD_ACTION)
 		local padY = if compact then COMPACT_CARD_PAD_Y else DESKTOP_CARD_PAD_Y
@@ -1051,7 +1080,7 @@ local function buildColumn()
 	if camera then
 		camera:GetPropertyChangedSignal("ViewportSize"):Connect(layoutColumn)
 	end
-	for _, item: GuiObject in { topRow, utilitySlot, nextCard } :: { GuiObject } do
+	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeButton } :: { GuiObject } do
 		item:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
 		item:GetPropertyChangedSignal("Visible"):Connect(relayout)
 	end

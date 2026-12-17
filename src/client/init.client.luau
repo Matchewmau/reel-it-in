@@ -25,6 +25,7 @@ local GachaRevealController = require(Controllers.GachaRevealController)
 local LeaderboardController = require(Controllers.LeaderboardController)
 local SocialController = require(Controllers.SocialController)
 local LiveEventController = require(Controllers.LiveEventController)
+local TitleController = require(Controllers.TitleController)
 
 local ordered: { { Init: () -> (), Start: () -> () } } = {
 	AudioController,
@@ -46,6 +47,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	LeaderboardController,
 	SocialController,
 	LiveEventController,
+	TitleController,
 }
 
 for _, controller in ordered do
@@ -77,6 +79,9 @@ end)
 SidebarController.SetHandlers({
 	runAction = HUDController.RunAction,
 	openLeaderboard = LeaderboardController.Toggle,
+	openStore = function()
+		HUDController.OpenTab("Store")
+	end,
 })
 -- The HUD's Daily-claim + "?" guide row lives in the sidebar column, above the pinned card.
 SidebarController.MountUtility(HUDController.GetUtilityRow())

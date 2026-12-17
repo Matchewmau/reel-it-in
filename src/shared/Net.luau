@@ -39,6 +39,10 @@ Net.Functions = {
 	"Cast",
 	"CancelCast",
 	"ReelFinish",
+	-- () -> { ok, cleared, baitRefunded } ends the line whatever its state (FishingService.ResetLine):
+	--   the client's watchdog sends it when a cast or reel request never answered. Death and
+	--   respawn reset the line on the server without it.
+	"ResetLine",
 	"Equip",
 	-- HUD plan step 4 (FishingService): (biome: string, baitId: string?) -> { ok, biome, baitId,
 	--   weather, odds: { [Rarity]: pct }, baseOdds: { [Rarity]: pct }, species: { [Rarity]: { speciesId } },
@@ -66,6 +70,8 @@ Net.Functions = {
 	"BuyMerchantBait",
 	"FuseRod",
 	"ClaimIndexReward",
+	"ClaimTitle", -- (titleId: string) -> { ok, titleId, equipped } claim an earned Index title (Config/Titles)
+	"EquipTitle", -- (titleId: string) -> { ok, equipped } wear an owned title; "" takes it off
 	"EquipBestPond",
 	"SaveSettings",
 	"NotifyOptIn", -- (action: "Shown" | "Accepted" | "Declined") -> { ok } opt-in card result (Phase 2.5)

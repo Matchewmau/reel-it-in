@@ -408,6 +408,9 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 		color = ROBUX_INK,
 		pills = if #pills > 0 then pills else nil,
 		buttons = buttons,
+		-- Rod finishes show their own signature rod (each finish is a different rod, not a tint).
+		preview = if item.rodSkin then { kind = "RodFinish", id = item.rodSkin } else nil,
+		spinPreview = if item.rodSkin then true else nil,
 	}
 end
 

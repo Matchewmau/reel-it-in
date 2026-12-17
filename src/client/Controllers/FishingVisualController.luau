@@ -27,12 +27,14 @@ local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStor
 local Types = require(Shared.Types)
 local Baits = require(Shared.Config.Baits)
 local Monetization = require(Shared.Config.Monetization)
+local FinishFxConfig = require(Shared.Config.FinishFx)
 local CastPose = require(Shared.Config.CastPose)
 local Performance = require(Shared.Config.Performance)
 local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 
 local Effects = require(script.Parent.Parent.Visual.Effects)
+local FinishFx = require(script.Parent.Parent.Visual.FinishFx)
 local Lod = require(script.Parent.Parent.Visual.Lod)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local AudioController = require(script.Parent.AudioController)
@@ -45,6 +47,9 @@ type Visual = {
 	handle: BasePart, -- the anchored part we position each frame
 	tip: Attachment,
 	reel: Motor6D?,
+	rodFx: FinishFx.RodFx?, -- rod-finish particles and ribbon (nil = no finish effects)
+	aura: FinishFx.Aura?, -- rod-finish effects on the player
+	heldSeq: any, -- last HeldSeq seen, so a fresh catch fires the finish's catch burst once
 	castTrail: Effects.TrailHandle?,
 	trailUntil: number,
 	bobber: Model,
@@ -85,6 +90,7 @@ local BITE_SPLASH_INTERVAL = 0.45 -- seconds between splashes while a fish is on
 local REEL_SPEED = 16 -- radians per second while a fish is on
 local RECENT_CAST_MEMORY = 3 -- seconds a finished cast's position is remembered
 local FALLBACK_ROD_LENGTH = 5
+local TIER_GEM_SIZE = 0.2 -- studs; the earned rod's rarity gem on a finish rod's grip
 local REST_TILT = math.rad(25) -- rod angle above horizontal when idle
 local FISHING_TILT = math.rad(50) -- while the line is out
 local CAST_BACK_TILT = math.rad(125) -- wind-up behind the shoulder at the start of a cast
@@ -175,15 +181,50 @@ local function prepare(model: Model, root: BasePart)
 	end
 end
 
--- Returns the rod model, its Handle, the Tip attachment and the optional Reel joint.
-local function buildRod(rodId: string): (Model, BasePart, Attachment, Motor6D?)
+-- Returns the rod model, its Handle, the Tip attachment and the optional Reel joint. A worn
+-- finish with a signature rod (Assets/RodFinishes/<skinId>, BuildGear) replaces the rod's look:
+-- each finish is its own silhouette. Without one, the rod's own model is used (and tinted).
+local function buildRod(rodId: string, skinId: string): (Model, BasePart, Attachment, Motor6D?, boolean)
+	local finishModel = if skinId ~= "" then assetModel("RodFinishes", skinId) else nil
+	if finishModel then
+		local finishHandle = finishModel.PrimaryPart
+		local finishTip = finishModel:FindFirstChild("Tip", true)
+		if finishHandle and finishTip and finishTip:IsA("Attachment") then
+			prepare(finishModel, finishHandle)
+			-- The finish hides the earned rod's own model, so a gem in the rod's rarity colour on
+			-- the butt of the grip (clear of the hand) keeps the earned tier visible: paid looks
+			-- never hide earned progress.
+			local rodDef = Rods.Get(rodId)
+			if rodDef then
+				local gem =
+					localPart("RodTierGem", Vector3.one * TIER_GEM_SIZE, Rarities.Get(rodDef.rarity).color, false)
+				gem.Material = Enum.Material.Neon
+				gem.CFrame = finishHandle.CFrame
+					* CFrame.new(
+						0,
+						finishHandle.Size.Y / 2 + TIER_GEM_SIZE * 0.3,
+						finishHandle.Size.Z / 2 - TIER_GEM_SIZE
+					)
+					* CFrame.Angles(0, math.rad(45), 0)
+				gem.Parent = finishModel
+				weldTo(finishHandle, gem)
+			end
+			local finishReel = finishHandle:FindFirstChild("Reel")
+			return finishModel,
+				finishHandle,
+				finishTip,
+				if finishReel and finishReel:IsA("Motor6D") then finishReel else nil,
+				true
+		end
+		finishModel:Destroy()
+	end
 	local authored = assetModel("Rods", rodId)
 	local handle = if authored then authored.PrimaryPart else nil
 	local tip = if authored then authored:FindFirstChild("Tip", true) else nil
 	if authored and handle and tip and tip:IsA("Attachment") then
 		prepare(authored, handle)
 		local reel = handle:FindFirstChild("Reel")
-		return authored, handle, tip, if reel and reel:IsA("Motor6D") then reel else nil
+		return authored, handle, tip, if reel and reel:IsA("Motor6D") then reel else nil, false
 	end
 	if authored then
 		authored:Destroy()
@@ -210,7 +251,7 @@ local function buildRod(rodId: string): (Model, BasePart, Attachment, Motor6D?)
 	fallbackTip.Name = "Tip"
 	fallbackTip.Position = Vector3.new(0, 0, -FALLBACK_ROD_LENGTH / 2)
 	fallbackTip.Parent = shaft
-	return model, fallbackHandle, fallbackTip, nil
+	return model, fallbackHandle, fallbackTip, nil, false
 end
 
 -- Returns the bobber model, its root and the attachment the line ties to.
@@ -417,14 +458,17 @@ local function build(player: Player, rodId: string, skinId: string): Visual
 	folder.Name = "Fishing_" .. player.UserId
 	folder.Parent = container
 
-	local rod, handle, tip, reel = buildRod(rodId)
+	local rod, handle, tip, reel, isFinishModel = buildRod(rodId, skinId)
 	local bobber, bobberRoot, lineEnd = buildBobber()
 
 	local rodDef = Rods.Get(rodId)
 	local skin = Monetization.GetRodSkin(skinId)
-	if skin then
+	if skin and not isFinishModel then
 		applySkin(rod, skin)
 	end
+	-- Element effects (Config/FinishFx): on the rod, and an aura on the player.
+	local rodFx = if skin then FinishFx.AttachRod(rod, tip, skinId) else nil
+	local aura = if skin then FinishFx.CreateAura(skinId, folder) else nil
 	local trailColor = if skin
 		then skin.accent
 		elseif rodDef and rodDef.rarity ~= "Common" then Rarities.Get(rodDef.rarity).color
@@ -521,6 +565,9 @@ local function build(player: Player, rodId: string, skinId: string): Visual
 		handle = handle,
 		tip = tip,
 		reel = reel,
+		rodFx = rodFx,
+		aura = aura,
+		heldSeq = player:GetAttribute("HeldSeq"),
 		castTrail = castTrail,
 		trailUntil = 0,
 		bobber = bobber,
@@ -657,6 +704,34 @@ local function paintAlert(visual: Visual, rarity: Types.Rarity?)
 	visual.alertGlowPrismatic.Enabled = prismatic
 end
 
+-- The finish's player aura: shown while the character is in the world (also while showing off a
+-- fish, which is the flex moment), stepped back while a line is out, and a burst on each fresh
+-- catch (HeldSeq bumps with HeldFromCatch).
+local function updateFinishAura(
+	player: Player,
+	visual: Visual,
+	root: BasePart?,
+	cameraDistance: number,
+	isLocal: boolean,
+	now: number
+)
+	local aura = visual.aura
+	if not aura then
+		return
+	end
+	local rawState = player:GetAttribute("FishingState")
+	local fishing = rawState == "Waiting" or rawState == "Biting"
+	local intensity = FinishFx.Intensity(cameraDistance, FinishFxConfig.AuraDistance, isLocal, true)
+	FinishFx.UpdateAura(aura, root, now, intensity, fishing)
+	local seq = player:GetAttribute("HeldSeq")
+	if seq ~= visual.heldSeq then
+		visual.heldSeq = seq
+		if seq ~= nil and player:GetAttribute("HeldFromCatch") == true then
+			FinishFx.CatchBurst(aura)
+		end
+	end
+end
+
 local function update(player: Player, visual: Visual, now: number, dt: number)
 	-- Lod.CharacterRoot is nil while the character is streamed out.
 	local root = Lod.CharacterRoot(player)
@@ -664,6 +739,7 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 	local hand = if character then getHand(character) else nil
 	local isLocal = player == Players.LocalPlayer
 	local cameraDistance = if root then Lod.CameraDistance(root.Position) else math.huge
+	updateFinishAura(player, visual, root, cameraDistance, isLocal, now)
 	if root and not isLocal and cameraDistance > Performance.Fishing.RemoteDistance * Lod.DistanceScale() then
 		hideAll(visual)
 		followState(player, visual, now)
@@ -676,6 +752,10 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 		return
 	end
 	show(visual.rod, visual.folder, true)
+	local rodFx = visual.rodFx
+	if rodFx then
+		FinishFx.UpdateRod(rodFx, FinishFx.Intensity(cameraDistance, FinishFxConfig.RodDistance, isLocal, false))
+	end
 
 	local rawState = player:GetAttribute("FishingState")
 	local state = if type(rawState) == "string" then rawState else "Idle"
@@ -698,6 +778,9 @@ local function update(player: Player, visual: Visual, now: number, dt: number)
 			visual.landed = false
 			visual.trailUntil = now + CAST_TRAIL_DURATION
 			AudioController.PlayAt("CastWhoosh", tipPos)
+			if rodFx then
+				FinishFx.CastBurst(rodFx)
+			end
 		elseif state == "Biting" then
 			local bobberPos = visual.castPoint or visual.bobberRoot.Position
 			if visual.castPoint then

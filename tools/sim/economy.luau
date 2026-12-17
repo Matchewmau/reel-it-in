@@ -941,6 +941,67 @@ do
 	)
 end
 
+-- 5d1. Index titles and the capstone (2026-12-18) ------------------------------------------
+
+print("\n== Index titles and capstone rewards ==")
+do
+	-- Titles.luau asserts at load that every milestone and Mutation Index rule names exactly one
+	-- title; requiring it here runs those checks under the sim.
+	local Titles = requireNode(shared.Config.Titles)
+	check(
+		"every milestone and Mutation Index title has one wearable title",
+		#Titles.List == #IndexRewards.Milestones + #MutationIndex.Titles,
+		`({#Titles.List} titles)`
+	)
+	local capstoneTop = true
+	for _, def in Titles.List do
+		if def.tier > 7 or (def.id ~= "BestiaryMaster" and def.id ~= "LivingLegend" and def.tier >= 7) then
+			capstoneTop = false
+		end
+	end
+	check("only the two completion titles reach the Prismatic tier", capstoneTop)
+	local completeAll = IndexRewards.Get("CompleteAll")
+	local roe = 0
+	if completeAll then
+		for _, grant in IndexRewards.BaitGrants(completeAll.reward) do
+			if grant.baitId == "StarlightRoe" then
+				roe += grant.count
+			end
+		end
+	end
+	check("completing the Bestiary pays Mythic bait (Starlight Roe)", roe >= 5, `{roe} Roe`)
+	-- Chase-bait supply ceiling: all milestone Roe together stay under a day of Merchant stock
+	-- (~0.33 per hour), so the Index never replaces the Merchant as the Roe faucet.
+	local allRoe = 0
+	for _, def in IndexRewards.Milestones do
+		for _, grant in IndexRewards.BaitGrants(def.reward) do
+			if grant.baitId == "StarlightRoe" then
+				allRoe += grant.count
+			end
+		end
+	end
+	check("all Index Roe <= 8 (one-off, under a day of Merchant supply)", allRoe <= 8, `{allRoe} Roe`)
+	-- First-catch bonus over the starting roster stays under the capstone's Gold time.
+	local firstCatchSeconds = 0
+	for _, species in Creatures.List do
+		if species.biome ~= "Thermal" then
+			local def = IndexRewards.FirstCatch[species.rarity]
+			firstCatchSeconds += if def then def.incomeSeconds else 0
+		end
+	end
+	check(
+		"first-catch bonuses over the starting waters < the capstone's income time",
+		completeAll ~= nil and firstCatchSeconds < completeAll.reward.incomeSeconds,
+		`({firstCatchSeconds} s vs {if completeAll then completeAll.reward.incomeSeconds else 0} s)`
+	)
+	check(
+		"first-catch bonus pays the floor at zero income and scales with income",
+		IndexRewards.FirstCatchGold("Mythic", 0) == IndexRewards.FirstCatch.Mythic.gold
+			and IndexRewards.FirstCatchGold("Mythic", 10_000)
+				== 10_000 * IndexRewards.FirstCatch.Mythic.incomeSeconds
+	)
+end
+
 -- 5d2. Seasonal species (plan 3.2) --------------------------------------------------------
 
 print("\n== Seasonal rotation ==")
@@ -1576,6 +1637,80 @@ do
 			end
 		end
 		check(`rod finish {skinId}: cosmetic fields only`, extra == nil, extra)
+	end
+
+	-- Rod-finish effects (Config/FinishFx, reports/Robux rod finish effects.md): every effect
+	-- belongs to a finish, every Robux finish has one, the tier follows the price, the earned
+	-- Pearlescent stays below every paid finish, and the loops stay inside the phone budget and
+	-- the photosensitivity rules (no saturated red, nothing faster than 1 Hz).
+	local FinishFx = requireNode(shared.Config.FinishFx)
+	for skinId in FinishFx.Defs do
+		check(`finish effects {skinId}: belongs to a rod finish`, Monetization.RodSkins[skinId] ~= nil)
+	end
+	local passTiers: { { robux: number, tier: number, id: string } } = {}
+	for _, item in Monetization.Items do
+		local skinId = item.grants.rodSkin
+		if skinId then
+			local def = FinishFx.Get(skinId)
+			check(`finish effects {skinId}: defined for the Robux finish`, def ~= nil and def.tier >= 1)
+			if def and item.kind == "GamePass" then
+				table.insert(passTiers, { robux = item.fallbackRobux, tier = def.tier, id = skinId })
+			end
+		end
+	end
+	table.sort(passTiers, function(a, b)
+		return a.robux < b.robux
+	end)
+	local ladderOk = #passTiers >= 2
+	for index = 2, #passTiers do
+		ladderOk = ladderOk and passTiers[index].tier > passTiers[index - 1].tier
+	end
+	check("finish passes: each price step adds a tier (99 < 149 < 199)", ladderOk)
+	local pearl = FinishFx.Get("Pearlescent")
+	check(
+		"Pearlescent (earned) stays below every paid finish: tier 0, no player effect, no light",
+		pearl ~= nil
+			and pearl.tier == 0
+			and pearl.ground == nil
+			and pearl.body == nil
+			and pearl.crown == nil
+			and pearl.curtains == nil
+			and pearl.light == nil
+	)
+	for skinId, def in FinishFx.Defs do
+		local rate = FinishFx.ParticleRate(def)
+		check(
+			`finish effects {skinId}: {rate} particles/s per player (<= {FinishFx.MaxRatePerPlayer})`,
+			rate <= FinishFx.MaxRatePerPlayer
+		)
+		local worstRed, fastest = 0, 0
+		local function colorsOf(list: { Color3 }?)
+			for _, color in list or {} do
+				local total = color.R + color.G + color.B
+				if total > 0 then
+					worstRed = math.max(worstRed, color.R / total)
+				end
+			end
+		end
+		for _, emitter in { def.rodShaft, def.rodTip, def.ground, def.body } do
+			if emitter then
+				colorsOf(emitter.colors)
+				check(`finish effects {skinId}: emitter rate under the 100/s mobile cap`, emitter.rate <= 100)
+			end
+		end
+		colorsOf(if def.ribbon then def.ribbon.colors else nil)
+		colorsOf(if def.curtains then def.curtains.colors else nil)
+		if def.crown then
+			fastest = math.max(fastest, def.crown.bobHz, def.crown.spinSpeed / (2 * math.pi))
+		end
+		if def.light then
+			fastest = math.max(fastest, def.light.pulseHz)
+		end
+		check(
+			string.format("finish effects %s: no saturated red (worst R share %.2f < 0.8)", skinId, worstRed),
+			worstRed < 0.8
+		)
+		check(string.format("finish effects %s: loops at <= 1 Hz (%.2f)", skinId, fastest), fastest <= 1)
 	end
 	-- Club daily bait: everyday Common bait with no luck, rarity or mutation effect.
 	for baitId, amount in Monetization.Club.DailyBait do

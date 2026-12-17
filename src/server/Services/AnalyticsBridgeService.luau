@@ -199,6 +199,8 @@ local function sourceFor(name: string, amount: number, context: { [string]: any 
 		return TX_GAMEPLAY, "DailyQuest"
 	elseif name == "IndexClaim" then
 		return TX_GAMEPLAY, "IndexMilestone_" .. tostring(context.milestoneId or "Unknown")
+	elseif name == "IndexDiscovery" then
+		return TX_GAMEPLAY, "IndexDiscovery_" .. tostring(context.rarity or "Unknown")
 	elseif name == "RodRefund" then
 		return TX_GAMEPLAY, "RodRefund_" .. tostring(context.rodId or "Unknown")
 	elseif name == "ReferralReward" then
