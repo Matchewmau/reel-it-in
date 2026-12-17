@@ -348,7 +348,7 @@ do
 	local marker = saltwater and saltwater:FindFirstChild("AbyssalAngler")
 	check(
 		"Assets/Creatures is untouched",
-		#assets:GetChildren() == 4
+		#assets:GetChildren() == 5
 			and creatures ~= nil
 			and #creatures:GetChildren() == 1
 			and #saltwater:GetChildren() == 1
@@ -387,10 +387,9 @@ end
 
 local rodStats: { { id: string, count: number, colors: string, colorCount: number } } = {}
 
-for _, def in rodDefs do
-	local id = def.id
-	print(`\nRod {id} [{def.rarity}]`)
-	local matches = modelsNamed(rodsFolder, id)
+-- Checks one rod-rig model (a rod or a rod finish). `lit`: it must carry exactly one PointLight.
+local function checkRodModel(id: string, folder: any, lit: boolean, stats: { any }, finish: boolean)
+	local matches = modelsNamed(folder, id)
 	local model = matches[1]
 	check(
 		`{id}: exactly one Model with GeneratedBy / RodId / RigVersion attributes, listed in the summary`,
@@ -398,12 +397,13 @@ for _, def in rodDefs do
 			and model.ClassName == "Model"
 			and model:GetAttribute("GeneratedBy") == GENERATOR
 			and model:GetAttribute("RodId") == id
+			and (not finish or model:GetAttribute("RodSkinId") == id)
 			and model:GetAttribute("RigVersion") == 1
 			and inSummary(model),
 		`{#matches} found`
 	)
 	if not model or model.ClassName ~= "Model" then
-		continue
+		return
 	end
 
 	local parts = partsOf(model)
@@ -422,7 +422,7 @@ for _, def in rodDefs do
 		if handleOk then `size {tostring(handle.Size)}, {anchoredCount(model)} anchored` else "no Handle PrimaryPart"
 	)
 	if not handleOk then
-		continue
+		return
 	end
 
 	do
@@ -552,7 +552,7 @@ for _, def in rodDefs do
 				table.insert(lights, descendant)
 			end
 		end
-		if RARITY_ORDER[def.rarity] >= RARITY_ORDER.Epic then
+		if lit then
 			local light = lights[1]
 			check(
 				`{id}: one PointLight (range 6..8) on a Neon glow part`,
@@ -577,7 +577,59 @@ for _, def in rodDefs do
 		end
 	end
 	table.sort(colorList)
-	table.insert(rodStats, { id = id, count = #parts, colors = table.concat(colorList, " "), colorCount = #colorList })
+	table.insert(stats, { id = id, count = #parts, colors = table.concat(colorList, " "), colorCount = #colorList })
+end
+
+for _, def in rodDefs do
+	print(`\nRod {def.id} [{def.rarity}]`)
+	checkRodModel(def.id, rodsFolder, RARITY_ORDER[def.rarity] >= RARITY_ORDER.Epic, rodStats, false)
+end
+
+-- Rod finishes: every Robux finish (Monetization.RodSkinOrder) has its own signature rod, built
+-- to the same rig, lit like an Epic+ rod, and no two finishes (or a finish and a rod) look alike.
+local finishIds: { string } = {}
+do
+	local source = fs.readFile("src/shared/Config/Monetization.luau")
+	local list = string.match(source, "Monetization%.RodSkinOrder = {([^}]*)}") or ""
+	for finishId in string.gmatch(list, '"(%w+)"') do
+		table.insert(finishIds, finishId)
+	end
+end
+local finishesFolder = assets:FindFirstChild("RodFinishes")
+print("\nRod finishes")
+check(
+	"config parse: 4 Robux finishes in Monetization.RodSkinOrder; Assets/RodFinishes has one model each",
+	#finishIds == 4 and finishesFolder ~= nil and #finishesFolder:GetChildren() == #finishIds,
+	`{#finishIds} ids, {if finishesFolder then #finishesFolder:GetChildren() else 0} models`
+)
+local finishStats: { any } = {}
+if finishesFolder then
+	for _, finishId in finishIds do
+		print(`\nFinish {finishId}`)
+		checkRodModel(finishId, finishesFolder, true, finishStats, true)
+	end
+end
+do
+	local clashes = {}
+	local all = table.clone(rodStats)
+	for _, stats in finishStats do
+		table.insert(all, stats)
+	end
+	for i = 1, #all do
+		for j = i + 1, #all do
+			if all[i].count == all[j].count and all[i].colors == all[j].colors then
+				table.insert(clashes, `{all[i].id} = {all[j].id}`)
+			end
+		end
+	end
+	for _, stats in finishStats do
+		print(string.format("  info  %-20s %2d parts, %d colours", stats.id, stats.count, stats.colorCount))
+	end
+	check(
+		"every finish is its own rod: no finish shares a part count and colour set with another finish or a rod",
+		#finishStats == #finishIds and #clashes == 0,
+		table.concat(clashes, "; ")
+	)
 end
 
 print("\nRod roster")

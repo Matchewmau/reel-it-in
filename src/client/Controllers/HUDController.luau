@@ -1466,21 +1466,6 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 				},
 			},
 		},
-		{
-			title = "Robux Store",
-			quality = "Robux",
-			color = Color.RobuxText,
-			subtitle = "Pond passes, rod finishes and the Angler's Club. Robux never buys Gold, Luck or odds.",
-			buttons = {
-				{
-					text = "Open Robux Store",
-					color = Color.RobuxText,
-					onClick = function()
-						HUDController.OpenTab("Store")
-					end,
-				},
-			},
-		},
 	}
 	return rows, "Tap Odds for every outcome. Shrine and crate use Gold only."
 end
@@ -1784,7 +1769,8 @@ local TABS: { [string]: { title: string, build: (Snapshot) -> ({ Row }, string) 
 	Store = { title = "ROBUX STORE", build = StorePage.Rows }, -- Phase 3.3
 }
 -- The bottom tray and the 1-7 hotkeys: the only way between panel tabs (the in-panel tab
--- strip was removed so players learn the tray). The Robux Store opens from the Shop. Seven
+-- strip was removed so players learn the tray). The Robux Store opens from its own button under
+-- the pinned NEXT GOAL card in the quest column (SidebarController). Seven
 -- 52 px tiles still fit between the thumbstick and the jump button on the smallest phone.
 local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop", "Tide" }
 
@@ -3760,9 +3746,6 @@ local function build()
 
 	-- Centre: management panel + Guide & Settings modals.
 	panel = ManagementPanel.Create(gui, HUDController.ClosePanel)
-	ManagementPanel.SetTabHandler(panel, function(tabName: string)
-		HUDController.OpenTab(tabName)
-	end)
 	ManagementPanel.SetBackpackHandlers(panel, {
 		onSortChanged = function(nextSort: SortMode)
 			backpackSort = nextSort

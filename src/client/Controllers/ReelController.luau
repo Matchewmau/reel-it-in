@@ -74,6 +74,10 @@ local SETTLE_EDGE_THICKNESS = 3.6
 local SETTLE_EDGE_REST = 2.5
 local SETTLE_LABEL = "READY"
 local CLIENT_REEL_TIMEOUT = 60
+-- A Cast or ReelFinish request that has not answered after this many seconds is treated as lost:
+-- the line resets on both sides (ResetLine) instead of leaving the player stuck in "Casting...".
+-- Server answers take well under a second; 12 s covers a bad mobile connection.
+local REQUEST_WATCHDOG_SECONDS = 12
 -- Unattended catches are kept after ReelMastery.Reveal(...).hold seconds. Casting again keeps one immediately.
 local CATCH_CARD_DELAY = 0.80 -- Lets the 0.75s parabolic fish leap into raised hands finish cleanly.
 local CARD_SLIDE_TWEEN = T.Motion.CardSlide
@@ -149,6 +153,9 @@ local rng = Random.new()
 type State = "Idle" | "Casting" | "Waiting" | "Reeling" | "Result"
 local state: State = "Idle"
 local castId = 0
+-- Bumped by every hard reset (death, respawn, watchdog). A request started under an older
+-- generation drops its answer, so a late reply can never put a reset line back.
+local lineGen = 0
 local heldInputs = 0
 local promptsShown = 0
 local reelConnection: RBXScriptConnection? = nil
@@ -750,7 +757,20 @@ local function finishReel(success: boolean, perfect: boolean)
 	if not success then
 		playLineSnap()
 	end
+	local gen = lineGen
+	task.delay(REQUEST_WATCHDOG_SECONDS, function()
+		if lineGen == gen and inState("Result") and not catchUid then
+			ReelController.ResetLine(true, "Lost the connection to the fish. Your line was reset.")
+		end
+	end)
 	local response = Net.Invoke("ReelFinish", castId, success, success and perfect)
+	if lineGen ~= gen then
+		-- Reset while waiting: the catch (if any) is already in the backpack.
+		if response.ok and response.caught then
+			HUDController.Toast("Your catch went to your Backpack.", "good")
+		end
+		return
+	end
 	if response.ok and response.caught then
 		showCatch(response)
 	else
@@ -762,7 +782,9 @@ local function finishReel(success: boolean, perfect: boolean)
 			"info"
 		)
 		task.wait(0.6)
-		state = "Idle"
+		if lineGen == gen then
+			state = "Idle"
+		end
 	end
 end
 
@@ -1123,6 +1145,43 @@ local function showCastBlocked(response: { [string]: any })
 	end
 end
 
+-- Hard reset: puts the line, the reel HUD, the catch card and movement back to Idle whatever
+-- state they are in. Runs on death (Reset Character), on every respawn, and from the request
+-- watchdog. `askServer` also clears the server's session (death and respawn already do that
+-- on the server, FishingService.watchCharacter).
+function ReelController.ResetLine(askServer: boolean, message: string?)
+	lineGen += 1
+	castId = 0 -- a Bite for the old cast no longer matches (server ids start at 1)
+	if reelConnection then
+		reelConnection:Disconnect()
+		reelConnection = nil
+	end
+	ContextActionService:UnbindAction(SINK_ACTION)
+	reelFrame.Visible = false
+	heldInputs = 0
+	AudioController.StopLoop("reel")
+	CameraController.SetTargetFOV(nil)
+	setStatus(nil)
+	hideCastHelp()
+	-- A sell or place still in flight no longer pins the card; its late answer finds no card.
+	selling = false
+	placing = false
+	dismissCatch()
+	state = "Idle"
+	setMovementLocked(false)
+	if askServer then
+		task.spawn(function()
+			local response = Net.Invoke("ResetLine")
+			if response.ok and response.baitRefunded == true then
+				HUDController.Toast("Line reset. Your bait was saved.", "info")
+			end
+		end)
+	end
+	if message then
+		HUDController.Toast(message, "info")
+	end
+end
+
 tryCast = function()
 	if state == "Waiting" then
 		cancelCast()
@@ -1140,7 +1199,20 @@ tryCast = function()
 	setStatus("Casting...")
 
 	lastCastAttempt = os.clock()
+	local gen = lineGen
+	task.delay(REQUEST_WATCHDOG_SECONDS, function()
+		if lineGen == gen and inState("Casting") then
+			ReelController.ResetLine(true, "The cast didn't go through. Your line was reset.")
+		end
+	end)
 	local response = Net.Invoke("Cast")
+	if lineGen ~= gen then
+		-- Reset while the cast was in flight: make sure the server drops it too.
+		if response.ok then
+			task.spawn(Net.Invoke, "ResetLine")
+		end
+		return
+	end
 	if not response.ok then
 		setMovementLocked(false)
 		setStatus(nil)
@@ -2083,13 +2155,28 @@ function ReelController.Start()
 			refreshPlaceButton()
 		end
 	end)
-	player.CharacterAdded:Connect(function()
-		setMovementLocked(false)
-		if state == "Reeling" then
-			AudioController.StopLoop("reel")
-			CameraController.SetTargetFOV(nil)
+	-- Death (Reset Character included) and every respawn reset the line. The server ends its
+	-- side of the cast on both too, so the client only cleans up locally here.
+	local function watchCharacter(character: Model)
+		local humanoid = character:WaitForChild("Humanoid", 10)
+		if humanoid and humanoid:IsA("Humanoid") then
+			humanoid.Died:Connect(function()
+				if player.Character == character then
+					local busy = state ~= "Idle"
+					ReelController.ResetLine(false, if busy then "Your line was reset." else nil)
+				end
+			end)
 		end
+	end
+	player.CharacterAdded:Connect(function(character: Model)
+		-- Usually already reset by Died; this covers a respawn without a death.
+		local wasBusy = state ~= "Idle"
+		ReelController.ResetLine(false, if wasBusy then "Your line was reset." else nil)
+		watchCharacter(character)
 	end)
+	if player.Character then
+		task.spawn(watchCharacter, player.Character)
+	end
 	local hud = player:WaitForChild("PlayerGui"):WaitForChild("HUD")
 	hud:GetAttributeChangedSignal("ActiveTab"):Connect(function()
 		if hud:GetAttribute("ActiveTab") then

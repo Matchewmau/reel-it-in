@@ -68,6 +68,8 @@ local FIRST_CATCH_BITE_MAX = 3.0
 local MAX_REEL_TIME = 75 -- seconds a bite stays valid
 local MIN_TIME_TOLERANCE = 0.85 -- latency allowance on the minimum reel time
 local ZONE_PADDING = 6 -- studs of slack around fishing zone volumes
+-- Seconds between ResetLine requests per player. Death and respawn reset without a request.
+local RESET_LINE_RATE = 1
 
 local FishingService = {}
 
@@ -672,6 +674,58 @@ local function handleCancelCast(player: Player): { [string]: any }
 	return { ok = true, baitRefunded = refunded ~= nil }
 end
 
+-- Ends the line whatever state it is in: death, respawn, or the client's ResetLine after a
+-- request that never answered (a stuck cast that a respawn used to leave in place). Before the
+-- bite nothing has been revealed, so the bait comes back like a cancel; after it, the bite
+-- counts as a lost fish (TimedOut, the same refund rule as letting it expire), so a reset can
+-- never re-roll a bite whose rarity the player has seen. Returns whether a line was out.
+local function resetLine(player: Player): (boolean, string?)
+	local session = sessions[player]
+	sessions[player] = nil
+	-- Never sets the attribute before the profile has (FishingService.Init sets it on load).
+	if player:GetAttribute("FishingState") ~= nil then
+		setFishingState(player, "Idle")
+	end
+	if not session then
+		return false, nil
+	end
+	if session.state == "Waiting" then
+		return true, refundBait(player, session, true)
+	end
+	return true, loseFish(player, session, "TimedOut")
+end
+
+local function handleResetLine(player: Player): { [string]: any }
+	if not RateLimiter.Check(player, "ResetLine", RESET_LINE_RATE) then
+		return fail("Slow down!")
+	end
+	local cleared, refunded = resetLine(player)
+	return { ok = true, cleared = cleared, baitRefunded = refunded ~= nil }
+end
+
+-- Death (the Reset Character button included) and every new character end the line.
+local function watchCharacter(player: Player, character: Model)
+	resetLine(player)
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	if humanoid and humanoid:IsA("Humanoid") then
+		humanoid.Died:Connect(function()
+			if player.Character == character then
+				resetLine(player)
+			end
+		end)
+	end
+end
+
+local function watchPlayer(player: Player)
+	player.CharacterAdded:Connect(function(character: Model)
+		watchCharacter(player, character)
+	end)
+	local character = player.Character
+	if character then
+		task.spawn(watchCharacter, player, character)
+	end
+end
+
 -- True when a claimed Perfect fits the reel time of a reel that never left the
 -- zone: the reel opens with ReelMastery.Settle (bar frozen, zone and fish centred),
 -- then progress only grows inside the zone, so the client reel lasts Settle +
@@ -872,11 +926,22 @@ function FishingService.Init()
 	Net.Handle("Cast", handleCast)
 	Net.Handle("CancelCast", handleCancelCast)
 	Net.Handle("ReelFinish", handleReelFinish)
+	Net.Handle("ResetLine", handleResetLine)
 	Net.Handle("Equip", handleEquip)
 	Net.Handle("GetCatchOdds", handleGetCatchOdds)
 end
 
+-- Public for other services (and DevService): ends the player's line; see resetLine.
+function FishingService.ResetLine(player: Player): boolean
+	local cleared = resetLine(player)
+	return cleared
+end
+
 function FishingService.Start()
+	Players.PlayerAdded:Connect(watchPlayer)
+	for _, player in Players:GetPlayers() do
+		watchPlayer(player)
+	end
 	Players.PlayerRemoving:Connect(function(player: Player)
 		sessions[player] = nil
 		combos[player] = nil

@@ -77,6 +77,9 @@ end)
 SidebarController.SetHandlers({
 	runAction = HUDController.RunAction,
 	openLeaderboard = LeaderboardController.Toggle,
+	openStore = function()
+		HUDController.OpenTab("Store")
+	end,
 })
 -- The HUD's Daily-claim + "?" guide row lives in the sidebar column, above the pinned card.
 SidebarController.MountUtility(HUDController.GetUtilityRow())

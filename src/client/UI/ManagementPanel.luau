@@ -113,10 +113,6 @@ export type View = {
 	popTween: Tween?,
 	title: TextLabel,
 	equipBestButton: TextButton,
-	-- Robux Store only: the Lagoon "back to Shop" pill in the header rail.
-	storeBackButton: TextButton,
-	-- Set by SetTabHandler; the Store's back button is the panel's only tab switch.
-	onTabSelect: ((string) -> ())?,
 	list: ScrollingFrame,
 	backpackView: Frame,
 	featuredCard: Frame,
@@ -756,21 +752,6 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		Parent = rail,
 	}, "Kelp", layout.railButton)
 
-	-- Robux Store only: the way back to the Shop it opened from (navigation: Lagoon). With no
-	-- tab strip in the panel this is the Store's only in-panel way back (the dock also works).
-	local storeBackButton = Kit.RoleButton({
-		Name = "StoreBackButton",
-		Text = "◀ Shop",
-		TextSize = CAPTION + 1,
-		TextWrapped = false,
-		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 4, 0.5, -1),
-		Size = UDim2.fromOffset(104, layout.railButton),
-		Visible = false,
-		ZIndex = 9,
-		Parent = rail,
-	}, "Lagoon", layout.railButton)
-
 	local count = Kit.Label({
 		Text = "",
 		Font = Kit.FontHeavy,
@@ -1175,8 +1156,6 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		popTween = nil,
 		title = title,
 		equipBestButton = equipBestButton,
-		storeBackButton = storeBackButton,
-		onTabSelect = nil,
 		list = list,
 		backpackView = backpackView,
 		featuredCard = featuredCard,
@@ -1335,12 +1314,6 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		end)
 	end
 
-	storeBackButton.Activated:Connect(function()
-		if view.onTabSelect then
-			view.onTabSelect("Shop")
-		end
-	end)
-
 	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 		local nextQuery = searchBox.Text
 		searchClearButton.Visible = nextQuery ~= ""
@@ -1390,10 +1363,6 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 
 	refreshBulkSellVisual(view)
 	return view
-end
-
-function ManagementPanel.SetTabHandler(view: View, onTabSelect: (string) -> ())
-	view.onTabSelect = onTabSelect
 end
 
 function ManagementPanel.SetBackpackHandlers(view: View, handlers: BackpackHandlers)
@@ -3238,9 +3207,6 @@ function ManagementPanel.Render(
 		countRim.Color = if isBackpack and view.countAlert then C.Coral else brass
 		countRim.Thickness = if isBackpack and view.countAlert then T.Stroke.Rim else T.Stroke.Hairline
 	end
-
-	-- The Robux Store opens from the Shop, so the rail offers the way back to it.
-	view.storeBackButton.Visible = tab == "Store"
 
 	-- Index tab: the Mutation Index grid stands in for the HUD's per-species cards.
 	local indexData = if tab == "Index" then readIndexData() else nil

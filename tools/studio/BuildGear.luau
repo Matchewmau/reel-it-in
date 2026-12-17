@@ -5,6 +5,8 @@
 	or paste it into the Command Bar. It creates no scripts. Output:
 
 	  ReplicatedStorage/Assets/Rods/<RodId>      (Model, one per id in Config/Rods.luau)
+	  ReplicatedStorage/Assets/RodFinishes/<SkinId>  (Model, one per Robux rod finish in
+	                                             Config/Monetization.RodSkins; same rod rig)
 	  ReplicatedStorage/Assets/Baits/<BaitId>    (Model, one per id in Config/Baits.luau)
 	  ReplicatedStorage/Assets/Props/Bobber      (Model)
 
@@ -30,6 +32,10 @@
 	    Reel), joined by WeldConstraints. Nothing collides, casts shadows or
 	    answers queries. SmoothPlastic everywhere, Neon for authored glow.
 	  * Attributes: RodId, RigVersion, GeneratedBy.
+
+	ROD FINISHES: the rod rig above (RodId attribute = the skin id) plus RodSkinId, and
+	  exactly one PointLight (range 6-8) on a Neon part. Translucent "glass" voxels use
+	  Transparency + Reflectance, still SmoothPlastic.
 
 	BAIT / BOBBER STANDARD
 	  * PrimaryPart = `RootPart` (anchored, invisible). Baits: at the centre of the
@@ -562,6 +568,250 @@ function ROD_BUILDERS.ChronosSovereignRod(id)
 	return model
 end
 
+-- Rod finish designs (Robux cosmetics, Config/Monetization.RodSkins) ------------------------------
+-- A worn finish replaces the rod's look with its own signature rod (FishingVisualController), so
+-- each finish is a distinct silhouette, not a recolour. Same rig standard as the rods above; the
+-- element effects (particles, aura, bursts) are added at runtime by client/Visual/FinishFx.
+-- Ids match Monetization.RodSkins. Pearlescent (earned) stays a tint on purpose.
+
+local FINISH_ORDER = { "TidalGlass", "EmberForge", "RoyalGold", "ClubAurora" }
+local FINISH_BUILDERS = {}
+
+local GLASS = { alpha = 0.3, shine = 0.25 }
+
+-- Tidal Glass (99): sea-glass blank of stacked frosted prisms, a breaking-wave curl over the
+-- tip, rope grip, conch pommel, bubble beads and a glass-flanged reel.
+function FINISH_BUILDERS.TidalGlass(id)
+	local c = {
+		glass = rgb(120, 214, 230),
+		deep = rgb(36, 120, 150),
+		foam = rgb(236, 250, 252),
+		teal = rgb(64, 188, 180),
+		aqua = rgb(170, 245, 255),
+		rope = rgb(226, 208, 170),
+	}
+	local model, handle, shaft, reel = beginRod(id, {
+		handle = { 0.38, 0.38, c.deep },
+		shaft = { 0.26, 0.26, 2.6, c.glass },
+		reel = { 0.3, 0.5, 0.5, c.deep, y = -0.76, z = -1.1, clear = 0.21 },
+		seat = c.foam,
+		bracket = c.deep,
+	})
+
+	vox(handle, "RopeWrap", 0.44, 0.44, 0.14, at(0, 0, -0.38), c.rope)
+	vox(handle, "RopeWrap", 0.44, 0.44, 0.14, at(0, 0, 0.32), c.rope)
+	vox(handle, "ConchBase", 0.5, 0.46, 0.26, at(0, 0, 0.72), c.foam)
+	vox(handle, "ConchWhorl", 0.32, 0.3, 0.18, at(0.06, 0.04, 0.92), c.glass)
+	vox(handle, "ConchApex", 0.14, 0.14, 0.12, at(0.1, 0.06, 1.06), c.teal)
+
+	-- Frosted sea-glass prisms, each a little narrower, with bead rings at the joins.
+	vox(shaft, "GlassPrism", 0.24, 0.24, 1.2, at(0, 0, -3.95), c.glass, GLASS)
+	vox(shaft, "GlassCore", 0.12, 0.12, 1.1, at(0, 0, -3.95), c.teal)
+	vox(shaft, "ShaftTip", 0.16, 0.16, 1.1, at(0, 0, -5.1), c.aqua)
+	for index, z in { -2.05, -2.9, -3.35, -4.55 } do
+		vox(shaft, "SeaBead", 0.34, 0.34, 0.12, at(0, 0, z), if index % 2 == 0 then c.foam else c.teal)
+	end
+	vox(shaft, "Bubble", 0.12, 0.12, 0.12, at(0.2, 0.22, -2.5), c.foam, GLASS)
+	vox(shaft, "Bubble", 0.1, 0.1, 0.1, at(-0.18, 0.3, -3.6), c.foam, GLASS)
+	vox(shaft, "Bubble", 0.08, 0.08, 0.08, at(0.14, 0.34, -4.7), c.foam, GLASS)
+
+	-- A wave rising off the upper rod and curling over the tip, foam on its lip.
+	seg(shaft, "WaveRise", 0.12, 0.18, V(0, 0.1, -5.1), V(0, 0.46, -5.6), c.glass)
+	seg(shaft, "WaveCrest", 0.12, 0.16, V(0, 0.46, -5.6), V(0, 0.5, -6.0), c.aqua)
+	seg(shaft, "WaveCurl", 0.12, 0.14, V(0, 0.5, -6.0), V(0, 0.28, -6.1), c.foam)
+	vox(shaft, "FoamLip", 0.18, 0.1, 0.16, at(0, 0.56, -5.82), c.foam)
+	local drop = vox(shaft, "TipDrop", 0.16, 0.16, 0.2, at(0, 0, -6.08), c.aqua, NEON)
+	attach(drop, "Tip", V(0, 0, -6.18))
+	glow(drop, c.aqua, 7)
+
+	local y, z = -0.76, -1.1
+	vox(reel, "LineWrap", 0.22, 0.56, 0.56, at(0, y, z), c.foam)
+	vox(reel, "Flange", 0.06, 0.72, 0.72, at(-0.17, y, z), c.glass, GLASS)
+	vox(reel, "Flange", 0.06, 0.72, 0.72, at(0.17, y, z), c.glass, GLASS)
+	vox(reel, "CrankArm", 0.06, 0.12, 0.42, at(0.24, y, z - 0.12), c.deep)
+	vox(reel, "CrankPearl", 0.18, 0.18, 0.18, at(0.36, y, z - 0.3), c.teal, { shine = 0.2 })
+	return model
+end
+
+-- Ember Forge (149): a smith's rod - blackened iron blank with glowing seams, an anvil guard,
+-- chain wraps, a hammer-head pommel, white-hot hook tip and a pleated bellows reel.
+function FINISH_BUILDERS.EmberForge(id)
+	local c = {
+		iron = rgb(58, 52, 54),
+		soot = rgb(34, 30, 32),
+		steel = rgb(110, 106, 108),
+		leather = rgb(92, 58, 40),
+		brass = rgb(176, 120, 64),
+		ember = rgb(255, 120, 48),
+		hot = rgb(255, 196, 92),
+	}
+	local model, handle, shaft, reel = beginRod(id, {
+		handle = { 0.38, 0.38, c.leather },
+		shaft = { 0.3, 0.3, 2.8, c.iron },
+		reel = { 0.34, 0.48, 0.48, c.leather, y = -0.8, z = -1.15, clear = 0.27 },
+		seat = c.steel,
+		bracket = c.soot,
+	})
+
+	vox(handle, "Ferrule", 0.44, 0.44, 0.12, at(0, 0, -0.5), c.steel)
+	vox(handle, "Ferrule", 0.44, 0.44, 0.12, at(0, 0, 0.5), c.steel)
+	vox(handle, "HammerNeck", 0.2, 0.2, 0.2, at(0, 0, 0.7), c.soot)
+	vox(handle, "HammerHead", 0.7, 0.3, 0.3, at(0, 0, 0.92), c.iron)
+	vox(handle, "HammerFace", 0.12, 0.26, 0.26, at(-0.38, 0, 0.92), c.steel)
+
+	-- Anvil guard just ahead of the grip: a flat top with a horn reaching forward.
+	vox(shaft, "AnvilWaist", 0.34, 0.2, 0.26, at(0, 0.18, -0.78), c.soot)
+	vox(shaft, "AnvilTop", 0.8, 0.16, 0.34, at(0, 0.34, -0.78), c.iron)
+	seg(shaft, "AnvilHorn", 0.16, 0.12, V(0.4, 0.34, -0.78), V(0.62, 0.36, -1.02), c.steel)
+
+	-- Flattened blade-like blank with ember seams cracking through on alternate faces.
+	vox(shaft, "Blade", 0.16, 0.32, 1.5, at(0, 0, -4.15), c.steel)
+	vox(shaft, "ShaftTip", 0.12, 0.22, 0.9, at(0, 0, -5.35), c.iron)
+	vox(shaft, "Seam", 0.04, 0.08, 0.7, at(0.16, 0.04, -2.1), c.ember, NEON)
+	vox(shaft, "Seam", 0.04, 0.08, 0.5, at(-0.16, -0.05, -2.95), c.ember, NEON)
+	vox(shaft, "Seam", 0.04, 0.06, 0.6, at(0.09, 0.08, -4.0), c.hot, NEON)
+	vox(shaft, "ChainLink", 0.38, 0.38, 0.1, at(0, 0, -2.45), c.steel)
+	vox(shaft, "ChainLink", 0.36, 0.36, 0.1, at(0, 0, -2.6, 0, 0, 45), c.soot)
+	vox(shaft, "Rivet", 0.1, 0.1, 0.1, at(0, 0.2, -3.45), c.brass)
+
+	-- White-hot hook: a glowing tip with a short barb bent down and back.
+	local hotTip = vox(shaft, "HotTip", 0.16, 0.18, 0.34, at(0, 0, -5.97), c.hot, NEON)
+	attach(hotTip, "Tip", V(0, 0, -6.14))
+	glow(hotTip, c.ember, 7)
+	seg(shaft, "HookBend", 0.1, 0.1, V(0, -0.08, -6.05), V(0, -0.34, -5.95), c.ember, NEON)
+	seg(shaft, "HookBarb", 0.08, 0.08, V(0, -0.34, -5.95), V(0, -0.26, -5.76), c.iron)
+
+	-- Bellows reel: a leather drum with iron pleats and a brass nozzle; the handle is the crank.
+	local y, z = -0.8, -1.15
+	vox(reel, "Pleat", 0.36, 0.06, 0.54, at(0, y + 0.18, z), c.steel)
+	vox(reel, "Pleat", 0.36, 0.06, 0.54, at(0, y, z), c.steel)
+	vox(reel, "Pleat", 0.36, 0.06, 0.54, at(0, y - 0.18, z), c.steel)
+	vox(reel, "Nozzle", 0.12, 0.12, 0.22, at(0, y, z - 0.34), c.brass)
+	vox(reel, "CrankArm", 0.06, 0.12, 0.42, at(0.27, y, z - 0.12), c.soot)
+	vox(reel, "CrankKnob", 0.2, 0.14, 0.14, at(0.4, y, z - 0.3), c.ember, NEON)
+	return model
+end
+
+-- Royal Gold (199): a sceptre - crown pommel with a ruby, velvet grip in gold bands, twisted
+-- gold blank with sapphire insets, an orb-and-fleuron finial and a jewelled orb reel.
+function FINISH_BUILDERS.RoyalGold(id)
+	local c = {
+		gold = rgb(232, 184, 72),
+		deep = rgb(178, 126, 40),
+		leaf = rgb(255, 230, 140),
+		velvet = rgb(110, 30, 60),
+		ruby = rgb(200, 36, 70),
+		sapphire = rgb(64, 110, 240),
+		glint = rgb(255, 236, 160),
+	}
+	local model, handle, shaft, reel = beginRod(id, {
+		handle = { 0.36, 0.36, c.velvet },
+		shaft = { 0.26, 0.26, 3.0, c.gold },
+		reel = { 0.32, 0.5, 0.5, c.deep, y = -0.78, z = -1.1, clear = 0.23 },
+		seat = c.deep,
+		bracket = c.gold,
+	})
+
+	for _, z in { -0.45, 0, 0.45 } do
+		vox(handle, "GoldBand", 0.42, 0.42, 0.1, at(0, 0, z), c.gold)
+	end
+	-- Crown pommel: a band, four points and a ruby set in the middle.
+	vox(handle, "CrownBand", 0.5, 0.5, 0.16, at(0, 0, 0.7), c.gold)
+	for _, corner in { { -1, -1 }, { -1, 1 }, { 1, -1 }, { 1, 1 } } do
+		vox(handle, "CrownPoint", 0.1, 0.1, 0.22, at(corner[1] * 0.19, corner[2] * 0.19, 0.89), c.leaf)
+	end
+	vox(handle, "CrownRuby", 0.16, 0.16, 0.16, at(0, 0, 0.84), c.ruby, { shine = 0.3 })
+
+	-- Twisted blank: bands turned 45 degrees, sapphires set on top.
+	vox(shaft, "ShaftMid", 0.2, 0.2, 1.3, at(0, 0, -4.15), c.leaf)
+	for _, z in { -1.9, -2.6, -3.3 } do
+		vox(shaft, "Twist", 0.32, 0.32, 0.1, at(0, 0, z, 0, 0, 45), c.deep)
+	end
+	vox(shaft, "Sapphire", 0.12, 0.08, 0.14, at(0, 0.17, -2.25), c.sapphire, { shine = 0.3 })
+	vox(shaft, "Sapphire", 0.12, 0.08, 0.14, at(0, 0.17, -2.95), c.sapphire, { shine = 0.3 })
+	vox(shaft, "Collar", 0.3, 0.3, 0.12, at(0, 0, -4.85), c.gold)
+
+	-- Finial: an orb, a cross of fleurons, and a glinting jewel point carrying the line.
+	vox(shaft, "Orb", 0.36, 0.36, 0.36, at(0, 0, -5.15, 45, 45, 0), c.gold)
+	vox(shaft, "OrbBand", 0.42, 0.06, 0.42, at(0, 0, -5.15), c.leaf)
+	for _, side in { -1, 1 } do
+		seg(shaft, "Fleuron", 0.1, 0.1, V(0, 0, -5.38), V(side * 0.3, 0, -5.62), c.leaf)
+		seg(shaft, "Fleuron", 0.1, 0.1, V(0, 0, -5.38), V(0, side * 0.3, -5.62), c.deep)
+	end
+	local point = vox(shaft, "JewelPoint", 0.14, 0.14, 0.5, at(0, 0, -5.78), c.glint, NEON)
+	attach(point, "Tip", V(0, 0, -6.03))
+	glow(point, c.glint, 8)
+
+	-- Orb reel: a gold ring round a sapphire hub, ruby crank knob.
+	local y, z = -0.78, -1.1
+	vox(reel, "Ring", 0.14, 0.1, 0.66, at(0, y + 0.3, z), c.gold)
+	vox(reel, "Ring", 0.14, 0.1, 0.66, at(0, y - 0.3, z), c.gold)
+	vox(reel, "Ring", 0.14, 0.66, 0.1, at(0, y, z - 0.3), c.gold)
+	vox(reel, "Ring", 0.14, 0.66, 0.1, at(0, y, z + 0.3), c.gold)
+	vox(reel, "Hub", 0.36, 0.2, 0.2, at(0, y, z), c.sapphire, { shine = 0.3 })
+	vox(reel, "CrankArm", 0.06, 0.1, 0.4, at(0.22, y, z - 0.12), c.deep)
+	vox(reel, "CrankKnob", 0.18, 0.14, 0.14, at(0.33, y, z - 0.29), c.ruby, { shine = 0.3 })
+	return model
+end
+
+-- Club Aurora (subscription): a night-violet spire - frost crystal shards spiralling up the
+-- blank, aurora bands (green, teal, lilac), a star crystal tip and a halo reel.
+function FINISH_BUILDERS.ClubAurora(id)
+	local c = {
+		night = rgb(36, 30, 72),
+		violet = rgb(92, 70, 168),
+		frost = rgb(220, 236, 255),
+		green = rgb(120, 255, 214),
+		teal = rgb(84, 220, 255),
+		lilac = rgb(168, 136, 255), -- not pink: Mythic rose-magenta owns that hue
+	}
+	local model, handle, shaft, reel = beginRod(id, {
+		handle = { 0.36, 0.36, c.night },
+		shaft = { 0.24, 0.24, 2.9, c.violet },
+		reel = { 0.3, 0.3, 0.3, c.night, y = -0.8, z = -1.1, clear = 0.2 },
+		seat = c.frost,
+		bracket = c.night,
+	})
+
+	vox(handle, "FrostRing", 0.42, 0.42, 0.1, at(0, 0, -0.5), c.frost)
+	vox(handle, "FrostRing", 0.42, 0.42, 0.1, at(0, 0, 0.5), c.frost)
+	vox(handle, "PommelCrystal", 0.3, 0.3, 0.42, at(0, 0, 0.8, 0, 0, 45), c.violet)
+	vox(handle, "PommelSpark", 0.12, 0.12, 0.12, at(0, 0, 1.04), c.green, NEON)
+
+	vox(shaft, "ShaftMid", 0.2, 0.2, 1.3, at(0, 0, -4.05), c.night)
+	vox(shaft, "ShaftTip", 0.14, 0.14, 0.8, at(0, 0, -5.1), c.violet)
+	-- Aurora bands: thin glowing rings, green low on the rod through teal to lilac.
+	vox(shaft, "AuroraBand", 0.3, 0.3, 0.06, at(0, 0, -2.0), c.green, NEON)
+	vox(shaft, "AuroraBand", 0.28, 0.28, 0.06, at(0, 0, -3.1), c.teal, NEON)
+	vox(shaft, "AuroraBand", 0.24, 0.24, 0.06, at(0, 0, -4.4), c.lilac, NEON)
+	-- Frost shards spiralling round the blank.
+	for index = 0, 4 do
+		local angle = index * 1.35
+		local radius = 0.24 - index * 0.012
+		local x, y = math.cos(angle) * radius, math.sin(angle) * radius
+		vox(shaft, "Shard", 0.1, 0.1, 0.32, at(x, y, -2.35 - index * 0.55, 0, 0, math.deg(angle) + 45), c.frost, GLASS)
+	end
+
+	-- Star crystal at the tip: a long diamond with a glowing core and two side points.
+	vox(shaft, "StarCrystal", 0.24, 0.24, 0.5, at(0, 0, -5.65, 0, 0, 45), c.frost, GLASS)
+	for _, side in { -1, 1 } do
+		vox(shaft, "StarPoint", 0.26, 0.08, 0.08, at(side * 0.22, 0, -5.65), c.frost)
+	end
+	local core = vox(shaft, "StarCore", 0.12, 0.12, 0.62, at(0, 0, -5.8), c.green, NEON)
+	attach(core, "Tip", V(0, 0, -6.11))
+	glow(core, c.green, 7)
+
+	-- Halo reel: a frost ring in the YZ plane around a glowing hub.
+	local y, z = -0.8, -1.1
+	vox(reel, "Halo", 0.08, 0.08, 0.6, at(0, y + 0.28, z), c.frost)
+	vox(reel, "Halo", 0.08, 0.08, 0.6, at(0, y - 0.28, z), c.frost)
+	vox(reel, "Halo", 0.08, 0.6, 0.08, at(0, y, z - 0.28), c.frost)
+	vox(reel, "Halo", 0.08, 0.6, 0.08, at(0, y, z + 0.28), c.frost)
+	vox(reel, "HubGlow", 0.34, 0.14, 0.14, at(0, y, z), c.teal, NEON)
+	vox(reel, "CrankKnob", 0.16, 0.12, 0.12, at(0.24, y + 0.28, z), c.lilac, NEON)
+	return model
+end
+
 -- Bait designs ----------------------------------------------------------------------------------
 -- Each design is a list of voxels { name, sizeX, sizeY, sizeZ, cframe, color, opts } in any
 -- convenient local space; the builder recentres them on the middle of their bounds.
@@ -913,15 +1163,26 @@ local function place(folder, name, build, notes)
 	table.insert(notes, `{name} {countParts(model)}`)
 end
 
-local rodNotes, baitNotes, propNotes = {}, {}, {}
+-- A finish model: the rod rig plus RodSkinId (FishingVisualController / ModelPreview look it up).
+local function buildFinish(id)
+	local model = FINISH_BUILDERS[id](id)
+	model:SetAttribute("RodSkinId", id)
+	return model
+end
+
+local rodNotes, finishNotes, baitNotes, propNotes = {}, {}, {}, {}
 local function buildAll()
 	local assets = ensureFolder(ReplicatedStorage, "Assets")
 	local rods = ensureFolder(assets, "Rods")
+	local finishes = ensureFolder(assets, "RodFinishes")
 	local baits = ensureFolder(assets, "Baits")
 	local props = ensureFolder(assets, "Props")
 
 	for _, id in ROD_ORDER do
 		place(rods, id, ROD_BUILDERS[id], rodNotes)
+	end
+	for _, id in FINISH_ORDER do
+		place(finishes, id, buildFinish, finishNotes)
 	end
 	for _, id in BAIT_ORDER do
 		place(baits, id, buildBait, baitNotes)
@@ -942,8 +1203,8 @@ if not ok then
 end
 
 print(
-	`[BuildGear] parts per model - Rods: {table.concat(rodNotes, ", ")} | Baits: {table.concat(baitNotes, ", ")} | Props: {table.concat(
-		propNotes,
+	`[BuildGear] parts per model - Rods: {table.concat(rodNotes, ", ")} | Finishes: {table.concat(finishNotes, ", ")} | Baits: {table.concat(
+		baitNotes,
 		", "
-	)}`
+	)} | Props: {table.concat(propNotes, ", ")}`
 )

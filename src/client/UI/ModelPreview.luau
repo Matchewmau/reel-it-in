@@ -23,7 +23,7 @@ local Baits = require(Shared.Config.Baits)
 local CreatureModel = require(script.Parent.Parent.Visual.CreatureModel)
 
 export type Spec = {
-	kind: string, -- "Creature" | "Rod" | "Bait"
+	kind: string, -- "Creature" | "Rod" | "RodFinish" | "Bait"
 	id: string,
 	mutation: Types.MutationId?, -- creatures only
 	-- Closer framing for small, still icons (default 1 = the whole model fits even while it
@@ -83,6 +83,12 @@ local function buildModel(spec: Spec): (Model, Vector3, number)
 			return built.model, Vector3.new(-0.9, 0.35, -1), 0
 		end
 		return fallbackModel(Color3.fromRGB(120, 140, 170), Vector3.new(2, 2, 4)), Vector3.new(-0.9, 0.35, -1), 0
+	elseif spec.kind == "RodFinish" then
+		-- A finish's signature rod (Assets/RodFinishes, BuildGear); same framing as a rod.
+		local model = assetClone("RodFinishes", spec.id)
+			or assetClone("Rods", "DriftwoodRod")
+			or fallbackModel(Color3.fromRGB(150, 108, 66), Vector3.new(0.3, 0.3, 6))
+		return model, Vector3.new(1, 0.15, 0.05), math.rad(38)
 	elseif spec.kind == "Rod" then
 		local def = Rods.Get(spec.id)
 		local color = if def then Rarities.Info[def.rarity].color else Color3.fromRGB(150, 108, 66)

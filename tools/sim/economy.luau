@@ -1577,6 +1577,80 @@ do
 		end
 		check(`rod finish {skinId}: cosmetic fields only`, extra == nil, extra)
 	end
+
+	-- Rod-finish effects (Config/FinishFx, reports/Robux rod finish effects.md): every effect
+	-- belongs to a finish, every Robux finish has one, the tier follows the price, the earned
+	-- Pearlescent stays below every paid finish, and the loops stay inside the phone budget and
+	-- the photosensitivity rules (no saturated red, nothing faster than 1 Hz).
+	local FinishFx = requireNode(shared.Config.FinishFx)
+	for skinId in FinishFx.Defs do
+		check(`finish effects {skinId}: belongs to a rod finish`, Monetization.RodSkins[skinId] ~= nil)
+	end
+	local passTiers: { { robux: number, tier: number, id: string } } = {}
+	for _, item in Monetization.Items do
+		local skinId = item.grants.rodSkin
+		if skinId then
+			local def = FinishFx.Get(skinId)
+			check(`finish effects {skinId}: defined for the Robux finish`, def ~= nil and def.tier >= 1)
+			if def and item.kind == "GamePass" then
+				table.insert(passTiers, { robux = item.fallbackRobux, tier = def.tier, id = skinId })
+			end
+		end
+	end
+	table.sort(passTiers, function(a, b)
+		return a.robux < b.robux
+	end)
+	local ladderOk = #passTiers >= 2
+	for index = 2, #passTiers do
+		ladderOk = ladderOk and passTiers[index].tier > passTiers[index - 1].tier
+	end
+	check("finish passes: each price step adds a tier (99 < 149 < 199)", ladderOk)
+	local pearl = FinishFx.Get("Pearlescent")
+	check(
+		"Pearlescent (earned) stays below every paid finish: tier 0, no player effect, no light",
+		pearl ~= nil
+			and pearl.tier == 0
+			and pearl.ground == nil
+			and pearl.body == nil
+			and pearl.crown == nil
+			and pearl.curtains == nil
+			and pearl.light == nil
+	)
+	for skinId, def in FinishFx.Defs do
+		local rate = FinishFx.ParticleRate(def)
+		check(
+			`finish effects {skinId}: {rate} particles/s per player (<= {FinishFx.MaxRatePerPlayer})`,
+			rate <= FinishFx.MaxRatePerPlayer
+		)
+		local worstRed, fastest = 0, 0
+		local function colorsOf(list: { Color3 }?)
+			for _, color in list or {} do
+				local total = color.R + color.G + color.B
+				if total > 0 then
+					worstRed = math.max(worstRed, color.R / total)
+				end
+			end
+		end
+		for _, emitter in { def.rodShaft, def.rodTip, def.ground, def.body } do
+			if emitter then
+				colorsOf(emitter.colors)
+				check(`finish effects {skinId}: emitter rate under the 100/s mobile cap`, emitter.rate <= 100)
+			end
+		end
+		colorsOf(if def.ribbon then def.ribbon.colors else nil)
+		colorsOf(if def.curtains then def.curtains.colors else nil)
+		if def.crown then
+			fastest = math.max(fastest, def.crown.bobHz, def.crown.spinSpeed / (2 * math.pi))
+		end
+		if def.light then
+			fastest = math.max(fastest, def.light.pulseHz)
+		end
+		check(
+			string.format("finish effects %s: no saturated red (worst R share %.2f < 0.8)", skinId, worstRed),
+			worstRed < 0.8
+		)
+		check(string.format("finish effects %s: loops at <= 1 Hz (%.2f)", skinId, fastest), fastest <= 1)
+	end
 	-- Club daily bait: everyday Common bait with no luck, rarity or mutation effect.
 	for baitId, amount in Monetization.Club.DailyBait do
 		local def = Baits.Get(baitId)
