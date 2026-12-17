@@ -1,7 +1,7 @@
 --!strict
 -- Clean nautical Settings modal wired to ClientSettings.
 -- Provides Audio controls (Master Volume, SFX, Ambience) and Gameplay & Visuals
--- toggles (Camera Shake & Flash, Floating +Gold, Waypoint Beam, Rare Banners, Low VFX).
+-- toggles (Reduce Motion & Flashes, Floating +Gold, Waypoint Beam, Rare Banners, Low VFX).
 --
 -- Built on the shared pop-up shell (UI/Modal.luau): Abyss body with Brass trim, a Driftwood
 -- sign header, Coral close top-right; this module adds Shoal option cards in a Deep well.
@@ -174,7 +174,7 @@ function SettingsModal.Create(parentGui: ScreenGui): Handle
 		})
 		-- Two lines at most; a longer description ends in "..." instead of spilling out.
 		local descCap = Instance.new("UISizeConstraint")
-		descCap.MaxSize = Vector2.new(math.huge, 34)
+		descCap.MaxSize = Vector2.new(math.huge, T.Text.Caption * 2 + 6) -- two Caption lines
 		descCap.Parent = desc
 		desc.TextTruncate = Enum.TextTruncate.AtEnd
 
@@ -443,15 +443,17 @@ function SettingsModal.Create(parentGui: ScreenGui): Handle
 	-- GAMEPLAY & VISUALS SECTION --------------------------------------------------------
 	addSectionHeader("GAMEPLAY & VISUALS")
 
+	-- One switch for every shake, pop and full-screen flash (Storm lightning included). On =
+	-- reduced. Shows Roblox's own Reduced Motion too, which keeps it on while that is on.
 	addToggleRow(
-		"CameraShakeFlash",
-		"Camera Shake & Flash",
-		"Screen punch and rarity catch flashes",
+		"ReduceMotion",
+		"Reduce Motion & Flashes",
+		"No shake, flashes (lightning too) or pops. On while Roblox Reduced Motion is on",
 		function(s: Settings): boolean
-			return not s.reducedMotion
+			return ClientSettings.ReducesMotion(s)
 		end,
 		function(on: boolean)
-			ClientSettings.Set("reducedMotion", not on)
+			ClientSettings.Set("reducedMotion", on)
 		end
 	)
 

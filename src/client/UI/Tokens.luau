@@ -4,6 +4,9 @@
 -- smallest phone preset, not measured optima. Kit.Theme maps its legacy keys onto these, so
 -- unmigrated code shifts palette with everything else.
 
+local GuiService = game:GetService("GuiService")
+local UserInputService = game:GetService("UserInputService")
+
 local Tokens = {}
 
 -- Surfaces lift from grey-navy slate toward deep water; actions carry the hue.
@@ -74,11 +77,32 @@ Tokens.Radius = {
 	L = 18, -- panels
 }
 
--- Caption is the floor: at the 0.72 compact scale it renders at ~10 px, and Roblox
--- discourages text under 9 px. Labels below 14 are legacy and get raised as screens migrate.
+-- Caption is the floor. 14 design px renders at ~10 px at the 0.72 compact scale, under Apple's
+-- smallest text style (11 pt; Roblox GUI pixels are points on iOS), so touch-only screens get
+-- 16 (11.5 pt at the floor). Read once when the HUD is built.
+local CAPTION_DESKTOP = 14
+local CAPTION_TOUCH = 16
+-- Roblox's PreferredTextSize (Settings > Accessibility): design px added to Caption and Body.
+-- Only the two small sizes grow; titles and numbers are already large, and the fixed-width
+-- layouts measure Caption text, so growing everything would clip the HUD.
+local PREFERRED_TEXT_EXTRA = { Medium = 0, Large = 1, Larger = 2, Largest = 3 }
+
+local function preferredTextExtra(): number
+	local ok, size = pcall(function()
+		return GuiService.PreferredTextSize
+	end)
+	if not ok or typeof(size) ~= "EnumItem" then
+		return 0
+	end
+	return (PREFERRED_TEXT_EXTRA :: { [string]: number })[size.Name] or 0
+end
+
+local touchOnly = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local textExtra = preferredTextExtra()
+
 Tokens.Text = {
-	Caption = 14,
-	Body = 18,
+	Caption = (if touchOnly then CAPTION_TOUCH else CAPTION_DESKTOP) + textExtra,
+	Body = 18 + textExtra,
 	Button = 20,
 	Title = 26,
 	Number = 30,

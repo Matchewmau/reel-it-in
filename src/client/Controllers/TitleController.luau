@@ -31,13 +31,14 @@ local TitleController = {}
 
 local entries: { [Player]: Entry } = {}
 
+-- The player's Head while their character is streamed in (Lod.InWorld), else nil.
 local function head(player: Player): BasePart?
 	local character = player.Character
-	if not character then
+	if not character or not Lod.InWorld(character) then
 		return nil
 	end
 	local part = character:FindFirstChild("Head")
-	return if part and part:IsA("BasePart") then part else nil
+	return if part and part:IsA("BasePart") and Lod.InWorld(part) then part else nil
 end
 
 local function refresh(player: Player)
@@ -132,8 +133,9 @@ local function cull()
 			end
 			TitleTag.SetActive(tag, active)
 		end
-		local adornee: Instance? = entry.billboard.Adornee
-		if adornee and adornee.Parent == nil then
+		-- Re-adorn whenever the Head the tag should sit on changed: it streamed out or back in,
+		-- arrived after CharacterAdded's wait timed out, or was replaced.
+		if entry.billboard.Adornee ~= head(player) then
 			refresh(player)
 		end
 	end

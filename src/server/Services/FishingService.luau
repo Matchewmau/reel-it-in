@@ -674,9 +674,12 @@ local function handleCast(player: Player): { [string]: any }
 				end
 			end
 		end)
+		-- `speciesId` only for a species the player has landed: an undiscovered fish stays a
+		-- mystery to the client until the catch result names it (CLAUDE.md Bite contract).
+		-- The reel itself needs only the rarity, the reel numbers, the motion and the combo.
 		Net.Event("Bite"):FireClient(player, {
 			castId = sessionId,
-			speciesId = species.id,
+			speciesId = if known then species.id else nil,
 			rarity = species.rarity,
 			reel = reel,
 			motion = motion,
@@ -695,17 +698,26 @@ local function handleCast(player: Player): { [string]: any }
 	}
 end
 
+-- CancelCast() -> { ok, baitRefunded, lostBite? }
+-- Reels the line in. Before the bite nothing has been revealed, so every bait comes back.
+-- A cancel that crosses the bite on the network (the player tapped as the bobber dipped)
+-- lands on a Biting session: it ends as a lost fish (TimedOut, the same refund rule as
+-- ResetLine), so the line can never stay out behind a client that already went Idle, and a
+-- cancel can never re-roll a bite whose rarity was sent.
 local function handleCancelCast(player: Player): { [string]: any }
 	if not RateLimiter.Check(player, "CancelCast", 0.2) then
 		return fail("Slow down!")
 	end
 	local session = sessions[player]
-	if not session or session.state ~= "Waiting" then
+	if not session then
 		return fail("Nothing to cancel.")
 	end
 	sessions[player] = nil
 	setFishingState(player, "Idle")
-	-- Nothing has been revealed before the bite, so every bait comes back.
+	if session.state == "Biting" then
+		local refunded = loseFish(player, session, "TimedOut")
+		return { ok = true, baitRefunded = refunded ~= nil, lostBite = true }
+	end
 	local refunded = refundBait(player, session, true)
 	return { ok = true, baitRefunded = refunded ~= nil }
 end
@@ -961,6 +973,11 @@ function FishingService.Init()
 		player:SetAttribute("RodId", profile.equippedRod)
 		syncBaitAttribute(player, profile)
 		setFishingState(player, "Idle")
+	end)
+	-- Leaving with a line out (a disconnect included) ends it like a reset before the profile
+	-- is saved: a Waiting cast gives its bait back, a Biting one is a lost fish (TimedOut).
+	DataService.OnProfileReleasing(function(player: Player)
+		resetLine(player)
 	end)
 	Net.Handle("Cast", handleCast)
 	Net.Handle("CancelCast", handleCancelCast)
