@@ -21,6 +21,7 @@ local RunService = game:GetService("RunService")
 local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Types = require(Shared.Types)
@@ -29,7 +30,6 @@ local Format = require(Shared.Util.Format)
 local Rarities = require(Shared.Config.Rarities)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
-local Prestige = require(Shared.Config.Prestige)
 local Baits = require(Shared.Config.Baits)
 local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
@@ -51,7 +51,9 @@ local Lod = require(script.Parent.Parent.Visual.Lod)
 type ReelDifficulty = Rarities.ReelDifficulty
 type BitePayload = {
 	castId: number,
-	speciesId: string,
+	-- Only for a species the player has landed: an undiscovered one is never named before the
+	-- catch (the server leaves it out while `known` is false).
+	speciesId: string?,
 	rarity: Types.Rarity,
 	reel: ReelDifficulty,
 	motion: ReelProfiles.ReelMotion?, -- movement personality (absent from an older server)
@@ -90,6 +92,9 @@ local CARD_SLIDE_TWEEN = T.Motion.CardSlide
 local SINK_ACTION = "ReelItInReelSink"
 local CAST_HELP_TIME = 8 -- seconds a blocked-cast fix-it prompt stays up
 local CAST_RETRY_GAP = 0.85 -- FishingService rate-limits Cast to one per 0.75 s; plus latency slack
+-- Seconds past the server's bite delay before a bite that never arrived counts as lost and the
+-- line is reset on both sides (ResetLine).
+local BITE_SAFETY_SECONDS = 8
 local SNAP_STAMP_TIME = 0.75 -- seconds the "SNAP!" stamp is on screen
 local SNAP_TRAUMA = 0.3 -- camera shake when the line breaks
 local SNAP_RECENT_CAST = 3 -- seconds back to look for the bobber position
@@ -163,7 +168,14 @@ local castId = 0
 -- generation drops its answer, so a late reply can never put a reset line back.
 local lineGen = 0
 local heldInputs = 0
-local promptsShown = 0
+-- True while a CancelCast is in flight: a cast pressed then would be refused as LineOut.
+local cancelling = false
+-- True during the one automatic re-cast after a LineOut refusal (see tryCast).
+local lineOutRetried = false
+-- Proximity prompts on screen right now ([E] belongs to them). A set rather than a counter: a
+-- prompt destroyed or streamed out while shown may never fire PromptHidden, so stale entries
+-- are dropped when read (promptBlocksCast) instead of blocking [E] for the session.
+local shownPrompts: { [ProximityPrompt]: true } = {}
 local reelConnection: RBXScriptConnection? = nil
 
 local gui: ScreenGui
@@ -588,7 +600,8 @@ local function showCatch(response: { [string]: any })
 	else
 		local snapshot = ClientState.Snapshot
 		local prestige = if snapshot then snapshot.prestige else nil
-		saleLabel.Text = `SELL FOR {Format.Number(Prestige.SellValue(prestige, creature))}g`
+		-- With the live Gold event, as the server pays it (display only).
+		saleLabel.Text = `SELL FOR {Format.Number(ClientState.SellPrice(prestige, creature))}g`
 	end
 
 	-- Spinning 3D model of the catch, in its mutation colours.
@@ -853,7 +866,7 @@ local function setRarityChip(rarity: Types.Rarity, color: Color3)
 end
 
 local function startReel(payload: BitePayload)
-	local species = Creatures.Get(payload.speciesId)
+	local species = if type(payload.speciesId) == "string" then Creatures.Get(payload.speciesId) else nil
 	local info = Rarities.Get(payload.rarity)
 	local reel = payload.reel
 
@@ -881,9 +894,7 @@ local function startReel(payload: BitePayload)
 	-- also spells the tier and shows its pips, so rarity never rides on colour alone.
 	local rarity: Types.Rarity = payload.rarity
 	-- A species never landed stays a mystery until it is: "???" (the rarity still shows).
-	local speciesName = if payload.known == false
-		then "???"
-		else string.upper(if species then species.name else "Unknown")
+	local speciesName = if payload.known == false or not species then "???" else string.upper(species.name)
 	reelTitle.Text = if Kit.IsCompact() then speciesName else `REELING: {speciesName}`
 	setRarityChip(rarity, info.color)
 	reelBannerAccent.Color = info.color
@@ -1087,19 +1098,56 @@ end
 
 -- Casting -----------------------------------------------------------------------------
 
+-- Asks the server to end whatever line it still has out, after the client already went Idle
+-- (a refused or rate-limited cancel, a bite that never arrived). Sent only while the client is
+-- still Idle, so it can never reach the server after a newer Cast and end that one. Returns the
+-- ResetLine answer ({} when it was not sent).
+local function syncLineReset(): { [string]: any }
+	if state ~= "Idle" then
+		return {}
+	end
+	return Net.Invoke("ResetLine")
+end
+
+-- True while a prompt that still exists, is enabled and is in the world is on screen.
+local function promptBlocksCast(): boolean
+	for prompt in shownPrompts do
+		if prompt.Enabled and prompt:IsDescendantOf(Workspace) then
+			return true
+		end
+		shownPrompts[prompt] = nil
+	end
+	return false
+end
+
 local function cancelCast()
 	if state ~= "Waiting" then
 		return
 	end
 	state = "Idle"
+	castId = 0 -- a Bite already on its way for this cast no longer matches
+	cancelling = true
 	setMovementLocked(false)
 	AudioController.StopLoop("reel")
 	CameraController.SetTargetFOV(nil)
 	setStatus(nil)
+	local gen = lineGen
 	local response = Net.Invoke("CancelCast")
+	-- A cancel the server refused ("Slow down!", or an older server that only cancels before
+	-- the bite) would leave its session out behind this Idle client: end it explicitly.
+	local refunded = response.ok == true and response.baitRefunded == true
+	if not response.ok and lineGen == gen then
+		local reset = syncLineReset()
+		refunded = reset.ok == true and reset.baitRefunded == true
+	end
+	cancelling = false
+	if lineGen ~= gen then
+		return -- a hard reset ran meanwhile and said its own piece
+	end
 	HUDController.Toast(
-		if response.ok and response.baitRefunded == true
-			then "Line reeled in. Your bait was saved."
+		if response.ok and response.lostBite == true
+			then (if refunded then "The fish got away. Your bait was saved." else "The fish got away.")
+			elseif refunded then "Line reeled in. Your bait was saved."
 			else "Line reeled in.",
 		"info"
 	)
@@ -1234,6 +1282,9 @@ tryCast = function()
 		cancelCast()
 		return
 	end
+	if cancelling then
+		return -- the cancel is still in flight; a Cast now would be refused as LineOut
+	end
 	if catchUid and not selling and not placing then
 		dismissCatch()
 	end
@@ -1264,6 +1315,23 @@ tryCast = function()
 		setMovementLocked(false)
 		setStatus(nil)
 		state = "Idle"
+		if response.reason == "LineOut" and not lineOutRetried then
+			-- The client is Idle, so a line the server still holds is a leftover (a lost
+			-- cancel, a dropped Bite). End it and cast again, once.
+			local reset = syncLineReset()
+			if reset.ok == true and lineGen == gen and state == "Idle" then
+				local wait = CAST_RETRY_GAP - (os.clock() - lastCastAttempt)
+				if wait > 0 then
+					task.wait(wait)
+				end
+				if lineGen == gen and state == "Idle" then
+					lineOutRetried = true
+					tryCast()
+					lineOutRetried = false
+					return
+				end
+			end
+		end
 		showCastBlocked(response)
 		return
 	end
@@ -1281,13 +1349,12 @@ tryCast = function()
 		HUDController.Toast("Backpack full: each catch sells your cheapest unlocked fish.", "info")
 	end
 
-	-- Safety net: if the bite never arrives, don't strand the player in Waiting.
+	-- Safety net: if the bite never arrives, don't strand the player in Waiting, and tell the
+	-- server so its session (now Biting, or about to be) does not keep the line out.
 	local thisCast = castId
-	task.delay((response.biteDelay :: number) + 8, function()
+	task.delay((response.biteDelay :: number) + BITE_SAFETY_SECONDS, function()
 		if inState("Waiting") and castId == thisCast then
-			setMovementLocked(false)
-			setStatus(nil)
-			state = "Idle"
+			ReelController.ResetLine(true, "The fish slipped away. Your line was reset.")
 		end
 	end)
 end
@@ -2230,6 +2297,7 @@ function ReelController.Start()
 		-- Usually already reset by Died; this covers a respawn without a death.
 		local wasBusy = state ~= "Idle"
 		ReelController.ResetLine(false, if wasBusy then "Your line was reset." else nil)
+		table.clear(shownPrompts) -- a respawn moves the player away from every prompt
 		watchCharacter(character)
 	end)
 	if player.Character then
@@ -2259,7 +2327,7 @@ function ReelController.Start()
 			end
 			return
 		end
-		if processed or promptsShown > 0 then
+		if processed or promptBlocksCast() then
 			return
 		end
 		-- [E] casts, unless a vendor / feed prompt is using the key right now.
@@ -2273,11 +2341,11 @@ function ReelController.Start()
 		end
 	end)
 
-	ProximityPromptService.PromptShown:Connect(function()
-		promptsShown += 1
+	ProximityPromptService.PromptShown:Connect(function(prompt: ProximityPrompt)
+		shownPrompts[prompt] = true
 	end)
-	ProximityPromptService.PromptHidden:Connect(function()
-		promptsShown = math.max(0, promptsShown - 1)
+	ProximityPromptService.PromptHidden:Connect(function(prompt: ProximityPrompt)
+		shownPrompts[prompt] = nil
 	end)
 end
 

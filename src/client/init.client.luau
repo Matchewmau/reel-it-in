@@ -103,7 +103,7 @@ end)
 ClientSettings.OnChanged(function(settings)
 	WaypointController.SetEnabled(settings.waypointBeam)
 	WaterfallVisualController.SetLowVfx(settings.lowVfx or Lod.LowVfx())
-	HubNpcController.SetReducedMotion(settings.reducedMotion)
+	HubNpcController.SetReducedMotion(ClientSettings.ReducesMotion(settings))
 end)
 -- Low-end devices (phones, low saved graphics quality) get Low VFX by default
 -- (Config/Performance LowEnd.ImpliesLowVfx); Lod also fires when the setting flips.

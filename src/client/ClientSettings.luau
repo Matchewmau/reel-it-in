@@ -2,6 +2,7 @@
 -- Client-side user preferences store with debounced server persistence.
 -- Controllers subscribe via OnChanged to react live to audio, motion, and VFX toggles.
 
+local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
@@ -59,6 +60,8 @@ local hasPendingSave = false
 -- overwrite what is already saved for them, even if they change a setting before
 -- their saved settings have arrived from the server.
 local dirty: { [string]: boolean } = {}
+-- The platform Reduced Motion preference has been copied into `reducedMotion` (see SeedFromPlatform).
+local motionSeeded = false
 
 local function snapshotCopy(): Settings
 	return table.clone(current)
@@ -181,6 +184,32 @@ function ClientSettings.ApplyServer(tbl: any)
 	end
 end
 
+-- "Reduce motion and flashes" (the one setting behind every shake, pop, punch and full-screen
+-- flash, the Storm lightning included): the player's own toggle, or Roblox's platform-wide
+-- Reduced Motion preference, which always wins while it is on.
+function ClientSettings.ReducesMotion(settings: Settings?): boolean
+	if GuiService.ReducedMotionEnabled then
+		return true
+	end
+	local source = settings or current
+	return source.reducedMotion == true
+end
+
+-- First run: copy the platform Reduced Motion preference into the saved setting, so the
+-- choice follows the player to devices where the preference is off. `isNewPlayer` (no catch
+-- yet) stands in for "first run": the server fills every setting with its default, so an
+-- untouched toggle and one switched off look the same (a persisted "seeded" flag would need a
+-- DataService settings key). Once per session, never over a pending change.
+function ClientSettings.SeedFromPlatform(isNewPlayer: boolean)
+	if motionSeeded or hasPendingSave then
+		return
+	end
+	motionSeeded = true
+	if isNewPlayer and GuiService.ReducedMotionEnabled and not current.reducedMotion then
+		ClientSettings.Set("reducedMotion", true)
+	end
+end
+
 function ClientSettings.OnChanged(fn: (Settings) -> ()): () -> ()
 	table.insert(listeners, fn)
 	task.spawn(fn, snapshotCopy())
@@ -193,5 +222,9 @@ function ClientSettings.OnChanged(fn: (Settings) -> ()): () -> ()
 		end
 	end
 end
+
+-- A change to the platform preference mid-session re-runs every listener, so controllers that
+-- read ReducesMotion update live.
+GuiService:GetPropertyChangedSignal("ReducedMotionEnabled"):Connect(notifyAll)
 
 return ClientSettings

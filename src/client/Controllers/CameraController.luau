@@ -24,7 +24,6 @@ local MAX_ANGLE_RAD = math.rad(1.8)
 local DEFAULT_PUNCH_DURATION = 0.25
 local DEFAULT_FLASH_ALPHA = 0.35
 local DEFAULT_FLASH_DURATION = 0.28
-local REDUCED_MOTION_FLASH_CAP = 0.14
 local REDUCED_MOTION_FOV_SCALE = 0.25
 
 local started = false
@@ -169,10 +168,11 @@ function CameraController.FlashScreen(color: Color3, maxAlpha: number?, duration
 		return
 	end
 
-	local alpha = math.clamp(maxAlpha or DEFAULT_FLASH_ALPHA, 0, 1)
+	-- "Reduce motion and flashes": no full-screen flash at all (was capped at 0.14).
 	if reducedMotion then
-		alpha = math.min(alpha, REDUCED_MOTION_FLASH_CAP)
+		return
 	end
+	local alpha = math.clamp(maxAlpha or DEFAULT_FLASH_ALPHA, 0, 1)
 	if alpha <= 0 then
 		return
 	end

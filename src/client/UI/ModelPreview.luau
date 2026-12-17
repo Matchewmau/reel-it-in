@@ -105,6 +105,15 @@ local function buildModel(spec: Spec): (Model, Vector3, number)
 	return model, Vector3.new(-0.8, 0.6, -1), 0
 end
 
+-- The shared spin loop runs only while some preview spins: it disconnects once the last
+-- spinner is destroyed or turned off, and SetSpin starts it again.
+local function stopSpinLoopIfIdle()
+	if spinConnection and next(spinners) == nil then
+		spinConnection:Disconnect()
+		spinConnection = nil
+	end
+end
+
 local function ensureSpinLoop()
 	if spinConnection then
 		return
@@ -151,6 +160,7 @@ function ModelPreview.Create(spec: Spec): ViewportFrame
 	viewport.Destroying:Connect(function()
 		spinners[viewport] = nil
 		known[viewport] = nil
+		stopSpinLoopIfIdle()
 	end)
 	return viewport
 end
@@ -166,6 +176,7 @@ function ModelPreview.SetSpin(viewport: ViewportFrame, enabled: boolean)
 		ensureSpinLoop()
 	else
 		spinners[viewport] = nil
+		stopSpinLoopIfIdle()
 	end
 end
 

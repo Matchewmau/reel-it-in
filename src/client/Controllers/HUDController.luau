@@ -176,6 +176,8 @@ local bulkSelling = false
 local equippingBest = false
 local merchantStock: MerchantStock? = nil
 local merchantFetching = false
+-- Earliest server time a stale Merchant deal may be refetched again (see MERCHANT_REFETCH_GAP).
+local merchantNextFetchAt = 0
 local buyingMerchant = false
 local lastGold: number? = nil
 local lastCoinSoundAt = 0
@@ -218,13 +220,24 @@ local CAST_LOADOUT = {
 -- Desktop width of the tray count badges ("30/30"), widened from 36 so Caption text fits
 -- (grows further if the measured sample needs it).
 local TRAY_BADGE_WIDTH = 48
-local TRAY_BADGE_HEIGHT = 20 -- both layouts (compact was 15: Caption text needs 20)
+-- Both layouts (compact was 15: Caption text needs 20); grows with a larger Caption (Tokens).
+local TRAY_BADGE_HEIGHT = math.max(20, TextSize.Caption + 4)
 -- Desktop dock tile width; grows if the longest tile label needs more at Caption.
 local TRAY_TILE_DESKTOP = 74
-local TRAY_TILE_COMPACT = 52 -- fixed: six tiles must fit between the thumbstick and jump
+-- Phones: the widest a tray tile gets. The tray holds the 7 tabs plus the Settings tile (8), and
+-- the tiles narrow (to TRAY_TILE_COMPACT_MIN) until the tray fits between the thumbstick and
+-- jump clearances (Kit.Compact); at 52 the tray is 461 design px wide.
+local TRAY_TILE_COMPACT = 52
+-- Phones: the narrowest a tray tile gets (the 34 px tile art plus a little margin). A 568x320 pt
+-- phone (789 design px at the 0.72 floor) leaves 409 px between the clearances: 8 tiles at 44.
+local TRAY_TILE_COMPACT_MIN = 40
 -- Teleport destination buttons: Kit.HudRow.CompactHeight on phones, 32 on desktop.
 local TELEPORT_BUTTON_DESKTOP = 32
 local CRATE_MULTI = 10 -- Bait Crate multi-open; GachaService accepts 1-10 per request
+-- Seconds between Merchant refetches once its deal looks expired. The rotation is the server's
+-- (GachaService, its os.time()); the HUD reads Workspace:GetServerTimeNow(), which can still sit
+-- a moment before the server's rotation, so an unchanged answer waits this long, never 1 s.
+local MERCHANT_REFETCH_GAP = 5
 local TELEPORT_DOT = 12 -- biome swatch on each destination button
 local LOCK_GLYPH = "🔒"
 local WEATHER_TIMER_WIDTH = 48 -- "10:00" at Caption size, widened from 42
@@ -509,7 +522,9 @@ local function fetchMerchantStock()
 		if response.ok and type(response.baitId) == "string" then
 			merchantStock = {
 				rotationId = if type(response.rotationId) == "number" then response.rotationId else 0,
-				resetsAt = if type(response.resetsAt) == "number" then response.resetsAt else os.time() + 900,
+				resetsAt = if type(response.resetsAt) == "number"
+					then response.resetsAt
+					else Workspace:GetServerTimeNow() + Baits.Merchant.RotationSeconds,
 				baitId = response.baitId,
 				bundle = if type(response.bundle) == "number" then response.bundle else 1,
 				originalPrice = if type(response.originalPrice) == "number" then response.originalPrice else 0,
@@ -672,7 +687,9 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 	for _, creature in list do
 		local title, color, rarity: Rarity?, quality = creatureTitle(creature)
 		local uid = creature.uid
-		local sellValue = Prestige.SellValue(snapshot.prestige, creature) -- Phase 3.1 Appraiser's Favour
+		-- Phase 3.1 Appraiser's Favour, then the live Gold event (as the server pays it).
+		local rawSellValue = Prestige.SellValue(snapshot.prestige, creature)
+		local sellValue = ClientState.ScaleGold(rawSellValue)
 		local fishIncome = Creatures.BaseIncome(creature)
 		local holding = player:GetAttribute("HeldUid") == uid
 		local locked = isCreatureLocked(creature)
@@ -682,7 +699,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 			visibleLockedCount += 1
 		else
 			table.insert(nextUnlockedUids, uid)
-			visibleUnlockedGold += sellValue
+			visibleUnlockedGold += rawSellValue -- the bulk sell scales its sum once
 		end
 
 		local contextNote: string? = nil
@@ -807,7 +824,7 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 	end
 
 	visibleUnlockedUids = nextUnlockedUids
-	local unlockedValText = goldText(visibleUnlockedGold)
+	local unlockedValText = goldText(ClientState.ScaleGold(visibleUnlockedGold))
 	local summaryText = if #list == unslottedTotal
 		then `{unslottedTotal} fish · {visibleLockedCount} Locked · {unlockedValText}`
 		else `Showing {#list} of {unslottedTotal} · {visibleLockedCount} Locked · {unlockedValText}`
@@ -1073,7 +1090,7 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 	if stock then
 		local dealDef = Baits.Get(stock.baitId)
 		if dealDef then
-			local remainingSecs = math.max(0, stock.resetsAt - os.time())
+			local remainingSecs = math.max(0, math.floor(stock.resetsAt - Workspace:GetServerTimeNow()))
 			local soldOut = stock.remaining <= 0
 			table.insert(rows, {
 				title = `Merchant Special: {dealDef.name} x{stock.bundle}`,
@@ -1482,13 +1499,15 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 			},
 		},
 		(function(): Row
-			-- Crate stock restocks with the Merchant rotation (Baits.Crate.StockPerRotation).
+			-- Crate stock restocks with the Merchant rotation (Baits.Crate.StockPerRotation), on
+			-- the server's clock: a phone with a wrong clock must not show the wrong stock.
 			local crate = Baits.Crate
-			local rotationId = os.time() // Baits.Merchant.RotationSeconds
+			local serverNow = Workspace:GetServerTimeNow()
+			local rotationId = serverNow // Baits.Merchant.RotationSeconds
 			local crateState = snapshot.crate
 			local opened = if crateState and crateState.rotationId == rotationId then crateState.opened else 0
 			local left = math.max(0, crate.StockPerRotation - opened)
-			local restockIn = (rotationId + 1) * Baits.Merchant.RotationSeconds - os.time()
+			local restockIn = math.max(0, math.floor((rotationId + 1) * Baits.Merchant.RotationSeconds - serverNow))
 			local multi = math.min(CRATE_MULTI, crate.MultiCount)
 			local function openCrates(count: number)
 				request("BaitCrate", function(response: { [string]: any })
@@ -1557,33 +1576,27 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 	return rows, "Tap Odds for every outcome. Shrine and crate use Gold only."
 end
 
-local function indexProgressCount(snapshot: Snapshot): (number, number)
-	local total = #Creatures.List
-	local rawIndex = (snapshot :: any).index
-	if type(rawIndex) == "table" then
-		if type(rawIndex.discoveredCount) == "number" then
-			return rawIndex.discoveredCount,
-				if type(rawIndex.totalSpecies) == "number" then rawIndex.totalSpecies else total
-		end
-		local entries = rawIndex.entries or rawIndex.species
-		if type(entries) == "table" then
-			local count = 0
-			for _, species in Creatures.List do
-				local entry = entries[species.id]
-				if (type(entry) == "table" and entry.discovered ~= false) or snapshot.discovered[species.id] then
-					count += 1
-				end
-			end
-			return count, total
-		end
-	end
-	local count = 0
+-- Fish Index progress: (discovered, total) over the species that count toward the roster goals
+-- (Rarities.CountsForCompletion), then (found, total) for the Secret tier, which counts toward no
+-- roster goal (only Secret Keeper), so "x/67" could never fill. Seasonal species stay in the
+-- total: they are never out more than a week (Config/Seasons).
+local function indexProgressCount(snapshot: Snapshot): (number, number, number, number)
+	local count, total, secretCount, secretTotal = 0, 0, 0, 0
 	for _, species in Creatures.List do
-		if snapshot.discovered[species.id] then
-			count += 1
+		local found = snapshot.discovered[species.id] == true
+		if Rarities.CountsForCompletion(species.rarity) then
+			total += 1
+			if found then
+				count += 1
+			end
+		else
+			secretTotal += 1
+			if found then
+				secretCount += 1
+			end
 		end
 	end
-	return count, total
+	return count, total, secretCount, secretTotal
 end
 
 local function hasReadyIndexMilestone(snapshot: Snapshot): boolean
@@ -1653,7 +1666,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 		then rawIndex.claimed
 		else {}
 
-	local discoveredCount, totalSpecies = indexProgressCount(snapshot)
+	local discoveredCount, totalSpecies, secretCount, secretTotal = indexProgressCount(snapshot)
 	local luckPct = 0
 	if type(rawIndex) == "table" then
 		if type(rawIndex.luckBonusPct) == "number" then
@@ -1683,7 +1696,9 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 				color = if discoveredCount >= totalSpecies then Color.Brass else Color.Kelp,
 			},
 			color = Color.Brass,
-			subtitle = `Discover all {totalSpecies} species to claim Gold milestones and permanent Luck bonuses!`,
+			subtitle = if secretTotal > 0
+				then `Discover all {totalSpecies} species to claim Gold milestones and permanent Luck bonuses! Secret fish are extra: {secretCount}/{secretTotal} found.`
+				else `Discover all {totalSpecies} species to claim Gold milestones and permanent Luck bonuses!`,
 			buttons = { catchOddsButton() },
 		},
 	}
@@ -2369,7 +2384,7 @@ local function updateRightStackLayout()
 end
 
 local function applyClientSettings(settings: ClientSettings.Settings)
-	CameraController.SetReducedMotion(settings.reducedMotion)
+	CameraController.SetReducedMotion(ClientSettings.ReducesMotion(settings))
 	FloatingText.SetEnabled(settings.floatingGold)
 	SpectacleBanner.SetEnabled(settings.rareBanners)
 
@@ -2745,6 +2760,8 @@ end
 
 local function refreshFromState(snapshot: Snapshot)
 	ClientSettings.ApplyServer((snapshot :: any).settings)
+	-- First run: a player with Roblox's Reduced Motion on starts with it on in game too.
+	ClientSettings.SeedFromPlatform(snapshot.stats.catches == 0)
 	refreshCastSubLabel()
 
 	-- Tray counters are plain information and stay neutral Deep (a Coral ratio read as an
@@ -3643,8 +3660,9 @@ local function build()
 	end)
 
 	-- Bottom centre: Navigation Tray, an Abyss panel with brass trim and 7 illustrated tiles.
-	-- Labels sit at the Caption floor on both layouts. Phones get short labels on fixed 52 px
-	-- tiles (the six must fit between the thumbstick and jump); desktop tiles grow to fit the
+	-- Labels sit at the Caption floor on both layouts. Phones get short labels on tiles of at
+	-- most 52 px, plus Settings as an eighth icon-only tile, narrowed until all eight fit between
+	-- the thumbstick and jump clearances (compactTileWidth); desktop tiles grow to fit the
 	-- longest full label. (Was: one size fitted down to 9 for every tile, which "SETTINGS"
 	-- dragged to ~6.5 px on a phone.)
 	local dockTitles: { [string]: string } = if compact
@@ -3680,7 +3698,29 @@ local function build()
 	local menuGap = if compact then 5 else 8
 	local menuPadX = if compact then 8 else 12
 	local menuPadY = if compact then 6 else 9
-	local menuWidth = #TAB_ORDER * menuButtonWidth + (#TAB_ORDER - 1) * menuGap + menuPadX * 2
+	-- Phones: Settings is the tray's last tile, so nothing sits in the bottom corners (thumbstick
+	-- left, jump right). Desktop: its own dock at the bottom right.
+	local trayTileCount = #TAB_ORDER + (if compact then 1 else 0)
+	local function trayWidthFor(tileWidth: number): number
+		return trayTileCount * tileWidth + (trayTileCount - 1) * menuGap + menuPadX * 2
+	end
+	-- Phones: the widest tile (up to TRAY_TILE_COMPACT) whose tray fits the design width left
+	-- between Kit.Compact's thumbstick and jump clearances. Unknown viewport: the widest.
+	local function compactTileWidth(): number
+		local camera = Workspace.CurrentCamera
+		local scale = if hudScale and hudScale.Scale > 0 then hudScale.Scale else 1
+		local viewportX = if camera then camera.ViewportSize.X else 0
+		if viewportX < Kit.Compact.MinPlausibleHeight then
+			return TRAY_TILE_COMPACT
+		end
+		local free = viewportX / scale - Kit.Compact.ThumbstickClearance - Kit.Compact.JumpClearance
+		local fit = math.floor((free - menuPadX * 2 - (trayTileCount - 1) * menuGap) / trayTileCount)
+		return math.clamp(fit, TRAY_TILE_COMPACT_MIN, TRAY_TILE_COMPACT)
+	end
+	if compact then
+		menuButtonWidth = compactTileWidth()
+	end
+	local menuWidth = trayWidthFor(menuButtonWidth)
 	local menuBottom = if compact then 12 else 18
 	local menuHeight = if compact then 68 else 92
 	menuTopFromBottom = menuBottom + menuHeight
@@ -3688,7 +3728,7 @@ local function build()
 		Name = "Menu",
 		AnchorPoint = Vector2.new(0.5, 1),
 		Position = UDim2.new(0.5, 0, 1, -menuBottom),
-		-- Narrower buttons in compact mode so all 6 tiles fit cleanly between thumbstick and jump button.
+		-- Phones: tiles narrow (compactTileWidth) so all 8 fit between the thumbstick and jump clearances.
 		Size = UDim2.fromOffset(menuWidth, menuHeight),
 		Parent = gui,
 	})
@@ -3766,7 +3806,8 @@ local function build()
 	local badgeSample = "88/88"
 	local badgeFont = Kit.FontHeavy
 	local badgeNeed = math.ceil(textWidth(badgeSample, TextSize.Caption, badgeFont)) + Space.S
-	local compactBadgeMax = menuButtonWidth - Space.XS
+	-- Sized for the widest phone tile; relayoutCompactTray shrinks it with a narrower tile.
+	local compactBadgeMax = TRAY_TILE_COMPACT - Space.XS
 	if compact and badgeNeed > compactBadgeMax then
 		badgeFont = Kit.Font
 		badgeNeed = math.ceil(textWidth(badgeSample, TextSize.Caption, badgeFont)) + Space.S
@@ -3775,6 +3816,9 @@ local function build()
 		then math.min(compactBadgeMax, math.max(TRAY_BADGE_HEIGHT * 2, badgeNeed))
 		else math.max(TRAY_BADGE_WIDTH, badgeNeed)
 
+	-- Phones: every tile and count badge, resized together when the viewport changes.
+	local trayTiles: { GuiObject } = {}
+	local trayBadges: { GuiObject } = {}
 	for index, tabName in TAB_ORDER do
 		local button = Kit.Button({
 			Name = tabName .. "Button", -- stable names so playtests can click by path
@@ -3784,6 +3828,7 @@ local function build()
 			LayoutOrder = index,
 			Parent = trayButtons,
 		})
+		table.insert(trayTiles, button)
 		setCorner(button, Radius.M)
 		local color = tileHues[tabName] or Color.Shoal
 		Kit.Gradient(button, color, color:Lerp(Color.Ink, 0.72))
@@ -3818,7 +3863,7 @@ local function build()
 			TextWrapped = false,
 			AnchorPoint = Vector2.new(0, 1),
 			Position = UDim2.new(0, 0, 1, -1),
-			Size = UDim2.new(1, 0, 0, if compact then 16 else 20),
+			Size = UDim2.new(1, 0, 0, if compact then TextSize.Caption + 2 else math.max(20, TextSize.Caption + 6)),
 			Parent = button,
 		})
 		Kit.TextStroke(tileLabel, Color.Ink, 1.2)
@@ -3844,6 +3889,7 @@ local function build()
 			Kit.Stroke(badge, Color.Ink, Stroke.Hairline)
 			Kit.TextStroke(badge, Color.Ink, 1.1)
 			menuLabels[tabName] = badge
+			table.insert(trayBadges, badge)
 		end
 		if tabName == "Backpack" or tabName == "Index" then
 			-- The Coral "look here" dot, apart from the count. Desktop: just left of this tile's
@@ -3867,39 +3913,62 @@ local function build()
 		end)
 	end
 
-	-- Bottom-right: Settings dock tile matching the bottom Navigation Tray style.
-	-- On compact touch devices, sits directly to the right of the bottom Navigation Tray so it
-	-- stays cleanly clear of the Jump button, Cast button, and right-hand Teleport stack.
-	local settingsDockW = menuButtonWidth + menuPadX * 2
-	local settingsDockH = if compact then 68 else 92
-	local settingsDock = Kit.Panel({
-		Name = "SettingsDock",
-		AnchorPoint = if compact then Vector2.new(0, 1) else Vector2.new(1, 1),
-		Position = if compact
-			then UDim2.new(0.5, math.floor(menuWidth / 2) + 8, 1, -12)
-			else UDim2.new(1, -rightMargin, 1, -18),
-		Size = UDim2.fromOffset(settingsDockW, settingsDockH),
-		Parent = gui,
-	})
-	Kit.Gradient(settingsDock, Color.Abyss, Color.Ink)
-	Kit.Trim(settingsDock, Color.Brass)
+	-- Settings. Desktop: its own dock tile at the bottom right, in the tray's style. Phones: the
+	-- tray's last tile (the bottom-right corner belongs to the jump button, Kit.Compact; it used
+	-- to be a dock right of the tray, which reached into the jump clearance with 7 tabs).
+	local settingsHost: GuiObject
+	if compact then
+		settingsHost = trayButtons
+	else
+		local settingsDock = Kit.Panel({
+			Name = "SettingsDock",
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -rightMargin, 1, -18),
+			Size = UDim2.fromOffset(menuButtonWidth + menuPadX * 2, menuHeight),
+			Parent = gui,
+		})
+		Kit.Gradient(settingsDock, Color.Abyss, Color.Ink)
+		Kit.Trim(settingsDock, Color.Brass)
 
-	local settingsDockInner = Kit.Frame({
-		Name = "Inner",
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		Parent = settingsDock,
-	})
-	Kit.Padding(settingsDockInner, menuPadX, menuPadY)
+		local settingsDockInner = Kit.Frame({
+			Name = "Inner",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Parent = settingsDock,
+		})
+		Kit.Padding(settingsDockInner, menuPadX, menuPadY)
+		settingsHost = settingsDockInner
+	end
 
 	local settingsDockColor = Color.Shoal
 	local settingsDockButton = Kit.Button({
 		Name = "SettingsButton",
 		Text = "",
 		BackgroundColor3 = WHITE,
-		Size = UDim2.fromScale(1, 1),
-		Parent = settingsDockInner,
+		Size = if compact then UDim2.new(0, menuButtonWidth, 1, 0) else UDim2.fromScale(1, 1),
+		LayoutOrder = #TAB_ORDER + 1,
+		Parent = settingsHost,
 	})
+	if compact then
+		table.insert(trayTiles, settingsDockButton)
+		-- Re-fit the tray when the viewport or the HUD scale changes (a resize, a rotation).
+		local function relayoutCompactTray()
+			local width = compactTileWidth()
+			menu.Size = UDim2.fromOffset(trayWidthFor(width), menuHeight)
+			for _, trayTile in trayTiles do
+				trayTile.Size = UDim2.new(0, width, 1, 0)
+			end
+			for _, badge in trayBadges do
+				badge.Size = UDim2.fromOffset(math.min(badgeWidth, width - Space.XS), TRAY_BADGE_HEIGHT)
+			end
+		end
+		relayoutCompactTray()
+		hudScale:GetPropertyChangedSignal("Scale"):Connect(relayoutCompactTray)
+		local camera = Workspace.CurrentCamera
+		if camera then
+			camera:GetPropertyChangedSignal("ViewportSize"):Connect(relayoutCompactTray)
+		end
+	end
 	setCorner(settingsDockButton, Radius.M)
 	Kit.Gradient(settingsDockButton, settingsDockColor, settingsDockColor:Lerp(Color.Ink, 0.72))
 	Kit.Stroke(settingsDockButton, settingsDockColor:Lerp(Color.Foam, 0.34), Stroke.Hairline)
@@ -3926,7 +3995,7 @@ local function build()
 		TextWrapped = false,
 		AnchorPoint = Vector2.new(0, 1),
 		Position = UDim2.new(0, 0, 1, -1),
-		Size = UDim2.new(1, 0, 0, if compact then 16 else 20),
+		Size = UDim2.new(1, 0, 0, if compact then TextSize.Caption + 2 else math.max(20, TextSize.Caption + 6)),
 		Visible = settingsTitle ~= "",
 		Parent = settingsDockButton,
 	})
@@ -4082,6 +4151,12 @@ function HUDController.Start()
 			refreshPanel()
 		end
 	end)
+	-- Sell prices include the live Gold event (ClientState.SellPrice): redraw them when it changes.
+	Workspace:GetAttributeChangedSignal("LiveGold"):Connect(function()
+		if currentTab == "Backpack" then
+			refreshPanel()
+		end
+	end)
 	-- The Travel tab lists neighbours' ponds, which change as players join and leave.
 	ClientState.OnPond(function()
 		if currentTab == "Travel" then
@@ -4095,7 +4170,7 @@ function HUDController.Start()
 	Net.Event("Announce").OnClientEvent:Connect(announce)
 	ProximityPromptService.PromptTriggered:Connect(onPromptTriggered)
 
-	-- PC keyboard shortcuts: Esc closes open panel/modals; 1..6 switches tabs when no TextBox is focused.
+	-- PC keyboard shortcuts: Esc closes open panel/modals; 1..7 switches tabs when no TextBox is focused.
 	UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
 		if UserInputService:GetFocusedTextBox() ~= nil then
 			return
@@ -4156,8 +4231,12 @@ function HUDController.Start()
 			refreshWeatherTimer()
 			refreshWeatherForecast()
 			if currentTab == "Baits" and merchantStock then
-				if os.time() >= merchantStock.resetsAt then
-					fetchMerchantStock()
+				local serverNow = Workspace:GetServerTimeNow()
+				if serverNow >= merchantStock.resetsAt then
+					if serverNow >= merchantNextFetchAt then
+						merchantNextFetchAt = serverNow + MERCHANT_REFETCH_GAP
+						fetchMerchantStock()
+					end
 				else
 					refreshPanel()
 				end

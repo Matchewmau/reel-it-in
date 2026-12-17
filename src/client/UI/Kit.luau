@@ -47,13 +47,11 @@ type Rarity = Types.Rarity
 
 local Motion = Tokens.Motion
 
--- True when either the in-game Reduced Motion setting or Roblox's system setting is on.
--- Pops, shakes, shines and scale bounces should become short fades (or nothing) then.
+-- True when "Reduce motion and flashes" is on: the in-game setting or Roblox's system
+-- Reduced Motion preference (ClientSettings.ReducesMotion). Pops, shakes, shines and scale
+-- bounces should become short fades (or nothing) then, and full-screen flashes are skipped.
 function Kit.ReducedMotion(): boolean
-	if GuiService.ReducedMotionEnabled then
-		return true
-	end
-	return ClientSettings.Get().reducedMotion == true
+	return ClientSettings.ReducesMotion()
 end
 
 local soundHandler: ((eventName: string) -> ())? = nil
