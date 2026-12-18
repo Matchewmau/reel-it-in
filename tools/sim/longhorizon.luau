@@ -101,6 +101,8 @@ local options = {
 	phoenixstart = 0,
 	roestart = 0,
 	rewardat = 4,
+	pullshare = defaults.pullShare,
+	splitminutes = defaults.splitMinutes,
 }
 local flags = {
 	strict = false,
@@ -159,6 +161,8 @@ settings.chaseRate = { StarlightRoe = options.roe, PhoenixEmber = options.phoeni
 settings.chaseLump =
 	{ StarlightRoe = options.roestart, PhoenixEmber = options.phoenixstart, AmethystLure = options.amethyststart }
 settings.rewardAt = options.rewardat
+settings.pullShare = options.pullshare
+settings.splitMinutes = options.splitminutes
 
 math.randomseed(options.seed)
 local rng = Loader.Random.new()

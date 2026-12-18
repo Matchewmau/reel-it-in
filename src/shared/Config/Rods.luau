@@ -149,12 +149,13 @@ Rods.Stars = {
 	-- flat pull (was 2.5k / 5k / 10k / 25k / 100k / 500k against a 25k first pull, then x500 for the
 	-- 25M pull): a maxed Common duplicate still returns 5% of the pull, as it did then.
 	OverflowRefund = {
-		Common = 6_250_000, -- was 1_250_000 (25M pull)
-		Uncommon = 12_500_000, -- was 2_500_000
-		Rare = 25_000_000, -- was 5_000_000
-		Epic = 62_500_000, -- was 12_500_000
-		Legendary = 250_000_000, -- was 50_000_000
-		Mythic = 1_250_000_000, -- was 250_000_000
+		-- 2026-12-19: x0.28 with the 35M pull (was 6.25M / 12.5M / 25M / 62.5M / 250M / 1.25B at 125M).
+		Common = 1_750_000, -- was 6_250_000 (1_250_000 at the 25M pull)
+		Uncommon = 3_500_000, -- was 12_500_000
+		Rare = 7_000_000, -- was 25_000_000
+		Epic = 17_500_000, -- was 62_500_000
+		Legendary = 70_000_000, -- was 250_000_000
+		Mythic = 350_000_000, -- was 1_250_000_000
 	} :: { [Rarity]: number },
 }
 
@@ -235,28 +236,68 @@ end
 Rods.Gacha = {
 	-- One flat Gold price per pull (owner request 2026-12-18: "expensive but no incrementations").
 	-- Was min(100M, 25k x 1.06^n) over the Gold pulls bought. A flat price cannot outgrow income
-	-- (Pecorella), so it is set high and the long game is carried by the odds above: 25M is about
-	-- slot 7's price, ~15 min of income at hour 1 (29k Gold/s), ~2.5 min at hour 4 and ~45 s at
-	-- hour 10 (longhorizon medians). A 5M trial put the Mythic at 8.1 h but ~1,200 pulls a run, each
-	-- ~15 s of hour-6 income: not "expensive". Every Gold pull costs the same.
-	-- 2026-12-18 audit (P1-1): 125M, was 25M. The 25M price was tuned on a sim player who used no
-	-- bait, took the welcome pull after slot 8 and earned no quest, ladder, Index or offline Gold.
-	-- The guided player (tools/sim/model.luau) earns ~5x that, so 25M was ~11 s of hour-6 income and
-	-- the Mythic rod fell at ~2.7 h (~615 pulls a run). Still flat, every pull the same price (the
-	-- owner's "no incrementations"); 125M keeps the owner's "expensive": ~100 s of hour-6 income.
-	-- longhorizon.luau --strict (guided, seeds 1-3): see CLAUDE.md "Gacha / bait prices".
-	PullCost = 125_000_000,
+	-- (Pecorella), so the long game is carried by the odds and, since 2026-12-19, by a three-tier
+	-- pity whose worst case is a fixed Gold bill (Pity below).
+	-- History: 25M (2026-12-18 tier rework) -> 125M (2026-12-18 audit P1-1: the guided sim player
+	-- earned ~5x the old model, 25M was ~11 s of hour-6 income) -> 35M (owner decision 2026-12-19,
+	-- together with the 14-slot pond and the 50 / 100 / 200 pity). The 35M price is fixed; pond
+	-- income, slot prices and every other sink were retuned around it instead (CLAUDE.md "Gacha /
+	-- bait prices", research_notes/Build/economy_retune_owner.md).
+	PullCost = 35_000_000, -- owner 2026-12-19 (was 125_000_000; 25_000_000 before the audit)
 	MultiCount = 10,
 	MultiDiscount = 0.10, -- a 10-pull is 10 pulls less 10%, the same every time (unchanged)
 	-- The guide's "Pull a rod" step comes at minute ~4, long before a paid pull: a player's first Gold pull
 	-- (rodPullsBought == 0, single pull) is free and at least WelcomeMinRarity, so it is always a
 	-- new rod (the only Common rod is the starter). One per player, ever; it counts as a Gold pull.
 	WelcomePull = true,
-	-- Pity: an Epic+ rod is guaranteed once this many pulls pass without one.
-	PityThreshold = 40,
+	-- Epic+ guarantee for a pity table that only tracks one counter (Robux Shrine Blessings,
+	-- `pity.robuxRod`): the Epic tier of Pity below. Was 40 for every pull before 2026-12-19.
+	PityThreshold = 50,
 	RarityWeights = GACHA_WEIGHTS,
 	-- Robux shrine pulls live in Config/Monetization (GuaranteedEpicPull, LuckyMultiPull).
 }
+
+-- Pity (owner decision 2026-12-19) ------------------------------------------------------------
+-- Three counters for Gold pulls (free pulls included): Epic or better is guaranteed by pull 50,
+-- Legendary or better by pull 100 and the Mythic rod by pull 200. Each counts pulls since that
+-- tier (or better) last landed and resets when it does, so a Mythic resets all three and a
+-- Legendary resets Legendary and Epic. When several guarantees are due on the same pull the
+-- highest wins (the floor is the highest due tier). Was one Epic+ counter at 40.
+-- Worst case to the Mythic rod: 200 x 35M = 7B Gold (minus the welcome pull and free pulls);
+-- tools/sim/longhorizon.luau checks that this stays a long goal (Mythic rod median >= 8 h).
+-- Robux Shrine Blessings keep their own single Epic+ counter (`pity.robuxRod`, Gacha.PityThreshold).
+export type PityKey = "epic" | "legendary" | "mythic"
+export type PityTier = {
+	key: PityKey,
+	rarity: Rarity,
+	threshold: number, -- the pull that is guaranteed this tier or better
+}
+-- Highest tier first: the floor check walks this order.
+local PITY_TIERS: { PityTier } = {
+	{ key = "mythic", rarity = "Mythic", threshold = 200 },
+	{ key = "legendary", rarity = "Legendary", threshold = 100 },
+	{ key = "epic", rarity = "Epic", threshold = 50 }, -- was 40 (the only counter)
+}
+Rods.PityTiers = PITY_TIERS
+
+-- Pulls since each tier last landed. A nil counter is not tracked (Robux pulls track Epic only).
+export type RodPity = { epic: number, legendary: number?, mythic: number? }
+
+function Rods.NewPity(): RodPity
+	return { epic = 0, legendary = 0, mythic = 0 }
+end
+
+-- The saved shape (Types.Profile.pity: rod = Epic, rodLegendary, rodMythic) as a RodPity.
+function Rods.PityFromSave(saved: { rod: number, rodLegendary: number?, rodMythic: number? }): RodPity
+	return { epic = saved.rod, legendary = saved.rodLegendary or 0, mythic = saved.rodMythic or 0 }
+end
+
+-- Writes a RodPity back into the saved shape.
+function Rods.WritePity(saved: { rod: number, rodLegendary: number?, rodMythic: number? }, pity: RodPity)
+	saved.rod = pity.epic
+	saved.rodLegendary = pity.legendary or 0
+	saved.rodMythic = pity.mythic or 0
+end
 
 -- (A typed local: a union-typed table field would widen to string.)
 local WELCOME_MIN_RARITY: Rarity = "Uncommon"
@@ -325,10 +366,43 @@ function Rods.GetStats(rodId: string, stars: number): RodStats
 	}
 end
 
--- The lowest rarity the next pull can give: Epic on a pity or guaranteed pull, else `minRarity`
--- (the welcome pull), else nil (every tier).
-local function pullFloor(pity: number, guaranteeEpic: boolean?, minRarity: Rarity?): Rarity?
-	if guaranteeEpic == true or pity + 1 >= Rods.Gacha.PityThreshold then
+-- Threshold of a pity tier for a table: Gold pulls use PITY_TIERS; a table that tracks only the
+-- Epic counter (Robux) uses Gacha.PityThreshold for it.
+local function thresholdFor(tier: PityTier, pity: RodPity): number
+	if tier.key == "epic" and pity.legendary == nil and pity.mythic == nil then
+		return Rods.Gacha.PityThreshold
+	end
+	return tier.threshold
+end
+
+local function counterOf(pity: RodPity, key: PityKey): number?
+	if key == "epic" then
+		return pity.epic
+	elseif key == "legendary" then
+		return pity.legendary
+	end
+	return pity.mythic
+end
+
+-- The highest pity tier due on the next pull (nil = none due).
+function Rods.DuePity(pity: RodPity): Rarity?
+	for _, tier in PITY_TIERS do
+		local count = counterOf(pity, tier.key)
+		if count ~= nil and count + 1 >= thresholdFor(tier, pity) then
+			return tier.rarity
+		end
+	end
+	return nil
+end
+
+-- The lowest rarity the next pull can give: the highest due pity tier, else Epic on a guaranteed
+-- pull, else `minRarity` (the welcome pull), else nil (every tier).
+local function pullFloor(pity: RodPity, guaranteeEpic: boolean?, minRarity: Rarity?): Rarity?
+	local due = Rods.DuePity(pity)
+	if due then
+		return due
+	end
+	if guaranteeEpic == true then
 		return "Epic"
 	end
 	return minRarity
@@ -338,9 +412,25 @@ local function inFloor(candidate: Rarity, floor: Rarity?): boolean
 	return floor == nil or Rarities.IsAtLeast(candidate, floor)
 end
 
--- One gacha pull. Returns the rod id and the updated pity counter. `minRarity` (the welcome
--- pull) removes the tiers below it; a pity or guaranteed pull is Epic or better.
-function Rods.RollPull(rng: Random, pity: number, guaranteeEpic: boolean?, minRarity: Rarity?): (string, number)
+-- Every tracked counter after a pull of `rarity`: reset when the pull is that tier or better.
+function Rods.AdvancePity(pity: RodPity, rarity: Rarity): RodPity
+	local function step(count: number?, tierRarity: Rarity): number?
+		if count == nil then
+			return nil
+		end
+		return if Rarities.IsAtLeast(rarity, tierRarity) then 0 else count + 1
+	end
+	return {
+		epic = step(pity.epic, "Epic") :: number,
+		legendary = step(pity.legendary, "Legendary"),
+		mythic = step(pity.mythic, "Mythic"),
+	}
+end
+
+-- One gacha pull. Returns the rod id and the updated pity counters. `minRarity` (the welcome
+-- pull) removes the tiers below it; a due pity removes every tier below the highest due one; a
+-- guaranteed pull is Epic or better.
+function Rods.RollPull(rng: Random, pity: RodPity, guaranteeEpic: boolean?, minRarity: Rarity?): (string, RodPity)
 	local floor: Rarity? = pullFloor(pity, guaranteeEpic, minRarity)
 
 	local candidates: { Rarity } = {}
@@ -355,16 +445,13 @@ function Rods.RollPull(rng: Random, pity: number, guaranteeEpic: boolean?, minRa
 	local rarity: Rarity = candidates[Weighted.PickIndex(rng, weights)]
 	local pool = rodsByRarity[rarity]
 	local def = pool[rng:NextInteger(1, #pool)]
-
-	local newPity = if Rarities.IsAtLeast(rarity, "Epic") then 0 else pity + 1
-	return def.id, newPity
+	return def.id, Rods.AdvancePity(pity, rarity)
 end
 
 -- Odds of the next pull, from the same weights and pools RollPull uses, so the
--- disclosure can never drift from the roll. `pity` = pulls since the last Epic+;
--- when the next pull is the pity pull (or a guaranteed one) only Epic+ remains, and on the
--- welcome pull only `minRarity` and up.
-function Rods.GetPullOdds(pity: number, guaranteeEpic: boolean?, minRarity: Rarity?): { PullOdds }
+-- disclosure can never drift from the roll. When a pity is due only that tier and up remain
+-- (or Epic+ on a guaranteed pull), and on the welcome pull only `minRarity` and up.
+function Rods.GetPullOdds(pity: RodPity, guaranteeEpic: boolean?, minRarity: Rarity?): { PullOdds }
 	local floor: Rarity? = pullFloor(pity, guaranteeEpic, minRarity)
 	local total = 0
 	for _, candidate: Rarity in Rarities.Order do
@@ -385,35 +472,80 @@ function Rods.GetPullOdds(pity: number, guaranteeEpic: boolean?, minRarity: Rari
 	return odds
 end
 
--- Chance (0-1) that an unforced pull is Epic or better.
-function Rods.EpicPlusChance(): number
-	local total, epic = 0, 0
-	for _, candidate: Rarity in Rarities.Order do
-		if rodsByRarity[candidate] then
-			total += GACHA_WEIGHTS[candidate]
-			if Rarities.IsAtLeast(candidate, "Epic") then
-				epic += GACHA_WEIGHTS[candidate]
+-- A pity table whose next pull is the `rarity` tier's guarantee (for the "pity pull" odds rows).
+function Rods.PityDueAt(rarity: Rarity): RodPity
+	local pity = Rods.NewPity()
+	for _, tier in PITY_TIERS do
+		if tier.rarity == rarity then
+			if tier.key == "epic" then
+				pity.epic = tier.threshold - 1
+			elseif tier.key == "legendary" then
+				pity.legendary = tier.threshold - 1
+			else
+				pity.mythic = tier.threshold - 1
 			end
 		end
 	end
-	return if total > 0 then epic / total else 0
+	return pity
 end
 
--- Long-run ("consolidated") Epic+ rate per pull with pity included, as a fraction.
--- The wait for the next Epic+ is capped at PityThreshold pulls, so the mean wait is
--- sum_{k=0}^{T-1} (1-p)^k = (1 - (1-p)^T) / p and the consolidated rate is its inverse.
-function Rods.ConsolidatedEpicRate(): number
-	local p = Rods.EpicPlusChance()
+-- Chance (0-1) that an unforced pull is `minimum` or better.
+function Rods.ChanceAtLeast(minimum: Rarity): number
+	local total, hit = 0, 0
+	for _, candidate: Rarity in Rarities.Order do
+		if rodsByRarity[candidate] then
+			total += GACHA_WEIGHTS[candidate]
+			if Rarities.IsAtLeast(candidate, minimum) then
+				hit += GACHA_WEIGHTS[candidate]
+			end
+		end
+	end
+	return if total > 0 then hit / total else 0
+end
+
+-- Chance (0-1) that an unforced pull is Epic or better.
+function Rods.EpicPlusChance(): number
+	return Rods.ChanceAtLeast("Epic")
+end
+
+-- Long-run ("consolidated") rate of `minimum`-or-better per pull with that tier's own pity, as a
+-- fraction: the wait is capped at the threshold, so the mean wait is
+-- sum_{k=0}^{T-1} (1-p)^k = (1 - (1-p)^T) / p and the rate is its inverse. A lower tier's pity
+-- pull can also land this tier (an Epic pity pull is Legendary+ ~24% of the time), so the true
+-- rate is a little higher: this is a lower bound, and the odds sheet says "at least".
+function Rods.ConsolidatedRate(minimum: Rarity): number
+	local p = Rods.ChanceAtLeast(minimum)
 	local threshold = Rods.Gacha.PityThreshold
+	for _, tier in PITY_TIERS do
+		if tier.rarity == minimum then
+			threshold = tier.threshold
+		end
+	end
 	if p <= 0 then
 		return 1 / threshold
 	end
 	return p / (1 - (1 - p) ^ threshold)
 end
 
--- Pulls left until the pity guarantee (1 = the next pull is guaranteed Epic+).
-function Rods.PullsUntilPity(pity: number): number
-	return math.max(1, Rods.Gacha.PityThreshold - pity)
+-- Epic+ with the Epic pity (the Robux counter's tier too).
+function Rods.ConsolidatedEpicRate(): number
+	return Rods.ConsolidatedRate("Epic")
+end
+
+-- Pulls left until a tier's guarantee (1 = the next pull is guaranteed). `key` defaults to the
+-- Epic counter; a table that does not track `key` returns nil.
+function Rods.PullsUntilPity(pity: RodPity, key: PityKey?): number?
+	local wanted: PityKey = key or "epic"
+	for _, tier in PITY_TIERS do
+		if tier.key == wanted then
+			local count = counterOf(pity, wanted)
+			if count == nil then
+				return nil
+			end
+			return math.max(1, thresholdFor(tier, pity) - count)
+		end
+	end
+	return nil
 end
 
 -- Adds one duplicate shard to an owned rod, levelling stars as thresholds are met.

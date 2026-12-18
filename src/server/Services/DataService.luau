@@ -131,6 +131,7 @@ local function defaultProfile(): Profile
 		version = PROFILE_VERSION,
 		gold = 0,
 		slotsUnlocked = PondConfig.FreeSlots,
+		slotLadder = PondConfig.SlotLadderVersion,
 		creatures = {},
 		pond = {},
 		nextUid = 1,
@@ -138,7 +139,7 @@ local function defaultProfile(): Profile
 		equippedRod = Rods.Starter,
 		baits = table.clone(Baits.Starter),
 		equippedBait = Baits.DefaultEquipped,
-		pity = { rod = 0, bait = 0, robuxRod = 0 },
+		pity = { rod = 0, rodLegendary = 0, rodMythic = 0, bait = 0, robuxRod = 0 },
 		rodPullsBought = 0,
 		stats = { catches = 0, heaviestKg = 0, goldEarned = 0, mythicsCaught = 0 },
 		discovered = {},
@@ -290,6 +291,33 @@ local function reconcile(profile: Profile)
 		local earned = if type(stats) == "table" and type(stats.goldEarned) == "number" then stats.goldEarned else 0
 		target.prestige = Prestige.Sanitize(target.prestige, earned)
 	end
+	-- 2026-12-19 slot ladder (PondConfig.SlotLadderVersion): a save without `slotLadder` counts its
+	-- slots on the 3-free / 8-Gold ladder. It keeps every Gold slot it bought and gets the new free
+	-- 4th slot too (old 3 -> 4, 8 -> 9): nobody loses a slot or the Gold paid for one. Runs before
+	-- the template loop, which would otherwise stamp the current ladder on an old save.
+	if target.slotLadder ~= PondConfig.SlotLadderVersion then
+		local old = target.slotsUnlocked
+		if type(old) ~= "number" or old ~= old then
+			old = PondConfig.LegacyFreeSlots
+		end
+		local bought = math.max(0, math.floor(old) - PondConfig.LegacyFreeSlots)
+		target.slotsUnlocked = PondConfig.FreeSlots + bought -- clamped to MaxGoldSlots after load
+		target.slotLadder = PondConfig.SlotLadderVersion
+	end
+	-- 2026-12-19 three-tier rod pity (Rods.PityTiers): saves have only the Epic+ counter (`rod`). Pulls
+	-- since the last Epic+ is a lower bound on pulls since the last Legendary+ and the last Mythic,
+	-- so both new counters start there: never ahead of the player's real history, never behind
+	-- what the save can prove.
+	if type(target.pity) == "table" then
+		local pity: any = target.pity
+		local epic = if type(pity.rod) == "number" and pity.rod == pity.rod then math.max(0, math.floor(pity.rod)) else 0
+		if pity.rodLegendary == nil then
+			pity.rodLegendary = epic
+		end
+		if pity.rodMythic == nil then
+			pity.rodMythic = epic
+		end
+	end
 	for key, value in template do
 		if target[key] == nil then
 			target[key] = value
@@ -421,8 +449,16 @@ local function reconcile(profile: Profile)
 		if type(pity.robuxRod) ~= "number" or pity.robuxRod ~= pity.robuxRod then
 			pity.robuxRod = 0
 		end
-		pity.rod = math.max(0, math.floor(pity.rod))
 		pity.robuxRod = math.max(0, math.floor(pity.robuxRod))
+		-- Gold pity counters (Rods.PityTiers): whole numbers under each tier's threshold.
+		for _, tier in Rods.PityTiers do
+			local field = if tier.key == "epic" then "rod" elseif tier.key == "legendary" then "rodLegendary" else "rodMythic"
+			local value = pity[field]
+			if type(value) ~= "number" or value ~= value then
+				value = 0
+			end
+			pity[field] = math.clamp(math.floor(value), 0, tier.threshold - 1)
+		end
 	end
 	-- Phase 3.3: repair the monetization tables field by field.
 	do

@@ -1263,6 +1263,7 @@ end
 -- through Mutations.ListOf, so they pay exactly what they did.
 -- The AuraBonus term of the GDD formula is applied in PondConfig.ComputeIncome,
 -- because it depends on what else is in the pond.
+Creatures.IncomeTierScale = { Common = 1, Uncommon = 0.8, Rare = 0.5, Epic = 0.25, Legendary = 0.2, Mythic = 0.2, Secret = 0.2 } :: { [string]: number }
 function Creatures.BaseIncome(creature: CreatureInstance): number
 	local species = Creatures.ById[creature.speciesId]
 	if not species then
@@ -1270,6 +1271,7 @@ function Creatures.BaseIncome(creature: CreatureInstance): number
 	end
 	local ratio = creature.weight / species.baseWeight
 	return species.baseGold
+		* (Creatures.IncomeTierScale[species.rarity] or 1)
 		* math.pow(ratio, Creatures.Weight.IncomeExponent)
 		* Mutations.CombinedMultiplier(Mutations.ListOf(creature))
 end

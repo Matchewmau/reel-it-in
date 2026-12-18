@@ -55,9 +55,12 @@ PondConfig.BackpackCap = 30 -- unslotted creatures a player can hold
 
 -- Slots ---------------------------------------------------------------------------
 
-PondConfig.FreeSlots = 3
-PondConfig.MaxGoldSlots = 8
--- Slot prices exactly as written in the GDD (§3).
+-- Owner decision (2026-12-19): every player starts with 4 free slots and can buy Gold slots up to
+-- 14 (was 3 free, Gold up to 8). The two Robux pond passes still add +2 each on top (max 18).
+PondConfig.FreeSlots = 4 -- was 3 (GDD: 3)
+PondConfig.MaxGoldSlots = 14 -- was 8 (GDD: 8)
+-- Slot prices as written in the GDD (§3), for slots 4-8 of the old 3-to-8 ladder. Kept for the
+-- record: the 14-slot ladder below is priced on tools/sim/longhorizon.luau's guided player.
 local GDD_SLOT_COSTS: { [number]: number } = {
 	[4] = 500,
 	[5] = 2_500,
@@ -65,45 +68,45 @@ local GDD_SLOT_COSTS: { [number]: number } = {
 	[7] = 60_000,
 	[8] = 250_000,
 }
+PondConfig.GddSlotCosts = GDD_SLOT_COSTS
 
--- Balance refinement. tools/sim/economy.luau showed that with the GDD's gold/sec
--- bands a new player earned all five Gold slots in under 10 minutes at the GDD
--- prices, while the GDD's own target is ~5-10 minutes for slot 4 alone. Rather
--- than shrink the gold/sec numbers players see on every fish, all slot prices
--- are multiplied by one factor, which preserves the GDD's price ratios.
-PondConfig.PriceScale = 300 -- was 150 (GDD: 1)
--- Phase 1.4: slots past LateGrowthFrom also grow by LateGrowth per slot, on top of
--- the GDD's own ~5x steps (Pecorella: costs must outgrow income to make a wall), and the
--- last Gold slot carries one more step, WallGrowth: it is the wall before the rod ladder.
---   cost(slot) = GDD(slot) x PriceScale x LateGrowth ^ max(0, slot - LateGrowthFrom + 1)
---                (x WallGrowth for slot MaxGoldSlots)
--- 2026-12-18 audit (P1-1): the old prices (150x, 1.9, no wall: 75k / 375k / 3.42M / 32.5M /
--- 257M) were tuned on a sim player who used no bait, took the welcome pull after slot 8 and
--- earned no quest, ladder, Index or offline Gold. The guided player in tools/sim/model.luau
--- does all of that and earned ~5x as fast: slot 8 at ~49 min, slot 7 at ~18 min. Now
--- 150k / 750k / 7.92M / 87.1M / 2.08B (longhorizon.luau --strict, guided, seeds 1-3:
--- slot 6 ~13 min, 7 ~35-37 min, 8 2.13-2.19 h; longest gap, slot 6 -> 7, 21-23 min). Re-run
--- tools/sim/economy.luau and tools/sim/longhorizon.luau after changing this or any income value.
-PondConfig.LateGrowthFrom = 6
-PondConfig.LateGrowth = 2.2 -- was 1.9 (GDD/first pass: 1, no extra growth)
-PondConfig.WallGrowth = 2.8 -- was 1 (none); the last Gold slot only
-
-local slotCosts: { [number]: number } = {}
-for slot, cost in GDD_SLOT_COSTS do
-	local lateSteps = math.max(0, slot - PondConfig.LateGrowthFrom + 1)
-	local raw = cost * PondConfig.PriceScale * PondConfig.LateGrowth ^ lateSteps
-	if slot == PondConfig.MaxGoldSlots then
-		raw *= PondConfig.WallGrowth
-	end
-	-- Three significant figures, so prices read cleanly in the UI.
-	local magnitude = 10 ^ math.max(0, math.floor(math.log10(raw)) - 2)
-	slotCosts[slot] = math.floor(raw / magnitude + 0.5) * magnitude
-end
-PondConfig.SlotCosts = slotCosts
+-- Price history of the old 3-to-8 ladder (slots 4 / 5 / 6 / 7 / 8):
+--   GDD x 150 (first pass)                                   75k / 375k / 1.8M / 9M / 37.5M
+--   x150, LateGrowth 1.9 from slot 6 (Phase 1.4)              75k / 375k / 3.42M / 32.5M / 257M
+--   x300, LateGrowth 2.2, WallGrowth 2.8 (2026-12-18 audit)   150k / 750k / 7.92M / 87.1M / 2.24B
+-- 2026-12-19 (owner: 4 free slots, Gold slots to 14, a flat 35M rod pull with 50 / 100 / 200 pity):
+-- an explicit ladder for slots 5-14. Every price is a pacing decision, so a table reads better
+-- than a formula with four knobs; the steps grow from ~5x early to ~3x late, because pond
+-- income grows less per slot once the pond is full of Rare+ fish (Pecorella: costs must outgrow
+-- income, or the ladder collapses). Targets and measurements: tools/sim/longhorizon.luau
+-- TARGETS and CLAUDE.md "Slot prices". The first Gold slot (5) keeps the old slot 4's price, so
+-- the guide's "expand your pond" step still lands in the first minutes.
+PondConfig.SlotCosts = {
+	[5] = 150_000, -- was slot 4's price (150k); old slot 5 was 750k
+	[6] = 600_000,
+	[7] = 4_000_000,
+	[8] = 18_000_000,
+	[9] = 70_000_000,
+	[10] = 400_000_000,
+	[11] = 1_500_000_000,
+	[12] = 4_500_000_000,
+	[13] = 11_000_000_000,
+	[14] = 25_000_000_000,
+} :: { [number]: number }
 
 -- Robux pond passes (Pond Expansion I, Master Aquarium) live in Config/Monetization
--- with every other paid item; MaxSlots leaves room for both (+2 each).
+-- with every other paid item; MaxSlots leaves room for both (+2 each): 18.
 PondConfig.MaxSlots = PondConfig.MaxGoldSlots + 4
+
+-- Save migration (DataService, owner decision 2026-12-19). `profile.slotLadder` records the
+-- ladder a save's `slotsUnlocked` was written for. A save from the 3-to-8 ladder (no
+-- slotLadder) keeps every Gold slot it bought and also gets the new free 4th slot:
+--   slotsUnlocked = old - LegacyFreeSlots + FreeSlots   (3 -> 4, 4 -> 5, ..., 8 -> 9)
+-- so nobody loses a slot or the Gold they paid for one (a bought old slot 4 is now the
+-- player's slot 5), and the Tide dock tile and Deep Foundations, which count bought slots
+-- from FreeSlots, read the same number as before.
+PondConfig.SlotLadderVersion = 2
+PondConfig.LegacyFreeSlots = 3
 
 -- Pond growth (presentation only) ---------------------------------------------------
 -- Owner request (2026-12-18): "make the pond bigger and deeper for each upgrade". The map
@@ -118,10 +121,15 @@ PondConfig.MaxSlots = PondConfig.MaxGoldSlots + 4
 PondConfig.Growth = {
 	BaseFootprint = 46, -- studs (square) at FreeSlots: the v5 pond, so nobody's pond shrinks
 	BaseDepth = 6.5, -- studs at FreeSlots (v5)
-	FullFootprint = 70, -- studs at MaxGoldSlots: the whole dug hole (BuildGreybox WATER_SIZE)
-	FullDepth = 13, -- studs at MaxGoldSlots: +1.3 a slot, double the v5 depth
-	MaxDepth = 16, -- studs at MaxSlots (BuildGreybox WATER_DEPTH): Robux pond passes add
-	-- depth only (+0.75 a slot), so a paid pond is never wider than a Gold one
+	FullFootprint = 70, -- studs: the whole dug hole (BuildGreybox WATER_SIZE)
+	-- 2026-12-19 (14 Gold slots, 18 with passes): the footprint still reaches the whole hole five
+	-- slots in (slot 9, the old slot 8 after the save migration), +4.8 studs a slot as before, so a
+	-- migrated pond is exactly as wide as it was. Every later slot adds depth only (the Water part
+	-- is 70 x 16 x 70 and the map is not rebuilt): the depth steps 1.3 a slot to 13 at slot 9, then
+	-- 1/3 a slot to MaxDepth at MaxSlots (18).
+	FullFootprintSlots = 9, -- total slots at FullFootprint (was MaxGoldSlots = 8)
+	FullDepth = 13, -- studs at FullFootprintSlots
+	MaxDepth = 16, -- studs at MaxSlots (BuildGreybox WATER_DEPTH)
 	TweenSeconds = 1.2, -- growth animation (research: tycoon build-ins tween 1-1.5 s)
 	SplashSound = "SplashBig", -- Config/Audio event played at the pond when it grows
 	SplashScale = 2.2, -- Effects.Splash scale at the centre of the grown pond
@@ -131,16 +139,19 @@ PondConfig.Growth = {
 
 -- Footprint (studs, square) and depth of a pond showing `maxSlots` slots. Unclaimed ponds
 -- (maxSlots 0) and anything below FreeSlots show the base tier.
+-- Volume per slot (studs^3): 3,440 at 4, 4,760 at 9, 4,210 at 14, 4,360 at 18 (it was 4,600 at
+-- 3 and 8,000 at 8 on the old ladder): 18 fish have as much room each as 4 did.
 function PondConfig.GrowthTier(maxSlots: number): (number, number)
 	local growth = PondConfig.Growth
 	local slots = math.clamp(maxSlots, PondConfig.FreeSlots, PondConfig.MaxSlots)
-	local goldSteps = PondConfig.MaxGoldSlots - PondConfig.FreeSlots
-	local gold = math.min(slots - PondConfig.FreeSlots, goldSteps) / goldSteps
-	local footprint = growth.BaseFootprint + (growth.FullFootprint - growth.BaseFootprint) * gold
-	local depth = growth.BaseDepth + (growth.FullDepth - growth.BaseDepth) * gold
-	local paidSteps = PondConfig.MaxSlots - PondConfig.MaxGoldSlots
-	if slots > PondConfig.MaxGoldSlots and paidSteps > 0 then
-		depth = growth.FullDepth + (growth.MaxDepth - growth.FullDepth) * (slots - PondConfig.MaxGoldSlots) / paidSteps
+	local wideSteps = growth.FullFootprintSlots - PondConfig.FreeSlots
+	local wide = math.min(slots - PondConfig.FreeSlots, wideSteps) / wideSteps
+	local footprint = growth.BaseFootprint + (growth.FullFootprint - growth.BaseFootprint) * wide
+	local depth = growth.BaseDepth + (growth.FullDepth - growth.BaseDepth) * wide
+	local deepSteps = PondConfig.MaxSlots - growth.FullFootprintSlots
+	if slots > growth.FullFootprintSlots and deepSteps > 0 then
+		depth = growth.FullDepth
+			+ (growth.MaxDepth - growth.FullDepth) * (slots - growth.FullFootprintSlots) / deepSteps
 	end
 	return footprint, depth
 end
