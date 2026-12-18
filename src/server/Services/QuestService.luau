@@ -14,6 +14,9 @@ local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
 local Quests = require(Shared.Config.Quests)
 local Baits = require(Shared.Config.Baits)
+local Creatures = require(Shared.Config.Creatures)
+local Rods = require(Shared.Config.Rods)
+local Glossary = require(Shared.Config.Glossary)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -42,12 +45,21 @@ local function rewardGoldFor(player: Player, def: QuestDef): number
 	return LiveConfigService.ScaleGold(math.max(def.rewardGold, math.floor(scaled)))
 end
 
+-- F2: the last guide step hands over the welcome rod pull, but only while it is still unused
+-- (Rods.IsWelcomePull), so the reward line never promises a pull the player already took.
+local function welcomePullWaiting(profile: Profile?, def: QuestDef): boolean
+	return def.rewardWelcomePull == true and profile ~= nil and Rods.IsWelcomePull(profile.rodPullsBought, 1)
+end
+
 local function rewardText(player: Player, def: QuestDef): string
 	local text = `{Format.Number(rewardGoldFor(player, def))} Gold`
 	local bait = def.rewardBait
 	local baitDef = if bait then Baits.Get(bait.id) else nil
 	if bait and baitDef then
 		text ..= ` + {bait.amount}x {baitDef.name}`
+	end
+	if welcomePullWaiting(DataService.Get(player), def) then
+		text ..= ` + your free {Glossary.WelcomePull}`
 	end
 	return text
 end
@@ -62,6 +74,8 @@ local function grant(player: Player, profile: Profile, def: QuestDef, kind: "Gui
 	if bait and Baits.Get(bait.id) then
 		profile.baits[bait.id] = math.min(MAX_BAIT_STACK, (profile.baits[bait.id] or 0) + bait.amount)
 	end
+	-- The welcome pull is not granted here: it is the Rod Shrine's free first pull, and the client
+	-- plays it as the guide's finale (HUDController), so it can never be paid out twice.
 	Net.Event("Notify"):FireClient(player, `Quest complete: {def.title}\nReward: {text}`, "good")
 end
 
@@ -132,6 +146,23 @@ local function completeGuideSteps(player: Player, profile: Profile): boolean
 		completed = true
 	end
 	return completed
+end
+
+-- F2: the guide's "Catch a fish in the Abyss" step counts SaltwaterCatch, an event that only
+-- exists since the retention build. A save from before it gets credit for one Saltwater catch if it
+-- has ever discovered a Saltwater species, so a returning angler is not sent back to the Abyss.
+local function seedSaltwaterCount(profile: Profile)
+	local counts = profile.quests.counts
+	if counts.SaltwaterCatch ~= nil then
+		return
+	end
+	for speciesId, discovered in profile.discovered do
+		local species = if discovered then Creatures.Get(speciesId) else nil
+		if species and species.biome == "Saltwater" then
+			counts.SaltwaterCatch = 1
+			return
+		end
+	end
 end
 
 local function onEvent(player: Player, name: string, amount: number, context: { [string]: any })
@@ -222,6 +253,7 @@ function QuestService.Init()
 
 	-- Registered after PondService's callback, so income is known when dailies roll.
 	DataService.OnProfileLoaded(function(player: Player, profile: Profile)
+		seedSaltwaterCount(profile)
 		ensureCurrent(player, profile)
 	end)
 

@@ -4,7 +4,8 @@
 --
 -- Two kinds run side by side:
 --   * Guide    - a one-time ordered chain that walks a new player through the
---                core loop: catch -> place -> sell -> gacha -> expand.
+--                core loop: catch -> place -> sell -> fish the Abyss -> expand, ending on
+--                the free welcome rod pull (F2).
 --   * Daily    - DailyCount quests drawn at random each UTC day.
 --
 -- A quest listens for one gameplay event (see server/Util/GameEvents.luau) and
@@ -37,6 +38,10 @@ export type QuestDef = {
 	rewardGold: number,
 	rewardIncomeSeconds: number?,
 	rewardBait: BaitReward?,
+	-- Guide only (F2): finishing the step hands the player their free welcome rod pull
+	-- (Rods.IsWelcomePull: the first Gold pull, Uncommon or better). The pull itself stays the
+	-- Rod Shrine's; the client plays it as the guide's finale, so there is never a second free pull.
+	rewardWelcomePull: boolean?,
 }
 
 local Quests = {}
@@ -90,15 +95,21 @@ Quests.Guide = {
 		goal = 1,
 		rewardGold = 5_000,
 		rewardIncomeSeconds = 45, -- was flat only
+		-- F2: the saltwater bait for the next step, so the Abyss is never a refused cast
+		-- (audit UX-10). Was no bait. Krill Paste is the 25-per-start Common counter bait.
+		rewardBait = { id = "KrillPaste", amount = 10 },
 	},
+	-- F2 (2026-12-19): was "FirstWish: Pull a rod at the Shrine" (event RodPull), which taught a
+	-- flat 25M pull at minute ~4 (audit UX-9). The welcome pull is now the finale of the last
+	-- step (ExpandPond.rewardWelcomePull). Same Gold and bait; old saves on step 6 continue here.
 	{
-		id = "FirstWish",
-		title = "Pull a rod at the Shrine",
-		event = "RodPull",
+		id = "FirstAbyss",
+		title = "Catch a fish in the Abyss",
+		event = "SaltwaterCatch", -- FishingService fires it after a validated Saltwater catch
 		goal = 1,
-		rewardGold = 10_000,
-		rewardIncomeSeconds = 60, -- was flat only
-		rewardBait = { id = "SquidInkCapsule", amount = 5 },
+		rewardGold = 10_000, -- FirstWish's
+		rewardIncomeSeconds = 60, -- FirstWish's
+		rewardBait = { id = "SquidInkCapsule", amount = 5 }, -- moved from FirstWish
 	},
 	{
 		id = "ExpandPond",
@@ -110,6 +121,9 @@ Quests.Guide = {
 		-- was 1 Starlight Roe. A Roe now forces Legendary+ and one at minute 4 pulled slot 6 from ~19 to
 		-- ~11 min in longhorizon (reports/Epic and Legend bait design.md); Amethyst Lures do not move pacing.
 		rewardBait = { id = "AmethystLure", amount = 3 },
+		-- F2: the guide ends on the welcome rod pull, the onboarding's "moment of joy" (was taught
+		-- as step 6). Granted by the Rod Shrine's existing free first pull, played as the finale.
+		rewardWelcomePull = true,
 	},
 } :: { QuestDef }
 
@@ -210,8 +224,12 @@ Quests.Daily = {
 	},
 } :: { QuestDef }
 
-for _, def in Quests.Guide do
+for index, def in Quests.Guide do
 	assert(def.filter == nil, `Guide quest {def.id} cannot use a filter`)
+	assert(
+		not def.rewardWelcomePull or index == #Quests.Guide,
+		`Only the last guide step can hand out the welcome pull ({def.id})`
+	)
 end
 
 local dailyById: { [string]: QuestDef } = {}

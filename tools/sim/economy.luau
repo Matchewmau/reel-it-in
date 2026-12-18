@@ -3104,6 +3104,158 @@ do
 end
 
 -- 7b. F2 first session and HUD (Group B) -------------------------------------------------------
+-- The guide teaches bait-for-the-water before the Abyss refuses a cast and ends on the welcome
+-- rod pull; the dock grows with server state; one vocabulary; the welcome-back threshold.
+do
+	print("\n== 7b. F2 first session and HUD ==")
+	local Onboarding = requireNode(shared.Config.Onboarding)
+	local Glossary = requireNode(shared.Config.Glossary)
+
+	-- Guide: same seven slots and Gold as before F2, FirstWish -> FirstAbyss, pull last.
+	local expectedIds = { "FirstCatch", "FirstPlace", "CatchFive", "FillPond", "FirstSale", "FirstAbyss", "ExpandPond" }
+	local ids: { string } = {}
+	local guideGold = 0
+	for _, def in Quests.Guide do
+		table.insert(ids, def.id)
+		guideGold += def.rewardGold
+	end
+	check(
+		"guide ids are the F2 chain (FirstWish -> FirstAbyss)",
+		table.concat(ids, ",") == table.concat(expectedIds, ","),
+		table.concat(ids, ",")
+	)
+	check("every guide step pays Gold", guideGold > 0, tostring(guideGold))
+	for index, def in Quests.Guide do
+		if def.rewardWelcomePull then
+			check(`only the last guide step hands out the welcome pull ({def.id})`, index == #Quests.Guide)
+		end
+	end
+	check("the last guide step hands out the welcome pull", Quests.Guide[#Quests.Guide].rewardWelcomePull == true)
+	local abyssIndex = Onboarding.GuideIndexOf("FirstAbyss") or 0
+	local abyss = Quests.Guide[abyssIndex]
+	check(
+		"FirstAbyss counts a SaltwaterCatch (a GameEvents name)",
+		abyss ~= nil and abyss.event == "SaltwaterCatch" and GameEvents.NAMES.SaltwaterCatch == true
+	)
+	local saltBaitBefore = false
+	for index = 1, abyssIndex - 1 do
+		local bait = Quests.Guide[index].rewardBait
+		local baitDef = if bait then Baits.Get(bait.id) else nil
+		if baitDef and baitDef.biome == "Saltwater" then
+			saltBaitBefore = true
+		end
+	end
+	check("a guide step before FirstAbyss pays Saltwater bait (no refused first Abyss cast)", saltBaitBefore)
+	check(
+		"the welcome pull is free and Uncommon or better (Rods.IsWelcomePull)",
+		Rods.IsWelcomePull(0, 1) and not Rods.IsWelcomePull(1, 1) and not Rods.IsWelcomePull(0, 10)
+	)
+
+	-- Progressive dock: a fresh player sees two tiles, a late one all seven, and each rule opens
+	-- at its own threshold.
+	local function snapshot(fields: { [string]: any }): any
+		local base: { [string]: any } = {
+			quests = { { id = "FirstCatch", kind = "Guide", done = false } },
+			stats = { catches = 0 },
+			discovered = {},
+			rods = { StarterRod = { stars = 1 } },
+			slotsUnlocked = PondConfig.FreeSlots,
+			pond = {},
+			pity = { rod = 0, bait = 0 },
+			rodPullsBought = 0,
+		}
+		for key, value in fields do
+			base[key] = value
+		end
+		return base
+	end
+	local function dock(snap: any): string
+		local shown: { string } = {}
+		for _, tab in { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop", "Tide" } do
+			if Onboarding.DockUnlocked(tab, snap) then
+				table.insert(shown, tab)
+			end
+		end
+		return table.concat(shown, ",")
+	end
+	check("a fresh player's dock is Backpack + Baits", dock(snapshot({})) == "Backpack,Baits", dock(snapshot({})))
+	check("no snapshot yet: only the always tiles", dock(nil) == "Backpack,Baits", dock(nil))
+	check(
+		"the first catch adds My Pond",
+		dock(snapshot({ stats = { catches = 1 } })) == "Backpack,Baits,Pond",
+		dock(snapshot({ stats = { catches = 1 } }))
+	)
+	check(
+		"Shop opens on the Sell step, not before",
+		not Onboarding.DockUnlocked(
+				"Shop",
+				snapshot({ quests = { { id = "FillPond", kind = "Guide", done = false } } })
+			)
+			and Onboarding.DockUnlocked(
+				"Shop",
+				snapshot({ quests = { { id = "FirstSale", kind = "Guide", done = false } } })
+			)
+	)
+	check(
+		"Index opens at 3 species, Rods at 2 rods",
+		not Onboarding.DockUnlocked("Index", snapshot({ discovered = { A = true, B = true } }))
+			and Onboarding.DockUnlocked("Index", snapshot({ discovered = { A = true, B = true, C = true } }))
+			and Onboarding.DockUnlocked("Rods", snapshot({ rods = { A = {}, B = {} } }))
+	)
+	local tideSlots = PondConfig.FreeSlots + Onboarding.DockUnlocks.Tide.boughtSlots
+	check(
+		`Tide opens at slot {tideSlots} (3 bought) or at Tide 1`,
+		not Onboarding.DockUnlocked("Tide", snapshot({ slotsUnlocked = tideSlots - 1 }))
+			and Onboarding.DockUnlocked("Tide", snapshot({ slotsUnlocked = tideSlots }))
+			and Onboarding.DockUnlocked("Tide", snapshot({ prestige = { level = 1, currency = 0 } }))
+	)
+	check(
+		"something already used never hides (a pulled rod shows the Shop mid-guide)",
+		Onboarding.DockUnlocked("Shop", snapshot({ rodPullsBought = 1 }))
+			and Onboarding.DockUnlocked("Pond", snapshot({ pond = { ["1"] = "uid" } }))
+	)
+	local late = snapshot({
+		quests = {},
+		stats = { catches = 200 },
+		discovered = { A = true, B = true, C = true, D = true },
+		rods = { A = {}, B = {}, C = {} },
+		slotsUnlocked = tideSlots,
+	})
+	check(
+		"a player past the guide with 3 bought slots sees every tile",
+		dock(late) == "Backpack,Rods,Baits,Pond,Index,Shop,Tide",
+		dock(late)
+	)
+	check(
+		"GuideFinished reads an empty guide as done",
+		Onboarding.GuideFinished(late) and not Onboarding.GuideFinished(snapshot({}))
+	)
+
+	-- One vocabulary: no player-facing name says gacha, creature or teleport.
+	local offenders: { string } = {}
+	local texts = Glossary.All()
+	for _, def in Quests.Guide do
+		table.insert(texts, def.title)
+	end
+	for _, text in texts do
+		local lower = string.lower(text)
+		for _, word in Glossary.Forbidden do
+			if string.find(lower, word, 1, true) then
+				table.insert(offenders, `{text} ({word})`)
+			end
+		end
+	end
+	check(
+		`Glossary and guide titles avoid {table.concat(Glossary.Forbidden, " / ")} ({#texts} strings)`,
+		#offenders == 0,
+		table.concat(offenders, "; ")
+	)
+
+	-- Welcome back after 4 h (plan F2); never on a first session.
+	check("welcome-back card waits for 4 h away", Onboarding.WelcomeBack.MinAwaySeconds == 4 * 3600)
+	check("welcome-back card is off on a first session", Onboarding.WelcomeBack.FirstSessionOff == true)
+	check("Presence wait gives up within 5 minutes", Onboarding.Presence.WaitTimeoutSeconds <= 300)
+end
 
 -- 7c. F3 Angler's Logbook (Group C) ------------------------------------------------------------
 

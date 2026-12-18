@@ -8,6 +8,9 @@
 --
 -- 2026-12-15 (owner): the six long reference chapters were too wordy and separate from the
 -- guide quest. Each page now teaches the one thing its step needs, in two or three lines.
+-- 2026-12-19 (retention plan F2): page 6 teaches bait-for-the-water on the way to the Abyss
+-- (was "Pull a rod", a 25M pull at minute ~4); page 3 introduces the Fish Index in its place; the
+-- last page ends on the free welcome rod pull.
 --
 -- Built on the shared pop-up shell (UI/Modal.luau): Abyss body with Brass trim, a Driftwood
 -- sign header, Coral close top-right; this module adds a Deep reading well. PREV / NEXT are
@@ -22,6 +25,7 @@ local Baits = require(Shared.Config.Baits)
 local Mutations = require(Shared.Config.Mutations)
 local Rods = require(Shared.Config.Rods)
 local Format = require(Shared.Util.Format)
+local Glossary = require(Shared.Config.Glossary)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
@@ -84,10 +88,10 @@ local PAGES: { GuidePage } = {
 	},
 	{
 		questId = "CatchFive",
-		title = "Match your bait",
-		body = "Bait only works in its own water:\n*Earthworm* in the River, *Krill Paste* in The Abyss.\n*Chase baits* work anywhere.",
+		title = "Keep fishing",
+		body = `Heavier fish earn more $Gold$.\nEvery new species pays a *first-catch bonus* and fills your *{Glossary.FishIndex}*.`,
 		accent = C.Brass,
-		preview = { kind = "Bait", id = "GlowingFirefly" },
+		preview = { kind = "Creature", id = "SpottedKoi", mutation = "Golden" },
 	},
 	{
 		questId = "FillPond",
@@ -105,18 +109,18 @@ local PAGES: { GuidePage } = {
 		preview = { kind = "Creature", id = "AbyssalAngler", mutation = "Golden" },
 	},
 	{
-		questId = "FirstWish",
-		title = "Pull a rod",
-		body = `Better rods at the *Shrine* bring more *Luck*, heavier fish and a wider catch zone.\n*Epic or better* is guaranteed within *{Rods.Gacha.PityThreshold} pulls*.`,
-		accent = Kit.RarityColor("Mythic"),
-		preview = { kind = "Rod", id = "ChronosSovereignRod" },
+		questId = "FirstAbyss",
+		title = "Fish the Abyss",
+		body = "Bait only works in its own water:\n*Earthworm* in the River, *Krill Paste* in *The Abyss*.\n*GO TO ABYSS* hooks on your Krill. *Chase baits* work anywhere.",
+		accent = Kit.RarityColor("Rare"),
+		preview = { kind = "Bait", id = "KrillPaste" },
 	},
 	{
 		questId = "ExpandPond",
 		title = "Grow your pond",
-		body = "Buy a slot in *My Pond*: more fish, more $Gold per second$.\nThen fill the *Fish Index* for permanent *Luck*.",
+		body = `Buy a slot in *My Pond*: more fish, more $Gold per second$.\nThen your free *{Glossary.WelcomePull}* is waiting: *{Rods.WelcomeMinRarity()} or better*.`,
 		accent = C.Sun,
-		preview = { kind = "Creature", id = "JadeRiverDragon", mutation = "Golden" },
+		preview = { kind = "Rod", id = "ChronosSovereignRod" },
 	},
 }
 
@@ -188,6 +192,9 @@ local function rewardText(page: number, state: StepState, snapshot: Types.Snapsh
 	if bait then
 		local baitDef = Baits.Get(bait.id)
 		table.insert(parts, `{bait.amount} {if baitDef then baitDef.name else bait.id}`)
+	end
+	if def.rewardWelcomePull then
+		table.insert(parts, `your free {Glossary.WelcomePull}`)
 	end
 	return `Reward: {table.concat(parts, " + ")}`
 end

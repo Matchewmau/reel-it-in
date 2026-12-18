@@ -408,7 +408,7 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 		local pulling = not allRodsOwned()
 		local pullCost = if pulling then Rods.GetPullCost(carry.pullsBought) else math.huge
 		if guided and pulling and carry.pullsBought == 0 then
-			-- The welcome pull is the guide's step 6, not a ladder purchase.
+			-- The welcome pull is the guide's (its finale since F2), not a ladder purchase.
 			pullCost = Rods.Gacha.PullCost
 		end
 		if slotCost and (not settings.cheapest or slotCost <= pullCost) then
@@ -774,6 +774,11 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 			mutation = caught.mutation,
 			ratio = ratio,
 		})
+		if biome == "Saltwater" then
+			-- FishingService fires SaltwaterCatch after a validated Saltwater catch (guide step 6
+			-- "Catch a fish in the Abyss" since F2).
+			fire("SaltwaterCatch", 1)
+		end
 		claimMilestones(time)
 		if not settings.noindex then
 			carry.indexLuck =
@@ -836,8 +841,13 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 			cast(time)
 		end
 
-		-- The guide's step 6: the free welcome pull at the Shrine (Rods.IsWelcomePull).
-		if guided and Quests.Guide[carry.guideStep] and Quests.Guide[carry.guideStep].event == "RodPull" then
+		-- The free welcome pull at the Shrine (Rods.IsWelcomePull): a guide step that asks for a
+		-- RodPull (the pre-F2 step 6), or the finale once the guide is done (F2: ExpandPond's
+		-- rewardWelcomePull; the client opens the pull card then).
+		local guideStepDef = Quests.Guide[carry.guideStep]
+		local lastStep = Quests.Guide[#Quests.Guide]
+		local finale = carry.guideStep > #Quests.Guide and lastStep ~= nil and lastStep.rewardWelcomePull == true
+		if guided and ((guideStepDef and guideStepDef.event == "RodPull") or (finale and carry.pullsBought == 0)) then
 			if Rods.IsWelcomePull(carry.pullsBought, 1) then
 				carry.pullsBought += 1
 				pullOnce(time, Rods.WelcomeMinRarity())
