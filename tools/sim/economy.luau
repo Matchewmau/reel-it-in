@@ -191,7 +191,7 @@ do
 	check(
 		"a save from before stacking (no `mutations`) earns what it did",
 		near(Creatures.BaseIncome(legacy), Creatures.BaseIncome(stacked), 1e-9)
-			and near(Creatures.BaseIncome(legacy), 36 * 2.5, 1e-9)
+			and near(Creatures.BaseIncome(legacy), 36 * Rarities.Get("Rare").incomeScale * 2.5, 1e-9)
 	)
 	check(
 		'ParseList refuses a typo and reads "Golden+VoidTouched"',
@@ -325,8 +325,8 @@ end
 
 local gar = fish("AlligatorGar", 2.0, "Golden")
 check(
-	"GoldPerSec = BaseGold * ratio^1.5 * mutation",
-	near(Creatures.BaseIncome(gar), 36 * 2 ^ 1.5 * 2.5, 1e-6),
+	"GoldPerSec = BaseGold * tier incomeScale * ratio^1.5 * mutation",
+	near(Creatures.BaseIncome(gar), 36 * Rarities.Get("Rare").incomeScale * 2 ^ 1.5 * 2.5, 1e-6),
 	tostring(Creatures.BaseIncome(gar))
 )
 
@@ -342,7 +342,7 @@ check(
 )
 check(
 	"Regeneration: non-adjacent slot and the Axolotl itself unchanged",
-	near(regen.perSlot[5], 3, 1e-6) and near(regen.perSlot[2], 140, 1e-6)
+	near(regen.perSlot[5], 3, 1e-6) and near(regen.perSlot[2], 140 * Rarities.Get("Epic").incomeScale, 1e-6)
 )
 
 local harmony = PondConfig.ComputeIncome({
@@ -353,7 +353,33 @@ local harmony = PondConfig.ComputeIncome({
 check("Tidal Harmony: +8% per unique species (2 unique = x1.16)", near(harmony.pondMultiplier, 1.16, 1e-6))
 
 local starfall = PondConfig.ComputeIncome({ [1] = fish("CelestialLeviathan", 1) }, { starfall = true })
-check("Cosmic Tide: Starfall doubles income", near(starfall.total, 3600 * 2, 1e-6))
+check("Cosmic Tide: Starfall doubles income", near(starfall.total, 3600 * Rarities.Get("Mythic").incomeScale * 2, 1e-6))
+
+-- Tier income scale (Rarities incomeScale, 2026-12-19): every tier still out-earns the whole tier
+-- below it at the same weight, Common and Uncommon are untouched, and no scale rises with rarity.
+do
+	local lo: { [string]: number }, hi: { [string]: number } = {}, {}
+	for _, species in Creatures.List do
+		local pay = species.baseGold * Rarities.Get(species.rarity).incomeScale
+		lo[species.rarity] = math.min(lo[species.rarity] or math.huge, pay)
+		hi[species.rarity] = math.max(hi[species.rarity] or 0, pay)
+	end
+	local ordered, falling = true, true
+	for index = 2, #Rarities.Order do
+		local below, tier = Rarities.Order[index - 1], Rarities.Order[index]
+		if lo[tier] and hi[below] and lo[tier] <= hi[below] then
+			ordered = false
+		end
+		if Rarities.Get(tier).incomeScale > Rarities.Get(below).incomeScale then
+			falling = false
+		end
+	end
+	check("every tier's cheapest fish out-earns the tier below's best (after incomeScale)", ordered)
+	check(
+		"incomeScale never rises with rarity, and Common / Uncommon keep their pay",
+		falling and Rarities.Get("Common").incomeScale == 1 and Rarities.Get("Uncommon").incomeScale == 1
+	)
+end
 
 local hoard = PondConfig.GetFishingModifiers({ [1] = fish("JadeRiverDragon", 1), [2] = fish("AbyssalAngler", 1) })
 check(
@@ -365,25 +391,75 @@ check(
 
 print("\n== Rod gacha ==")
 do
-	local pulls = 300_000
-	local counts, pity, worstDrought = {}, 0, 0
+	-- Owner decision 2026-12-19: Epic+ by pull 50, Legendary+ by 100, Mythic by 200 (Rods.PityTiers).
+	local pulls = 600_000
+	local counts, pity = {}, Rods.NewPity()
+	local drought = { epic = 0, legendary = 0, mythic = 0 }
+	local worst = { epic = 0, legendary = 0, mythic = 0 }
+	local mythicWaits: { number } = {}
 	for _ = 1, pulls do
 		local rodId, newPity = Rods.RollPull(rng, pity)
 		pity = newPity
-		worstDrought = math.max(worstDrought, pity)
 		local rarity = Rods.Defs[rodId].rarity
 		counts[rarity] = (counts[rarity] or 0) + 1
+		for _, tier in Rods.PityTiers do
+			drought[tier.key] += 1
+			if Rarities.IsAtLeast(rarity, tier.rarity) then
+				worst[tier.key] = math.max(worst[tier.key], drought[tier.key])
+				if tier.key == "mythic" then
+					table.insert(mythicWaits, drought.mythic)
+				end
+				drought[tier.key] = 0
+			end
+		end
 	end
 	local parts = {}
 	for _, rarity in Rarities.Order do
 		table.insert(parts, string.format("%s %.2f%%", rarity, (counts[rarity] or 0) / pulls * 100))
 	end
 	print("  observed (pity included): " .. table.concat(parts, " | "))
-	check(
-		`pity guarantees Epic+ within {Rods.Gacha.PityThreshold} pulls`,
-		worstDrought < Rods.Gacha.PityThreshold,
-		`worst drought {worstDrought}`
+	for _, tier in Rods.PityTiers do
+		check(
+			`pity guarantees {tier.rarity}{if tier.rarity == "Mythic" then "" else "+"} by pull {tier.threshold}`,
+			worst[tier.key] <= tier.threshold,
+			`longest wait {worst[tier.key]}`
+		)
+	end
+	table.sort(mythicWaits)
+	local atPity = 0
+	for _, wait in mythicWaits do
+		if wait == 200 then
+			atPity += 1
+		end
+	end
+	print(
+		string.format(
+			"  pulls to the Mythic rod: median %d, p25 %d, %.0f%% on the pity pull; worst case %s Gold",
+			mythicWaits[math.max(1, #mythicWaits // 2)],
+			mythicWaits[math.max(1, #mythicWaits // 4)],
+			atPity / #mythicWaits * 100,
+			tostring(Rods.PityTiers[1].threshold * Rods.Gacha.PullCost)
+		)
 	)
+	-- Due on the same pull: the highest tier wins (pull 200 is a Mythic even with Epic due too).
+	local both = { epic = Rods.PityTiers[3].threshold - 1, legendary = 50, mythic = Rods.PityTiers[1].threshold - 1 }
+	local onlyMythic = true
+	for _ = 1, 2000 do
+		local rodId, after = Rods.RollPull(rng, both)
+		onlyMythic = onlyMythic and Rods.Defs[rodId].rarity == "Mythic" and after.epic == 0 and after.legendary == 0
+	end
+	check("when several guarantees are due, the highest wins and resets the lower counters", onlyMythic)
+	-- A Robux table (Epic counter only) never grows the Gold counters and uses Gacha.PityThreshold.
+	local robux = { epic = Rods.Gacha.PityThreshold - 1 }
+	local robuxOk = true
+	for _ = 1, 2000 do
+		local rodId, after = Rods.RollPull(rng, robux)
+		robuxOk = robuxOk
+			and Rarities.IsAtLeast(Rods.Defs[rodId].rarity, "Epic")
+			and after.legendary == nil
+			and after.mythic == nil
+	end
+	check("Robux pity (one Epic+ counter) stays separate and fires at Gacha.PityThreshold", robuxOk)
 
 	local state = { stars = 1, shards = 0 }
 	local dupes = 0
@@ -431,13 +507,13 @@ do
 	local minRarity = Rods.WelcomeMinRarity()
 	local below = 0
 	for _ = 1, 20_000 do
-		local rodId = Rods.RollPull(rng, 0, false, minRarity)
+		local rodId = Rods.RollPull(rng, Rods.NewPity(), false, minRarity)
 		if not Rarities.IsAtLeast(Rods.Defs[rodId].rarity, minRarity) then
 			below += 1
 		end
 	end
 	local welcomeOdds, welcomeOk = 0, true
-	for _, entry in Rods.GetPullOdds(0, false, minRarity) do
+	for _, entry in Rods.GetPullOdds(Rods.NewPity(), false, minRarity) do
 		welcomeOdds += entry.pct
 		welcomeOk = welcomeOk and Rarities.IsAtLeast(entry.rarity, minRarity)
 	end
@@ -475,13 +551,42 @@ do
 			fuseTotal
 		)
 	)
-	check("maxing every rod by fusion costs over 20x the whole slot ladder", fuseTotal > 20 * slotTotal)
+	-- 2026-12-19: was "over 20x the whole slot ladder" (the 3-to-8 ladder cost ~2.3B). The 14-slot
+	-- ladder is itself a 12-20 h goal, so fusion now has to outlast it, not dwarf it.
+	check("maxing every rod by fusion costs over 2x the whole slot ladder", fuseTotal > 2 * slotTotal)
 
-	-- Slots 4-5 keep the first-session pace: GDD price x PriceScale, no late growth.
+	-- The first Gold slot keeps the old first slot's price, so the guide's last step lands early.
 	check(
-		"slots 4 and 5 are unchanged (GDD x PriceScale)",
-		PondConfig.SlotCosts[4] == 500 * PondConfig.PriceScale
-			and PondConfig.SlotCosts[5] == 2_500 * PondConfig.PriceScale
+		"the first Gold slot costs 150k (the 3-to-8 ladder's slot 4)",
+		PondConfig.SlotCosts[PondConfig.FreeSlots + 1] == 150_000
+	)
+	check(
+		"4 free slots, Gold slots to 14, passes to 18 (owner 2026-12-19)",
+		PondConfig.FreeSlots == 4 and PondConfig.MaxGoldSlots == 14 and PondConfig.MaxSlots == 18
+	)
+	check("the rod pull is a flat 35M (owner 2026-12-19)", Rods.Gacha.PullCost == 35_000_000)
+	-- Save migration (DataService): old-ladder saves keep every bought slot plus the new free one.
+	local migrateOk = PondConfig.MigrateLegacySlots(3) == 4
+		and PondConfig.MigrateLegacySlots(4) == 5
+		and PondConfig.MigrateLegacySlots(8) == 9
+		and PondConfig.MigrateLegacySlots(nil) == PondConfig.FreeSlots
+		and PondConfig.MigrateLegacySlots(0 / 0) == PondConfig.FreeSlots
+		and PondConfig.MigrateLegacySlots(-5) == PondConfig.FreeSlots
+		and PondConfig.MigrateLegacySlots(99) == PondConfig.MaxGoldSlots
+	check("old saves migrate 3 -> 4, 4 -> 5, 8 -> 9 (no slot lost); bad values fall back to the free slots", migrateOk)
+	-- The saved pity shape round-trips (DataService seeds old saves' rodLegendary / rodMythic from
+	-- their Epic+ counter `rod` before this is read).
+	local seeded = Rods.PityFromSave({ rod = 37, rodLegendary = 60, rodMythic = 150 })
+	local written = { rod = 0, rodLegendary = 0, rodMythic = 0 }
+	Rods.WritePity(written, seeded)
+	check(
+		"PityFromSave / WritePity round-trip the three Gold pity counters",
+		seeded.epic == 37
+			and seeded.legendary == 60
+			and seeded.mythic == 150
+			and written.rod == 37
+			and written.rodLegendary == 60
+			and written.rodMythic == 150
 	)
 	local slotsRise = true
 	for slot = PondConfig.FreeSlots + 2, PondConfig.MaxGoldSlots do
@@ -2139,11 +2244,25 @@ do
 		end
 		return total
 	end
-	for _, case in { { 0, false }, { 20, false }, { Rods.Gacha.PityThreshold - 1, false }, { 0, true } } do
-		local odds = Rods.GetPullOdds(case[1], case[2])
+	local pityCases = {
+		{ "none", Rods.NewPity(), false },
+		{ "20 pulls", { epic = 20, legendary = 20, mythic = 20 }, false },
+		{ "Epic due", Rods.PityDueAt("Epic"), false },
+		{ "Legendary due", Rods.PityDueAt("Legendary"), false },
+		{ "Mythic due", Rods.PityDueAt("Mythic"), false },
+		{ "guaranteed", Rods.NewPity(), true },
+		{ "Robux", { epic = Rods.Gacha.PityThreshold - 1 }, false },
+	}
+	for _, case in pityCases do
+		local odds = Rods.GetPullOdds(case[2], case[3])
+		local floorOk = true
+		local due = Rods.DuePity(case[2])
+		for _, entry in odds do
+			floorOk = floorOk and (due == nil or Rarities.IsAtLeast(entry.rarity, due))
+		end
 		check(
-			`shrine odds sum to 100% (pity {case[1]}, guaranteed {case[2]})`,
-			near(sum(odds), 100, 1e-9),
+			`shrine odds sum to 100% and respect the due floor ({case[1]})`,
+			near(sum(odds), 100, 1e-9) and floorOk,
 			tostring(sum(odds))
 		)
 	end
@@ -2152,46 +2271,58 @@ do
 	for _ in Rods.Defs do
 		allRods += 1
 	end
-	check("shrine odds list every rod", #Rods.GetPullOdds(0, false) == allRods, tostring(#Rods.GetPullOdds(0, false)))
+	check(
+		"shrine odds list every rod",
+		#Rods.GetPullOdds(Rods.NewPity(), false) == allRods,
+		tostring(#Rods.GetPullOdds(Rods.NewPity(), false))
+	)
 
 	-- Monte Carlo: the disclosed per-rod odds match RollPull (unforced, at pity 0).
 	local pulls = 400_000
 	local counts: { [string]: number } = {}
 	for _ = 1, pulls do
-		local rodId = Rods.RollPull(rng, 0)
+		local rodId = Rods.RollPull(rng, Rods.NewPity())
 		counts[rodId] = (counts[rodId] or 0) + 1
 	end
 	local worst = 0
-	for _, entry in Rods.GetPullOdds(0, false) do
+	for _, entry in Rods.GetPullOdds(Rods.NewPity(), false) do
 		local observed = (counts[entry.rodId] or 0) / pulls * 100
 		worst = math.max(worst, math.abs(observed - entry.pct))
 	end
 	check("disclosed shrine odds match RollPull (max error < 0.25 pp)", worst < 0.25, string.format("%.3f", worst))
 
-	-- Consolidated Epic+ rate (pity included) matches a long simulated run.
-	local pity, epics = 0, 0
-	local runs = 400_000
+	-- Consolidated rates (pity included): the disclosed figure is a lower bound ("at least"), since
+	-- a lower tier's pity pull can also land a higher tier; it must stay within 25% of a long run.
+	local pity = Rods.NewPity()
+	local hits: { [string]: number } = {}
+	local runs = 600_000
 	for _ = 1, runs do
 		local rodId, newPity = Rods.RollPull(rng, pity)
 		pity = newPity
-		if Rarities.IsAtLeast(Rods.Defs[rodId].rarity, "Epic") then
-			epics += 1
+		for _, tier in Rods.PityTiers do
+			if Rarities.IsAtLeast(Rods.Defs[rodId].rarity, tier.rarity) then
+				hits[tier.rarity] = (hits[tier.rarity] or 0) + 1
+			end
 		end
 	end
-	local observedRate = epics / runs
-	print(
-		string.format(
-			"  Epic+ per pull: %.3f%% before pity, consolidated %.3f%% (observed %.3f%%)",
-			Rods.EpicPlusChance() * 100,
-			Rods.ConsolidatedEpicRate() * 100,
-			observedRate * 100
+	for _, tier in Rods.PityTiers do
+		local observedRate = (hits[tier.rarity] or 0) / runs
+		local disclosed = Rods.ConsolidatedRate(tier.rarity)
+		print(
+			string.format(
+				"  %s+ per pull: %.3f%% before pity, disclosed at least %.3f%% (observed %.3f%%)",
+				tier.rarity,
+				Rods.ChanceAtLeast(tier.rarity) * 100,
+				disclosed * 100,
+				observedRate * 100
+			)
 		)
-	)
-	check(
-		"consolidated Epic+ rate matches simulation",
-		near(observedRate, Rods.ConsolidatedEpicRate(), 0.002),
-		string.format("%.4f vs %.4f", observedRate, Rods.ConsolidatedEpicRate())
-	)
+		check(
+			`disclosed long-run {tier.rarity}+ rate is a true lower bound within 25%`,
+			observedRate >= disclosed * 0.98 and observedRate <= disclosed * 1.25,
+			string.format("%.5f vs %.5f", observedRate, disclosed)
+		)
+	end
 end
 
 -- 6b. Catch odds disclosure (HUD plan step 4) -----------------------------------------------

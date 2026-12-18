@@ -296,12 +296,7 @@ local function reconcile(profile: Profile)
 	-- 4th slot too (old 3 -> 4, 8 -> 9): nobody loses a slot or the Gold paid for one. Runs before
 	-- the template loop, which would otherwise stamp the current ladder on an old save.
 	if target.slotLadder ~= PondConfig.SlotLadderVersion then
-		local old = target.slotsUnlocked
-		if type(old) ~= "number" or old ~= old then
-			old = PondConfig.LegacyFreeSlots
-		end
-		local bought = math.max(0, math.floor(old) - PondConfig.LegacyFreeSlots)
-		target.slotsUnlocked = PondConfig.FreeSlots + bought -- clamped to MaxGoldSlots after load
+		target.slotsUnlocked = PondConfig.MigrateLegacySlots(target.slotsUnlocked)
 		target.slotLadder = PondConfig.SlotLadderVersion
 	end
 	-- 2026-12-19 three-tier rod pity (Rods.PityTiers): saves have only the Epic+ counter (`rod`). Pulls
@@ -310,7 +305,9 @@ local function reconcile(profile: Profile)
 	-- what the save can prove.
 	if type(target.pity) == "table" then
 		local pity: any = target.pity
-		local epic = if type(pity.rod) == "number" and pity.rod == pity.rod then math.max(0, math.floor(pity.rod)) else 0
+		local epic = if type(pity.rod) == "number" and pity.rod == pity.rod
+			then math.max(0, math.floor(pity.rod))
+			else 0
 		if pity.rodLegendary == nil then
 			pity.rodLegendary = epic
 		end
@@ -452,7 +449,10 @@ local function reconcile(profile: Profile)
 		pity.robuxRod = math.max(0, math.floor(pity.robuxRod))
 		-- Gold pity counters (Rods.PityTiers): whole numbers under each tier's threshold.
 		for _, tier in Rods.PityTiers do
-			local field = if tier.key == "epic" then "rod" elseif tier.key == "legendary" then "rodLegendary" else "rodMythic"
+			local field = if tier.key == "epic"
+				then "rod"
+				elseif tier.key == "legendary" then "rodLegendary"
+				else "rodMythic"
 			local value = pity[field]
 			if type(value) ~= "number" or value ~= value then
 				value = 0

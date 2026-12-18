@@ -1102,7 +1102,9 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 				local welcome = Rods.IsWelcomePull(carry.pullsBought, 1)
 				local single = Rods.GetPullCost(carry.pullsBought)
 				local multiCost = Rods.GetMultiCost(carry.pullsBought)
-				local count = if not welcome and budget >= multiCost and gold >= multiCost
+				local count = if not welcome
+						and budget >= multiCost
+						and gold >= multiCost
 					then Rods.Gacha.MultiCount
 					else 1
 				local cost = if count == 1 then single else multiCost

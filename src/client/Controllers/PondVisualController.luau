@@ -78,6 +78,7 @@ type FishVisual = {
 	card: TextLabel?,
 	highlightKey: string?, -- set while a pooled Highlight is held
 	highlightColor: Color3?, -- Mythic / Void / Storm fish get one when close enough
+	auraRank: number, -- 1 = the pond's best earner; only the top Creature.MaxAuraFishPerPond draw auras
 	hideDistance: number, -- unscaled; bigger fish stay visible farther (Performance.Creature)
 	hidden: boolean, -- unparented by distance LOD
 	jointAccum: number, -- seconds since the last joint update (Mid tier)
@@ -600,6 +601,7 @@ local function createFish(view: PondView, fish: PondFish, startAt: Vector3?): Fi
 		card = label,
 		highlightKey = nil,
 		highlightColor = highlightColor,
+		auraRank = 1, -- set by rankAuras once the pond's fish are known
 		hideDistance = CreatureLod.HideDistance * math.max(1, length / CreatureLod.HideReferenceLength),
 		hidden = false,
 		-- Random starting offsets stagger reduced-rate updates across frames.
@@ -1184,6 +1186,20 @@ local function applyPond(pond: PondSnapshot)
 			view.fish[uid] = nil
 		end
 	end
+	-- Aura budget (Performance.Creature.MaxAuraFishPerPond): rank by income, best first.
+	local ranked: { FishVisual } = {}
+	for _, visual in view.fish do
+		table.insert(ranked, visual)
+	end
+	table.sort(ranked, function(a: FishVisual, b: FishVisual): boolean
+		if a.goldPerSec ~= b.goldPerSec then
+			return a.goldPerSec > b.goldPerSec
+		end
+		return a.uid < b.uid
+	end)
+	for rank, visual in ranked do
+		visual.auraRank = rank
+	end
 
 	if pond.starfallRemaining > 0 then
 		view.starfallUntil = math.max(view.starfallUntil, os.clock() + pond.starfallRemaining)
@@ -1313,7 +1329,8 @@ local function updateFishEffects(
 )
 	local auraDistance = (if Lod.LowVfx() then CreatureLod.AuraDistanceLowVfx else CreatureLod.AuraDistance)
 		* distanceScale
-	CreatureModel.SetEffects(visual.effects, distance <= auraDistance, particleScale)
+	local auraAllowed = visual.auraRank <= CreatureLod.MaxAuraFishPerPond
+	CreatureModel.SetEffects(visual.effects, auraAllowed and distance <= auraDistance, particleScale)
 
 	local color = visual.highlightColor
 	if not color then

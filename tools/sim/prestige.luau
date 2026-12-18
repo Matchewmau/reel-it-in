@@ -9,8 +9,9 @@
 -- The player model is longhorizon.luau's (a cast every 22 s, 85% reel success, 30%
 -- Perfect, real weather + day/night, permanent Index Luck, best fish slotted and the
 -- rest sold; Gold buys the next slot, then rod pulls, then fusion). On top of that:
---   * the player resets --wait minutes after owning slot 8 (the requirement), every run
---   * a reset wipes Gold, slots (back to 3) and every creature; rods, stars, pity,
+--   * the player resets --wait minutes after owning the requirement slot (Prestige.Requirement:
+--     slot 10 since 2026-12-19, was slot 8 = every Gold slot), every run
+--   * a reset wipes Gold, slots (back to the 4 free ones) and every creature; rods, stars, pity,
 --     Gold pulls bought, discovered species and the Mutation Index carry over, as in
 --     PrestigeService
 --   * Pearls go into Rising Tide, Appraiser's Favour and the Tidekeeper's Exchange items
@@ -46,7 +47,7 @@ local GameEvents = requireNode(Loader.Server.Util.GameEvents)
 
 -- Targets (Phase 3.1 of reports/Reel It In improvement plan.md, plus this file's judgement):
 local TARGETS = {
-	FirstResetMinHours = 2, -- the reset is behind the slot-8 wall (longhorizon: >= 2 h)
+	FirstResetMinHours = 2, -- the reset is behind the requirement wall (slot 10, ~2.5-3 h guided; was slot 8)
 	-- Run 2 reaches slot 8 "clearly" faster than run 1 (plan), but not trivially.
 	-- 2026-12-18 audit (P1-5): judged on the guided player (tools/sim/model.luau). The old target
 	-- text said "under 0.5" while the code accepted 0.85 and measured ~0.61. With the guide, first-
@@ -66,7 +67,10 @@ local TARGETS = {
 	ChallengeRunCapSeconds = 30 * 3600, -- a challenge run that never reaches slot 8 stops here
 }
 
-local RUN_CAP_SECONDS = 12 * 3600 -- a run that never reaches slot 8 stops here
+local RUN_CAP_SECONDS = 12 * 3600 -- a run that never reaches the requirement slot stops here
+-- The slot the reset clock runs from (the requirement). "slot 8" in the names below is the old
+-- ladder's requirement; the field still says slot8 for the report's history.
+local REQUIRED_SLOT = Prestige.Requirement.GoldSlots
 -- --noretention (standalone): play without the retention build's long loops (model.luau).
 local retentionOn = true
 
@@ -189,7 +193,7 @@ local function simulatePlayer(
 		}
 		-- Seed Purse Gold, kept slots and the run's earned Gold are handled inside Model.Run.
 		local result = Model.Run(rng, settings, carry, { horizon = RUN_CAP_SECONDS, stopAfterSlot8 = waitSeconds })
-		runStats.slot8 = result.slots[PondConfig.MaxGoldSlots] or math.huge
+		runStats.slot8 = result.slots[REQUIRED_SLOT] or math.huge
 		runStats.resetAt = result.endTime
 
 		-- The reset, as PrestigeService does it.
@@ -279,9 +283,11 @@ local function run(options: { players: number, resets: number, wait: number, arc
 	check("GoldForPearls is the exact inverse of PearlsFor", inverseOk)
 	check("no Gold, no Pearls", Prestige.PearlsFor(0) == 0 and Prestige.PearlsFor(-5) == 0)
 	check(
-		"the requirement is every Gold slot",
-		(Prestige.MeetsRequirement(PondConfig.MaxGoldSlots))
-			and not (Prestige.MeetsRequirement(PondConfig.MaxGoldSlots - 1))
+		"the requirement is slot 10, past the migrated old slot 8 (9) and short of the last Gold slot",
+		(Prestige.MeetsRequirement(REQUIRED_SLOT))
+			and not (Prestige.MeetsRequirement(REQUIRED_SLOT - 1))
+			and REQUIRED_SLOT > PondConfig.LegacyFreeSlots + PondConfig.FreeSlots + 1
+			and REQUIRED_SLOT < PondConfig.MaxGoldSlots
 	)
 	check(
 		"Thermal opens at Tide 1; Freshwater, Saltwater and Hub are always open",
@@ -421,8 +427,8 @@ local function run(options: { players: number, resets: number, wait: number, arc
 			tostring(appraiserTier)
 		)
 		check(
-			-- Deep Foundations keeps up to slot 6 (2026-12-18); slots 7 and 8 are the wall.
-			"kept slots never reach the requirement (a run still buys slots 7 and 8)",
+			-- Deep Foundations keeps up to slot 7 (2026-12-19); slots 8-10 are the wall.
+			"kept slots never reach the requirement (a run still buys the last two before it)",
 			PondConfig.FreeSlots + Prestige.KeptSlots({ shop = { DeepFoundations = 99 } })
 				< Prestige.Requirement.GoldSlots - 1
 		)
@@ -485,11 +491,12 @@ local function run(options: { players: number, resets: number, wait: number, arc
 	-- 2. Multi-run simulation ---------------------------------------------------------------------
 	print(
 		string.format(
-			"\n== Tide Reset simulation (%s player): %d players x %d resets, reset %d min after owning slot 8 ==",
+			"\n== Tide Reset simulation (%s player): %d players x %d resets, reset %d min after owning slot %d ==",
 			archetype,
 			players,
 			resets,
-			waitSeconds / 60
+			waitSeconds / 60,
+			REQUIRED_SLOT
 		)
 	)
 	local spent: { { RunStats } } = {}
@@ -511,7 +518,7 @@ local function run(options: { players: number, resets: number, wait: number, arc
 		return r.slot8
 	end)
 	print(
-		"  run   slot 8 at   ratio   no-Pearl ratio   reset at   Gold earned   Pearls   Rising Tide   best rod at start"
+		`  run   slot {REQUIRED_SLOT} at  ratio   no-Pearl ratio   reset at   Gold earned   Pearls   Rising Tide   best rod at start`
 	)
 	local medians: { { slot8: number, ratio: number, pearls: number } } = {}
 	for index = 1, resets + 1 do
@@ -562,15 +569,15 @@ local function run(options: { players: number, resets: number, wait: number, arc
 		)
 	end
 
-	print(`\n  First reset available (median slot 8 on run 1): {formatTime(run1Slot8)}`)
+	print(`\n  First reset available (median slot {REQUIRED_SLOT} on run 1): {formatTime(run1Slot8)}`)
 	check(
-		`the first reset comes after the slot-8 wall (>= {TARGETS.FirstResetMinHours} h)`,
+		`the first reset comes after the slot-{REQUIRED_SLOT} wall (>= {TARGETS.FirstResetMinHours} h)`,
 		run1Slot8 >= TARGETS.FirstResetMinHours * 3600,
 		`({formatTime(run1Slot8)})`
 	)
 	local ratio2 = medians[2].ratio
 	check(
-		`run 2 reaches slot 8 clearly faster but not trivially ({TARGETS.Run2RatioMin}-{TARGETS.Run2RatioMax} of run 1)`,
+		`run 2 reaches slot {REQUIRED_SLOT} clearly faster but not trivially ({TARGETS.Run2RatioMin}-{TARGETS.Run2RatioMax} of run 1)`,
 		ratio2 >= TARGETS.Run2RatioMin and ratio2 <= TARGETS.Run2RatioMax,
 		`({string.format("%.2f", ratio2)})`
 	)
@@ -584,7 +591,7 @@ local function run(options: { players: number, resets: number, wait: number, arc
 		end
 	end
 	check("Pearls per reset do not shrink run over run", pearlsGrow)
-	check(`every run still takes at least {TARGETS.RunMinMinutes} min to reach slot 8`, stillPlayed)
+	check(`every run still takes at least {TARGETS.RunMinMinutes} min to reach slot {REQUIRED_SLOT}`, stillPlayed)
 
 	-- 3. F6 Challenge Tides ---------------------------------------------------------------------
 	local config = Prestige.ChallengeTides
@@ -614,7 +621,7 @@ local function run(options: { players: number, resets: number, wait: number, arc
 			deepCopy(saved),
 			{ horizon = TARGETS.ChallengeRunCapSeconds, stopAfterSlot8 = 0 }
 		)
-		local normalSlot8 = normal.slots[PondConfig.MaxGoldSlots] or math.huge
+		local normalSlot8 = normal.slots[REQUIRED_SLOT] or math.huge
 		table.insert(normalTimes, normalSlot8)
 		for _, ruleId in trialRules do
 			local settings = Model.DefaultSettings()
@@ -626,19 +633,19 @@ local function run(options: { players: number, resets: number, wait: number, arc
 				deepCopy(saved),
 				{ horizon = TARGETS.ChallengeRunCapSeconds, stopAfterSlot8 = 0 }
 			)
-			local slot8 = result.slots[PondConfig.MaxGoldSlots] or math.huge
+			local slot8 = result.slots[REQUIRED_SLOT] or math.huge
 			table.insert(ruleTimes[ruleId], slot8)
 			table.insert(ruleRatios[ruleId], slot8 / normalSlot8)
 		end
 	end
-	print(`  normal Tide-{config.UnlockTide} run: slot 8 at {formatTime(median(normalTimes))} (median)`)
+	print(`  normal Tide-{config.UnlockTide} run: slot {REQUIRED_SLOT} at {formatTime(median(normalTimes))} (median)`)
 	local band = config.TargetRunRatio
 	for _, ruleId in trialRules do
 		local ratio = median(ruleRatios[ruleId])
 		local rule = Prestige.GetChallenge(ruleId)
 		print(
 			string.format(
-				"  %-28s slot 8 at %9s   ratio %.2f (median of per-player ratios)",
+				"  %-28s req. slot at %9s   ratio %.2f (median of per-player ratios)",
 				if rule then rule.name else ruleId,
 				formatTime(median(ruleTimes[ruleId])),
 				ratio

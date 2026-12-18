@@ -22,7 +22,7 @@
 -- The Tidekeeper's Exchange (Prestige.Shop) changes the reset itself:
 --   * Keepsake Tank keeps the N fish with the highest pond income as locked trophies in the
 --     backpack (no income, no sale, no pond slot: they keep the collection, not the run)
---   * Deep Foundations keeps Gold pond slots 4-5 (the requirement is still all 8)
+--   * Deep Foundations keeps Gold pond slots 5-7 (the requirement, Prestige.Requirement, is slot 10)
 --   * Seed Purse starts the run with Gold that does not count as earned (no Pearls back)
 --
 -- Requests (Net.luau): TideReset(confirm, expectedLevel), BuyTideUpgrade(upgradeId),

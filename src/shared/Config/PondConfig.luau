@@ -85,13 +85,13 @@ PondConfig.SlotCosts = {
 	[5] = 150_000, -- was slot 4's price (150k); old slot 5 was 750k
 	[6] = 600_000,
 	[7] = 4_000_000,
-	[8] = 18_000_000,
-	[9] = 70_000_000,
-	[10] = 400_000_000,
-	[11] = 1_500_000_000,
-	[12] = 4_500_000_000,
-	[13] = 11_000_000_000,
-	[14] = 25_000_000_000,
+	[8] = 12_000_000,
+	[9] = 38_000_000,
+	[10] = 300_000_000,
+	[11] = 1_200_000_000,
+	[12] = 3_500_000_000,
+	[13] = 8_500_000_000,
+	[14] = 19_000_000_000,
 } :: { [number]: number }
 
 -- Robux pond passes (Pond Expansion I, Master Aquarium) live in Config/Monetization
@@ -108,6 +108,14 @@ PondConfig.MaxSlots = PondConfig.MaxGoldSlots + 4
 PondConfig.SlotLadderVersion = 2
 PondConfig.LegacyFreeSlots = 3
 
+-- slotsUnlocked for a save written on the 3-to-8 ladder (pure, so economy.luau tests the rule
+-- DataService runs). A missing or broken value counts as the old free 3.
+function PondConfig.MigrateLegacySlots(old: any): number
+	local count = if type(old) == "number" and old == old then old else PondConfig.LegacyFreeSlots
+	local bought = math.max(0, math.floor(count) - PondConfig.LegacyFreeSlots)
+	return math.min(PondConfig.FreeSlots + bought, PondConfig.MaxGoldSlots)
+end
+
 -- Pond growth (presentation only) ---------------------------------------------------
 -- Owner request (2026-12-18): "make the pond bigger and deeper for each upgrade". The map
 -- digs every pond hole at its largest size (tools/studio/BuildGreybox v6: Water 70 x 16 x 70,
@@ -116,8 +124,11 @@ PondConfig.LegacyFreeSlots = 3
 -- Research: reports/Mutation stacking and roster expansion.md ("Deepen ponds on every slot").
 -- The report kept water volume per slot about constant (46 -> 54 studs, 6.5 -> 12 deep); this
 -- grows more because fish are getting bigger (Colossals x1.35) and the old pond was crowded:
--- volume per slot 4,600 at 3 slots, 5,600 at 5, 8,000 at 8, 6,500 at 12. No gameplay value:
--- slot count, income and prices are untouched.
+-- volume per slot 4,600 at 3 slots, 5,600 at 5, 8,000 at 8, 6,500 at 12 (the 3-to-8 ladder).
+-- 2026-12-19 ladder (4 free, 14 Gold, 18 with passes): 3,440 at 4 (the same 46-stud pond now
+-- holds the free 4th fish), ~7,080 at 9, ~5,130 at 14, ~4,360 at 18, so a full 18-slot pond is
+-- about as crowded as the old 3-slot one; the drawn-size caps (Swim, below) keep big fish apart.
+-- No gameplay value: slot count, income and prices are untouched.
 PondConfig.Growth = {
 	BaseFootprint = 46, -- studs (square) at FreeSlots: the v5 pond, so nobody's pond shrinks
 	BaseDepth = 6.5, -- studs at FreeSlots (v5)
@@ -347,7 +358,7 @@ PondConfig.Auras = {
 	LureLight = {
 		id = "LureLight",
 		name = "Lure Light",
-		description = "+12% chance to hook Rare+ creatures.",
+		description = "+12% chance to hook Rare+ fish.",
 		rarePlusBonus = 0.12,
 	},
 	TidalHarmony = {

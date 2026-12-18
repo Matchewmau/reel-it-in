@@ -143,7 +143,7 @@ local function handleTeleport(player: Player, kind: any, plot: any): { [string]:
 	if not Prestige.IsBiomeUnlocked(Prestige.GetLevel(profile.prestige), kind) then
 		return {
 			ok = false,
-			error = `That water opens at Tide level {Prestige.BiomeLevel(kind)}. Own all {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`,
+			error = `That water opens at Tide level {Prestige.BiomeLevel(kind)}. Own {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`,
 			reason = "BiomeLocked",
 		}
 	end

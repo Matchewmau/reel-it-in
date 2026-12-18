@@ -211,6 +211,9 @@ local GACHA_WEIGHTS: { [Rarity]: number } = {
 -- 2026-12-18 audit (P1-1): x5 with the pull and the slots (BaseCost 20k -> 100k, all six rods to
 -- max stars ~86B): the guided sim player earns ~5x the old model's Gold (tools/sim/model.luau)
 -- and finished the whole Gold ladder at ~5 h; now it lasts past hour 10.
+-- 2026-12-19 (14-slot ladder, Epic+ income cut in Rarities incomeScale): unchanged. All rods to max
+-- stars (~86B) is 2.6x the whole 14-slot ladder (~32.6B) and ~20 h of hour-20 income in
+-- longhorizon.luau, so it stays the long tail after the last slot (economy.luau checks > 2x).
 Rods.Fusion = {
 	BaseCost = 100_000, -- was 20_000 (10_000 in the first pass, linear in stars and rarity)
 	RarityGrowth = 3.5, -- x per rarity tier above Common (was x rarity order, linear)
@@ -398,12 +401,13 @@ end
 -- The lowest rarity the next pull can give: the highest due pity tier, else Epic on a guaranteed
 -- pull, else `minRarity` (the welcome pull), else nil (every tier).
 local function pullFloor(pity: RodPity, guaranteeEpic: boolean?, minRarity: Rarity?): Rarity?
-	local due = Rods.DuePity(pity)
+	local due: Rarity? = Rods.DuePity(pity)
 	if due then
 		return due
 	end
 	if guaranteeEpic == true then
-		return "Epic"
+		local epic: Rarity = "Epic"
+		return epic
 	end
 	return minRarity
 end

@@ -73,8 +73,15 @@ Prestige.Reward = {
 -- reset is the answer to that wall, so it is not offered before the wall is climbed, and
 -- it cannot be farmed by resetting early: a run must buy slots 4-8 again every time.
 -- Pass slots (Robux) don't count and are never taken away.
+-- 2026-12-19 (14 Gold slots): the requirement is no longer "every Gold slot". The last slot is now a
+-- 12-20 h goal, and a first reset that far out would leave the Ember Grotto and the Pearl shop
+-- unseen for days of play. Slot 10 is bought at ~2.5-3 h of guided play (longhorizon.luau), where
+-- the old requirement (slot 8 of the old ladder) sat, and it is past the save migration's slot 9 (the
+-- old slot 8 + the free 4th slot), so a run still has to climb the ladder's first wall. Slots
+-- 11-14 are the longer run a player can choose before resetting: Pearls are a square root of the
+-- run's Gold, so staying longer always pays more, less and less.
 Prestige.Requirement = {
-	GoldSlots = PondConfig.MaxGoldSlots,
+	GoldSlots = 10, -- was PondConfig.MaxGoldSlots (8 on the old ladder)
 }
 
 -- Two-step confirm on the client (the button arms, a second tap within this window resets).
@@ -221,13 +228,14 @@ Prestige.Shop = {
 		name = "Seed Purse",
 		kind = "SeedPurse",
 		description = "Start every run with Gold",
-		-- Slot 4's price, slot 5's, then most of slot 6 (150k / 750k / 4M). Not counted as earned,
+		-- 2026-12-19 (4 free slots): slot 5's price, slot 6's, then most of slot 7 (150k / 600k / 3M;
+		-- was 150k / 750k / 4M for slots 4 / 5 / most of 6 of the old ladder). Not counted as earned,
 		-- so it never pays Pearls back (DataService.AddGold's countsAsEarned). Was 20k / 60k /
 		-- 150k (first pass 25k / 100k / 400k), set against the old slot prices (75k / 375k):
 		-- after the 2026-12-18 slot reprice (x2-x8) that was under half of slot 4.
 		tideLevel = 1,
 		costs = { 5, 12, 30 },
-		values = { 150_000, 750_000, 4_000_000 }, -- was 20_000, 60_000, 150_000
+		values = { 150_000, 600_000, 3_000_000 }, -- was 150_000, 750_000, 4_000_000 (before: 20k / 60k / 150k)
 	},
 	{
 		id = "AutoAppraiser",
@@ -257,8 +265,9 @@ Prestige.Shop = {
 		name = "Deep Foundations",
 		kind = "Foundations",
 		description = "Gold pond slots you keep through a Tide Reset",
-		-- Slot 4 (150k), slot 5 (750k), then slot 6 (7.92M). The requirement is still all 8 Gold
-		-- slots, so a run must still buy slots 7-8 (87.1M, 2.08B: the real wall) every time.
+		-- 2026-12-19 (4 free slots, requirement slot 10): slot 5 (150k), slot 6 (600k), then slot 7
+		-- (4M); a run must still buy slots 8-10 (12M, 38M, 300M: the real wall) every time. (Was
+		-- slots 4 / 5 / 6 of the old ladder with the requirement at all 8.)
 		-- 2026-12-18 audit (P1-5): 30 / 90 Pearls for 0.45M of slots was a trap (a run earned that
 		-- back in minutes, and 90 Pearls was more than a whole reset paid); now 8 / 20 / 45 and a
 		-- third level that keeps slot 6.
@@ -401,7 +410,7 @@ end
 -- Whether a player with this many Gold slots may reset, and the requirement in words.
 function Prestige.MeetsRequirement(goldSlotsUnlocked: number): (boolean, string)
 	local need = Prestige.Requirement.GoldSlots
-	return goldSlotsUnlocked >= need, `Own all {need} Gold pond slots`
+	return goldSlotsUnlocked >= need, `Own {need} pond slots`
 end
 
 -- Upgrades -------------------------------------------------------------------------------------

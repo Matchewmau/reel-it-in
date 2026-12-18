@@ -24,7 +24,7 @@ export type Species = {
 	rarity: Rarity,
 	biome: Biome,
 	baseWeight: number, -- kg at 1.0x
-	baseGold: number, -- gold/sec at 1.0x weight, no mutation, no aura
+	baseGold: number, -- gold/sec at 1.0x weight, no mutation, no aura, before the tier's Rarities incomeScale
 	length: number, -- model length in studs at 1.0x (placeholder rigs + swim margins)
 	aura: string?, -- key into PondConfig.Auras (Epic+ only)
 	description: string,
@@ -1257,13 +1257,12 @@ function Creatures.ModelScale(ratio: number, colossal: boolean?): number
 	return if isColossal then scale * cfg.ColossalScaleBoost else scale
 end
 
--- BaseGold * (RolledWeight / BaseWeight) ^ 1.5 * MutationMultiplier. The mutation term is every
+-- BaseGold * tier incomeScale (Rarities, 2026-12-19) * (RolledWeight / BaseWeight) ^ 1.5 * MutationMultiplier. The mutation term is every
 -- mutation the creature carries, combined by Mutations.CombinedMultiplier (stacking, 2026-12-18;
 -- was the one mutation's GetMultiplier). Saves without `mutations` fall back to `mutation`
 -- through Mutations.ListOf, so they pay exactly what they did.
 -- The AuraBonus term of the GDD formula is applied in PondConfig.ComputeIncome,
 -- because it depends on what else is in the pond.
-Creatures.IncomeTierScale = { Common = 1, Uncommon = 0.8, Rare = 0.5, Epic = 0.25, Legendary = 0.2, Mythic = 0.2, Secret = 0.2 } :: { [string]: number }
 function Creatures.BaseIncome(creature: CreatureInstance): number
 	local species = Creatures.ById[creature.speciesId]
 	if not species then
@@ -1271,7 +1270,7 @@ function Creatures.BaseIncome(creature: CreatureInstance): number
 	end
 	local ratio = creature.weight / species.baseWeight
 	return species.baseGold
-		* (Creatures.IncomeTierScale[species.rarity] or 1)
+		* Rarities.Info[species.rarity].incomeScale
 		* math.pow(ratio, Creatures.Weight.IncomeExponent)
 		* Mutations.CombinedMultiplier(Mutations.ListOf(creature))
 end
