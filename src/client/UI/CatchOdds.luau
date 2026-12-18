@@ -20,13 +20,16 @@ local Creatures = require(Shared.Config.Creatures)
 local Baits = require(Shared.Config.Baits)
 local Biomes = require(Shared.Config.Biomes)
 local Seasons = require(Shared.Config.Seasons)
+local Expeditions = require(Shared.Config.Expeditions)
 
+local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Kit)
 local OddsModal = require(script.Parent.OddsModal)
 
 type Rarity = Types.Rarity
 type OddsLine = OddsModal.OddsLine
 type OddsSheet = OddsModal.OddsSheet
+type PityInfo = OddsModal.PityInfo
 
 local C = Kit.Color
 local CatchOdds = {}
@@ -93,6 +96,43 @@ local function speciesName(speciesId: string): string
 	return name
 end
 
+-- F5 Secret Compass (Creatures.SecretPity): the bad-luck protection for this water, read from the
+-- player's own snapshot (expeditions + secretPity, both server state) through the same rule the
+-- server applies (Expeditions.PityStatus). Returns the meter and its notes; no meter before the
+-- water's Expedition is finished, just a note saying how to earn it.
+local function secretPity(biome: Types.Biome?): (PityInfo?, { string })
+	if not biome then
+		return nil, {}
+	end
+	local chain = Expeditions.ForBiome(biome)
+	if not chain then
+		return nil, {}
+	end
+	local snapshot = ClientState.Snapshot :: any
+	local state = if type(snapshot) == "table" then snapshot.expeditions else nil
+	local counters = if type(snapshot) == "table" then snapshot.secretPity else nil
+	local status = Expeditions.PityStatus(state, counters, biome)
+	if not status.owned then
+		return nil,
+			{
+				`Finish the {chain.name} and every Secret here is guaranteed within {status.threshold} casts.`,
+			}
+	end
+	local notes = {
+		if status.ready
+			then "Your next cast here is a guaranteed Secret bite."
+			else `A Secret is guaranteed within {status.threshold} casts here ({status.casts} so far). Landing one resets it; losing one keeps the count.`,
+	}
+	return {
+		current = status.casts,
+		threshold = status.threshold,
+		unit = "cast",
+		reward = "A Secret",
+		color = Kit.RarityColor("Secret"),
+	},
+		notes
+end
+
 local function addsUp(shownTotal: number): boolean
 	return math.abs(shownTotal - 100) <= SUM_TOLERANCE
 end
@@ -148,26 +188,37 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 	table.insert(lines, { label = "Base (no rod, bait, weather or event bonus)" })
 	allAddUp = addsUp(addTierLines(lines, baseOdds)) and allAddUp
 
-	local notes: { string } = {
-		"Weather, bait, your rod and live events change these numbers. This sheet updates while it is open.",
-	}
-	if type(data.modifiers) == "table" then
-		for _, modifier in data.modifiers do
-			if type(modifier) == "table" and type(modifier.label) == "string" and type(modifier.value) == "string" then
-				table.insert(notes, `{modifier.label}: {modifier.value}`)
-			end
-		end
-	end
-	table.insert(
-		notes,
-		`Within a tier, a fish you have not caught yet is {undiscoveredWeight}x as likely as one you have. Uncaught fish show as ???.`
-	)
-	table.insert(notes, "Mutations are rolled separately and are not included here.")
+	-- At a glance: the figures (and the rounding note the policy wants beside them). What
+	-- changes them and how the fish split works sit behind the sheet's DETAILS button.
+	local notes: { string } = {}
 	if not allAddUp then
 		table.insert(notes, ROUNDING_NOTE)
 	end
+	local boosts: { string } = {}
+	if type(data.modifiers) == "table" then
+		for _, modifier in data.modifiers do
+			if type(modifier) == "table" and type(modifier.label) == "string" and type(modifier.value) == "string" then
+				table.insert(boosts, `{modifier.label}: {modifier.value}`)
+			end
+		end
+	end
+	table.insert(boosts, "Weather, bait, your rod and live events change these numbers. This sheet updates while open.")
+	local details: { Kit.DetailsSection } = {
+		{ heading = "What changes your odds", lines = boosts },
+		{
+			heading = "Which fish",
+			lines = {
+				`Within a tier, a fish you haven't caught yet is {undiscoveredWeight}x as likely. Uncaught fish show as ???.`,
+				"Mutations roll separately and aren't included here.",
+			},
+		},
+	}
 
 	local biome: Types.Biome? = Biomes.FromValue(data.biome)
+	local pity, pityNotes = secretPity(biome)
+	if #pityNotes > 0 then
+		table.insert(details, 1, { heading = "Secret Compass", lines = pityNotes })
+	end
 	local water = if biome then Biomes.Get(biome).place else "this water"
 	local baitId = if type(data.baitId) == "string" then data.baitId else ""
 	local baitDef = Baits.Get(baitId)
@@ -177,6 +228,9 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 		subtitle = `One cast in {water} with {bait}.`,
 		lines = lines,
 		notes = notes,
+		pity = pity,
+		details = details,
+		detailsLabel = "WHAT CHANGES THESE",
 	}
 end
 

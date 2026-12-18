@@ -11,7 +11,10 @@
 --   3. the pinned next-step card: the guide step with its one-tap action while the chain runs,
 --      then the top NEXT GOAL (D4). The beginner step never hides behind a button (Andersen et
 --      al., CHI 2012: context-sensitive guidance beats on-demand help);
---   4. the ROBUX STORE button (Robux role), right under the card so the store is easy to find.
+--   4. a row with the ROBUX STORE button (Robux role), right under the card so the store is easy
+--      to find, and INVITE (Kelp: social play, F2). Progressive (Config/Onboarding): the store
+--      waits for the end of Learn the Ropes (or anything already bought), INVITE for the first
+--      catch, so a new player's first minute shows one thing to do.
 -- On phones the column ends Kit.Compact.ThumbstickClearance above the bottom; if the card
 -- would cross that line, its detail text is dropped (the action button always stays). QUESTS,
 -- the trophy and the card's action are COMPACT_ROW_HEIGHT tall on phones (Kit.HudRow).
@@ -37,12 +40,19 @@ local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStor
 local Types = require(Shared.Types)
 local Format = require(Shared.Util.Format)
 local Quests = require(Shared.Config.Quests)
+local Onboarding = require(Shared.Config.Onboarding)
+local Glossary = require(Shared.Config.Glossary)
+local Logbook = require(Shared.Config.Logbook)
+local Expeditions = require(Shared.Config.Expeditions)
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local AudioController = require(script.Parent.AudioController)
+local SocialController = require(script.Parent.SocialController)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
+local LogbookPage = require(script.Parent.Parent.UI.LogbookPage)
+local ExpeditionPage = require(script.Parent.Parent.UI.ExpeditionPage)
 
 type Action = GoalTracker.Action
 type Goal = GoalTracker.Goal
@@ -68,6 +78,7 @@ local WIDTH = 282
 local GOAL_REFRESH_SECONDS = 1 -- goal text follows Gold / GoldPerSec once a second
 local DESKTOP_ACTION_HEIGHT = 30 -- action buttons inside the pop-up rows
 local INLINE_ACTION_WIDTH = 92
+local INVITE_WIDTH = 96 -- INVITE beside ROBUX STORE (fills the row alone while the store waits)
 local PROGRESS_HEIGHT = 10 -- quest / goal bar track height (design px)
 local GUIDE_COUNT = #Quests.Guide -- chain dots in the pop-up's GUIDE section
 
@@ -139,7 +150,9 @@ local nextCardPadding: UIPadding
 local nextCardTitle: TextLabel
 local nextCardDetail: TextLabel
 local nextCardButton: TextButton
+local storeRow: Frame -- ROBUX STORE + INVITE
 local storeButton: TextButton
+local inviteButton: TextButton
 local nextCardAction: Action? = nil
 local nextCardKey = "" -- the card's title; the detail is re-tried when it changes
 local detailSuppressed = false -- the detail did not fit above the thumbstick zone
@@ -170,6 +183,10 @@ local goalsPanel: Frame
 local goalsList: Frame
 local goalRows: { GoalRow } = {}
 local goalSignature = ""
+-- LOGBOOK & EXPEDITIONS section (Group C's long loops; shown once the guide is done)
+local longPanel: Frame
+local logbookRow: GoalRow
+local expeditionRow: GoalRow
 
 local compact = false
 local hudMode: HudQuestsMode = "Popup"
@@ -185,10 +202,29 @@ local previousGuideDone: number? = nil
 local handlers: Handlers? = nil
 
 local function runAction(action: Action?)
+	if not action then
+		return
+	end
+	if action.kind == "Quests" then
+		SidebarController.Open()
+		return
+	elseif action.kind == "Logbook" then
+		LogbookPage.Open()
+		return
+	elseif action.kind == "Expedition" then
+		ExpeditionPage.Open()
+		return
+	end
 	local current = handlers
-	if action and current then
+	if current then
 		current.runAction(action)
 	end
+end
+
+-- INVITE: Roblox's invite prompt through SocialController (F2). SocialController looks the HUD
+-- up lazily, so requiring it here makes no cycle.
+local function promptInvite()
+	SocialController.PromptInvite("hud")
 end
 
 -- Actions run from inside the pop-up (guide row, goal rows) close it first, so the panel or
@@ -359,7 +395,7 @@ end
 local function fixedHeight(scale: number): number
 	local used = 0
 	local count = 0
-	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeButton } :: { GuiObject } do
+	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeRow } :: { GuiObject } do
 		if item.Visible then
 			used += item.AbsoluteSize.Y / scale
 			count += 1
@@ -703,8 +739,8 @@ end
 
 -- Next goals (after the guide) -------------------------------------------------------
 
-local function buildGoalRow(index: number): GoalRow
-	local row = rowCard(goalsList, index, C.Brass:Lerp(C.Ink, 0.35))
+local function buildGoalRow(parent: Frame, index: number): GoalRow
+	local row = rowCard(parent, index, C.Brass:Lerp(C.Ink, 0.35))
 	row.Name = "Goal" .. index
 	Kit.Padding(row, 10, T.Space.S)
 	Kit.List(row, Enum.FillDirection.Vertical, T.Space.XS)
@@ -830,7 +866,7 @@ local function renderGoals(snapshot: Types.Snapshot?)
 		end
 		table.clear(goalRows)
 		for index, goal in goals do
-			local row = buildGoalRow(index)
+			local row = buildGoalRow(goalsList, index)
 			local goalAction = goal.action
 			row.button.Activated:Connect(function()
 				-- Rows are rebuilt whenever the goal set changes, so this action stays current.
@@ -844,6 +880,55 @@ local function renderGoals(snapshot: Types.Snapshot?)
 		if row then
 			fillGoalRow(row, goal)
 		end
+	end
+end
+
+-- LOGBOOK & EXPEDITIONS: one row each, opening Group C's pages. Text comes from the snapshot
+-- fields LogbookService / ExpeditionService send (`logbook`, `expeditions`, `prestige.level`)
+-- through the same pure helpers GoalTracker uses. Hidden until the guide is done, like NEXT GOALS.
+local function renderLongLoops(snapshot: Types.Snapshot?)
+	if not longPanel then
+		return
+	end
+	local view = if snapshot then snapshot.logbook else nil
+	longPanel.Visible = snapshot ~= nil and GoalTracker.GuideComplete(snapshot) and view ~= nil
+	if not longPanel.Visible then
+		return
+	end
+
+	-- Logbook: pages filled (count), stamps toward the next page (bar), this week's goals (detail).
+	local stamps = if view and type(view.stamps) == "number" then view.stamps else 0
+	local filled = Logbook.PagesFor(stamps)
+	local count = stamps % Logbook.StampsPerPage
+	local weeklyDone, weeklyTotal = 0, 0
+	local weekly: { Types.QuestView } = if view and type(view.weekly) == "table" then view.weekly else {}
+	for _, goal in weekly do
+		weeklyTotal += 1
+		if goal.done then
+			weeklyDone += 1
+		end
+	end
+	local pageLine = if filled >= Logbook.Pages
+		then `{count} / {Logbook.StampsPerPage} stamps to a bonus page`
+		else `{count} / {Logbook.StampsPerPage} stamps to page {filled + 1}`
+	logbookRow.title.Text = Glossary.Logbook
+	logbookRow.detail.Text = `{pageLine} · weekly goals {weeklyDone}/{weeklyTotal}`
+	logbookRow.percent.Text = `{math.min(filled, Logbook.Pages)}/{Logbook.Pages}`
+	local logbookProgress = count / Logbook.StampsPerPage
+	if logbookRow.frame:GetAttribute("Progress") ~= logbookProgress then
+		logbookRow.frame:SetAttribute("Progress", logbookProgress)
+		logbookRow.bar.set(logbookProgress)
+	end
+
+	-- Expeditions: the open step nearest to done; every open chain finished reads DONE.
+	local step = Expeditions.NextStep(snapshot)
+	expeditionRow.title.Text = Glossary.Expeditions
+	expeditionRow.detail.Text = if step then `{step.title} · {step.detail}` else "Every open expedition is finished."
+	expeditionRow.percent.Text = if step then `{math.floor(step.progress * 100)}%` else "DONE"
+	local expeditionProgress = if step then step.progress else 1
+	if expeditionRow.frame:GetAttribute("Progress") ~= expeditionProgress then
+		expeditionRow.frame:SetAttribute("Progress", expeditionProgress)
+		expeditionRow.bar.set(expeditionProgress)
 	end
 end
 
@@ -874,6 +959,26 @@ local function refreshReset()
 	if snapshot and snapshot.questResetIn then
 		resetLabel.Text = "New quests in " .. Format.Duration(ClientState.Remaining(snapshot.questResetIn))
 	end
+end
+
+-- ROBUX STORE after Learn the Ropes (or once anything was bought), INVITE after the first catch
+-- (Config/Onboarding). Display only; both open Roblox's own prompts.
+local function refreshStoreRow(snapshot: Types.Snapshot?)
+	if not storeRow then
+		return
+	end
+	local store = if snapshot then snapshot.store else nil
+	local ownsSomething = store ~= nil and next(store.ownedKeys) ~= nil
+	local showStore = not Onboarding.StoreButtonAfterGuide or Onboarding.GuideFinished(snapshot) or ownsSomething
+	local catches = if snapshot then snapshot.stats.catches or 0 else 0
+	local showInvite = catches >= Onboarding.InviteAfterCatches
+	storeButton.Visible = showStore
+	inviteButton.Visible = showInvite
+	storeButton.Size = if showInvite
+		then UDim2.new(1, -(INVITE_WIDTH + DESKTOP_COLUMN_GAP), 1, 0)
+		else UDim2.fromScale(1, 1)
+	inviteButton.Size = if showStore then UDim2.new(0, INVITE_WIDTH, 1, 0) else UDim2.fromScale(1, 1)
+	storeRow.Visible = showStore or showInvite
 end
 
 -- Construction ------------------------------------------------------------------------
@@ -1007,13 +1112,23 @@ local function buildColumn()
 	-- (d) The Robux Store, straight under the pinned card where players already look (owner,
 	-- 2026-12-18: it used to be the last row of the Shop list and was hard to find). Robux role:
 	-- paid items only, never Sun.
-	storeButton = Kit.RoleButton({
-		Name = "RobuxStoreButton",
-		Text = "ROBUX STORE",
-		TextSize = CAPTION,
+	storeRow = Kit.Frame({
+		Name = "StoreRow",
+		BackgroundTransparency = 1,
 		Size = UDim2.new(1, -8, 0, DESKTOP_ROW_HEIGHT),
 		LayoutOrder = 4,
+		Visible = false,
 		Parent = column,
+	})
+	Kit.List(storeRow, Enum.FillDirection.Horizontal, DESKTOP_COLUMN_GAP)
+	storeButton = Kit.RoleButton({
+		Name = "RobuxStoreButton",
+		Text = string.upper(Glossary.RobuxStore),
+		TextSize = CAPTION,
+		Size = UDim2.fromScale(1, 1),
+		LayoutOrder = 1,
+		Visible = false,
+		Parent = storeRow,
 	}, "Robux", COMPACT_ROW_HEIGHT)
 	storeButton.Activated:Connect(function()
 		local current = handlers
@@ -1021,6 +1136,17 @@ local function buildColumn()
 			current.openStore()
 		end
 	end)
+	-- Kelp ("go"): it starts something with a friend; never Robux or Sun.
+	inviteButton = Kit.RoleButton({
+		Name = "InviteButton",
+		Text = string.upper(Glossary.Invite),
+		TextSize = CAPTION,
+		Size = UDim2.new(0, INVITE_WIDTH, 1, 0),
+		LayoutOrder = 2,
+		Visible = false,
+		Parent = storeRow,
+	}, "Kelp", COMPACT_ROW_HEIGHT)
+	inviteButton.Activated:Connect(promptInvite)
 
 	-- (e) "Sidebar" variant: the quest sections docked open under the store (non-modal).
 	dockBody = Instance.new("ScrollingFrame")
@@ -1055,11 +1181,13 @@ local function buildColumn()
 			outline.Thickness = ROW_LABEL_STROKE
 		end
 		trophyButton.Size = UDim2.fromOffset(rowHeight, rowHeight)
-		storeButton.Size = UDim2.new(1, -8, 0, rowHeight)
-		storeButton.TextSize = if compact then T.Text.Body else CAPTION
-		local storeOutline = storeButton:FindFirstChild("TextOutline")
-		if storeOutline and storeOutline:IsA("UIStroke") then
-			storeOutline.Thickness = ROW_LABEL_STROKE
+		storeRow.Size = UDim2.new(1, -8, 0, rowHeight)
+		for _, rowButton in { storeButton, inviteButton } do
+			rowButton.TextSize = if compact then T.Text.Body else CAPTION
+			local rowOutline = rowButton:FindFirstChild("TextOutline")
+			if rowOutline and rowOutline:IsA("UIStroke") then
+				rowOutline.Thickness = ROW_LABEL_STROKE
+			end
 		end
 		trophyButton.TextSize = if compact then T.Text.Title else T.Text.Button
 		nextCardButton.Size = UDim2.new(1, 0, 0, if compact then COMPACT_ROW_HEIGHT else DESKTOP_CARD_ACTION)
@@ -1080,7 +1208,7 @@ local function buildColumn()
 	if camera then
 		camera:GetPropertyChangedSignal("ViewportSize"):Connect(layoutColumn)
 	end
-	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeButton } :: { GuiObject } do
+	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeRow } :: { GuiObject } do
 		item:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
 		item:GetPropertyChangedSignal("Visible"):Connect(relayout)
 	end
@@ -1151,6 +1279,23 @@ local function buildSections()
 		LayoutOrder = 3,
 		Parent = content,
 	})
+
+	-- LOGBOOK & EXPEDITIONS: one OPEN row per long loop (Lagoon: they only navigate).
+	local long, longRows = section(sectionsHost, "LongLoops", "LOGBOOK & EXPEDITIONS", 4, C.Brass)
+	longPanel = long
+	longPanel.Visible = false
+	logbookRow = buildGoalRow(longRows, 1)
+	logbookRow.frame.Name = "Logbook"
+	logbookRow.button.Text = "OPEN"
+	logbookRow.button.Activated:Connect(function()
+		runPopupAction({ kind = "Logbook", target = "", label = "OPEN" })
+	end)
+	expeditionRow = buildGoalRow(longRows, 2)
+	expeditionRow.frame.Name = "Expeditions"
+	expeditionRow.button.Text = "OPEN"
+	expeditionRow.button.Activated:Connect(function()
+		runPopupAction({ kind = "Expedition", target = "", label = "OPEN" })
+	end)
 end
 
 local function buildPopup()
@@ -1385,6 +1530,8 @@ function SidebarController.Start()
 		renderQuests(snapshot)
 		renderGoals(snapshot)
 		renderNextCard(snapshot)
+		renderLongLoops(snapshot)
+		refreshStoreRow(snapshot)
 		refreshReset()
 	end)
 	task.spawn(function()

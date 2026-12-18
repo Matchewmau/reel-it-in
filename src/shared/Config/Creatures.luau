@@ -24,7 +24,7 @@ export type Species = {
 	rarity: Rarity,
 	biome: Biome,
 	baseWeight: number, -- kg at 1.0x
-	baseGold: number, -- gold/sec at 1.0x weight, no mutation, no aura
+	baseGold: number, -- gold/sec at 1.0x weight, no mutation, no aura, before the tier's Rarities incomeScale
 	length: number, -- model length in studs at 1.0x (placeholder rigs + swim margins)
 	aura: string?, -- key into PondConfig.Auras (Epic+ only)
 	description: string,
@@ -66,6 +66,20 @@ Creatures.Floor = {
 -- disclosed per species in the catch odds sheet (GetCatchOddsReport -> UI/CatchOdds).
 Creatures.Discovery = {
 	UndiscoveredWeight = 3,
+}
+
+-- F5 Secret bad-luck protection, "the Secret Compass" (retention build plan; Config/Expeditions).
+-- Once a water's Expedition is finished, every validated cast there counts; the cast that would be
+-- cast number CastsPerWater since the last landed Secret is a guaranteed Secret bite (a lost one
+-- keeps the counter, so the next cast is guaranteed again). The plan proposed 2,000 at an assumed
+-- 120-150 casts/h in one water. The guided sim (tools/sim/model.luau: a cast every 22 s, split
+-- over the two starting waters) casts ~82 times an hour in each, so 2,000 would be ~24 h of play
+-- after the chain; 1,000 is ~12 h split, ~6 h focused on one water. Evidence, 30 h runs
+-- (`longhorizon.luau --hours 30 --runs 60`): see research_notes/Build/groupC_long_loops.md and
+-- CLAUDE.md "Secret pity". The median stays luck-driven; the pity cuts the tail.
+Creatures.SecretPity = {
+	CastsPerWater = 1000, -- plan: 2000 (sized for 120-150 casts/h in one water)
+	RequiresExpedition = true, -- the Compass is the Expedition's final reward
 }
 
 -- Weight roll tunables (GDD: 0.5x-4.0x, 0.5% Colossal 5.0x-8.0x).
@@ -1060,11 +1074,30 @@ export type RollFactors = {
 	liveLuck: number, -- LiveConfigService.GetLuckMultiplier
 	pondRarePlusBonus: number, -- pond aura Rare+ bonus (additive)
 	weatherRarePlusBonus: number, -- WeatherService.GetRarePlusBonus (additive)
+	-- F5 Secret bad-luck protection (ExpeditionService.SecretPityReady): true = this cast is the
+	-- guaranteed one, so the whole roll is the Secret tier (see Creatures.SecretPity).
+	secretPityReady: boolean?,
 }
 
 -- The rarity roll context for one cast. The multiplication order is the one the
 -- cast has always used (FishingService), so the floats are identical.
+-- With `secretPityReady` the context floors at Secret (no tilt): GetRarityWeights zeroes every
+-- other tier, so RollRarity returns Secret and GetCatchOddsReport (the GetCatchOdds sheet) shows
+-- Secret 100% for that cast, through the same path as every other roll.
 function Creatures.ComposeRollContext(factors: RollFactors): RarityRollContext
+	if factors.secretPityReady == true then
+		return {
+			luck = factors.rodLuck
+				* (1 + factors.pondLuckBonus + factors.indexLuckBonus)
+				* factors.baitLuck
+				* factors.socialLuck
+				* factors.liveLuck,
+			rarityMultipliers = factors.rarityMultipliers,
+			rarePlusBonus = factors.pondRarePlusBonus + factors.weatherRarePlusBonus,
+			minRarity = "Secret",
+			floorTilt = nil,
+		}
+	end
 	return {
 		luck = factors.rodLuck
 			* (1 + factors.pondLuckBonus + factors.indexLuckBonus)
@@ -1224,7 +1257,7 @@ function Creatures.ModelScale(ratio: number, colossal: boolean?): number
 	return if isColossal then scale * cfg.ColossalScaleBoost else scale
 end
 
--- BaseGold * (RolledWeight / BaseWeight) ^ 1.5 * MutationMultiplier. The mutation term is every
+-- BaseGold * tier incomeScale (Rarities, 2026-12-19) * (RolledWeight / BaseWeight) ^ 1.5 * MutationMultiplier. The mutation term is every
 -- mutation the creature carries, combined by Mutations.CombinedMultiplier (stacking, 2026-12-18;
 -- was the one mutation's GetMultiplier). Saves without `mutations` fall back to `mutation`
 -- through Mutations.ListOf, so they pay exactly what they did.
@@ -1237,6 +1270,7 @@ function Creatures.BaseIncome(creature: CreatureInstance): number
 	end
 	local ratio = creature.weight / species.baseWeight
 	return species.baseGold
+		* Rarities.Info[species.rarity].incomeScale
 		* math.pow(ratio, Creatures.Weight.IncomeExponent)
 		* Mutations.CombinedMultiplier(Mutations.ListOf(creature))
 end

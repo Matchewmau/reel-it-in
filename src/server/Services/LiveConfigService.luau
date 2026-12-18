@@ -179,9 +179,10 @@ function LiveConfigService.GetMutationMultiplier(): number
 end
 
 -- The Gold a one-off grant pays out after the live Gold multiplier. Every activity
--- Gold source goes through this (pond income, offline earnings, sells, auto-sell,
--- quest and daily rewards); Fish Index milestones are a one-time collection reward and
--- deliberately do not. Fire the grant's GameEvent with the returned amount.
+-- Gold source goes through this (pond income, sells, auto-sell, quest and daily rewards);
+-- Fish Index milestones are a one-time collection reward and deliberately do not, and
+-- offline earnings are paid at 1x since the 2026-12-18 audit (an event must not multiply
+-- time spent away). Fire the grant's GameEvent with the returned amount.
 function LiveConfigService.ScaleGold(amount: number): number
 	if amount <= 0 or amount ~= amount then
 		return 0

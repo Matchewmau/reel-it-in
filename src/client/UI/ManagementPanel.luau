@@ -91,7 +91,15 @@ export type Row = {
 	-- Config/Titles id: the card leads with that title's live tag (UI/TitleTag) instead of a
 	-- plain title line (the Fish Index Titles list).
 	titleTag: string?,
+	-- Optional: long explanations behind a DETAILS button (Kit.DetailsButton) under the
+	-- subtitle, opened in the panel's Kit.DetailsSheet. Keeps the card to its short lines.
+	details: RowDetails?,
+	-- Optional: a shorter name for the Backpack's featured card when `title` does not fit at the
+	-- Caption floor (a stacked "Void-Touched Golden Albino Abyssal Angler" lost the species to the
+	-- ellipsis on phones, studio pass 2). The mutation coins and the multiplier pill stay beside it.
+	shortTitle: string?,
 }
+export type RowDetails = { label: string?, title: string, sections: { Kit.DetailsSection } }
 type Rarity = Types.Rarity
 type Card = { frame: Frame, row: Row, subtitleLabel: TextLabel? }
 type FishSlot = {
@@ -166,6 +174,7 @@ export type View = {
 	cards: { Card },
 	-- Phase 2.1 Mutation Index section (Index tab only)
 	indexSection: Frame?,
+	detailsSheet: Kit.DetailsSheet?, -- shared "how it works" sheet over the panel (made on first use)
 	indexSignature: string,
 	indexSelected: string?,
 }
@@ -1212,6 +1221,7 @@ function ManagementPanel.Create(gui: ScreenGui, close: () -> ()): View
 		tab = "",
 		cards = {},
 		indexSection = nil,
+		detailsSheet = nil,
 		indexSignature = "",
 		indexSelected = nil,
 	}
@@ -1447,6 +1457,8 @@ local function sameStructure(a: Row, b: Row): boolean
 		or a.contextNote ~= b.contextNote
 		or a.contextColor ~= b.contextColor
 		or a.titleTag ~= b.titleTag
+		or (a.details == nil) ~= (b.details == nil)
+		or (a.details and a.details.label) ~= (b.details and b.details.label)
 	then
 		return false
 	end
@@ -2007,6 +2019,18 @@ local function makeCard(view: View, row: Row, index: number): Card
 	if row.subtitle then
 		card.subtitleLabel = line(copy, row.subtitle, subtitleColor, CAPTION, 4, Kit.FontBody, nil)
 	end
+	local rowDetails = row.details
+	if rowDetails then
+		local detailsButton = Kit.DetailsButton({ LayoutOrder = 5, Parent = copy }, rowDetails.label)
+		detailsButton.Activated:Connect(function()
+			-- Read the card's current row: a refresh can swap in new figures without a rebuild.
+			local current = card.row.details or rowDetails
+			local existing = view.detailsSheet
+			local sheet: Kit.DetailsSheet = if existing then existing else Kit.DetailsSheet(view.root)
+			view.detailsSheet = sheet
+			sheet.Open(current.title, current.sections)
+		end)
+	end
 
 	if #actions > 0 then
 		local buttons = Kit.Frame({ Name = "Buttons", BackgroundTransparency = 1, LayoutOrder = 2, Parent = content })
@@ -2162,6 +2186,15 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 	})
 	fitText(nameLabel, if compact then 18 else 21)
 	Kit.TextStroke(nameLabel, dark, 1.6)
+	local shortTitle = selectedRow.shortTitle
+	if shortTitle and shortTitle ~= selectedRow.title then
+		-- TextFits is known once the label has been laid out at its final width.
+		task.delay(0, function()
+			if nameLabel.Parent and not nameLabel.TextFits then
+				nameLabel.Text = shortTitle
+			end
+		end)
+	end
 
 	if rarity or selectedRow.quality or (selectedRow.pills and #selectedRow.pills > 0) then
 		pillsStrip(details, selectedRow.quality, ink, selectedRow.pills, 2, rarity, rowMutations(selectedRow))
@@ -2845,7 +2878,7 @@ local function speciesIcon(parent: Instance, entry: IndexEntry, size: number, or
 			Kit.Label({
 				Text = "?",
 				Font = Kit.FontHeavy,
-				TextSize = math.max(CAPTION - 2, math.floor(side * 0.72)),
+				TextSize = math.max(CAPTION, math.floor(side * 0.72)), -- CAPTION - 2 drew 10 pt on phones
 				TextColor3 = paper,
 				TextXAlignment = Enum.TextXAlignment.Center,
 				TextWrapped = false,
@@ -3230,30 +3263,51 @@ renderMutationIndex = function(view: View, data: IndexData, force: boolean)
 		Kit.FontBody,
 		nil
 	)
+	-- Two short lines up front; the tier table, the Luck split and the next title's goal
+	-- moved behind HOW IT WORKS (they ran to five caption lines, one 119 characters).
 	local total = math.min(grid.gridLuck + grid.milestoneLuck, grid.luckCap)
-	local luckParts = `tiers +{Format.Percent(grid.gridLuck)}, milestones +{Format.Percent(grid.milestoneLuck)}`
-	line(section, `Permanent Luck +{Format.Percent(total)} ({luckParts})`, C.KelpDark, CAPTION, 3, Kit.Font, nil)
-	local titleText = `Title: {grid.title or "none yet"}`
-	if grid.nextTitle then
-		local goalText = `{grid.nextTitleDescription or ""}, {grid.nextTitleProgress}/{grid.nextTitleGoal}`
-		titleText ..= ` · Next: {grid.nextTitle} ({goalText})`
-	end
-	line(section, titleText, paperText, CAPTION, 4, Kit.Font, nil)
+	line(section, `Permanent Luck +{Format.Percent(total)}`, C.KelpDark, CAPTION, 3, Kit.Font, nil)
+	line(section, `Title: {grid.title or "none yet"}`, paperText, CAPTION, 4, Kit.Font, nil)
 
-	local tierParts: { string } = {}
+	local tierLines: { string } = {}
 	for _, tier in MutationIndex.Tiers do
-		table.insert(tierParts, `{tier.name} {tier.cells} variants +{Format.Percent(MutationIndex.TierLuck(tier))}`)
+		table.insert(
+			tierLines,
+			`{tier.name}: {tier.cells} variants, +{Format.Percent(MutationIndex.TierLuck(tier))} Luck`
+		)
 	end
-	local hint = if compact then "Pick a species below." else "Tap a species for its conditions."
-	line(
-		section,
-		`Per species: {table.concat(tierParts, " · ")} Luck. {hint}`,
-		paperSubText,
-		CAPTION,
-		5,
-		Kit.FontBody,
-		nil
-	)
+	local luckLines = {
+		`From tiers: +{Format.Percent(grid.gridLuck)}`,
+		`From milestones: +{Format.Percent(grid.milestoneLuck)}`,
+		`All Index Luck stops at +{Format.Percent(grid.luckCap)}.`,
+	}
+	local titleLines = { `Now: {grid.title or "none yet"}` }
+	if grid.nextTitle then
+		table.insert(
+			titleLines,
+			`Next: {grid.nextTitle} ({grid.nextTitleDescription or ""}, {grid.nextTitleProgress}/{grid.nextTitleGoal})`
+		)
+	end
+	local sections: { Kit.DetailsSection } = {
+		{ heading = "Each species", lines = tierLines },
+		{ heading = "Your Luck", lines = luckLines },
+		{ heading = "Titles", lines = titleLines },
+		{
+			lines = {
+				"Every mutation you catch on a species fills one of its cells.",
+				if compact
+					then "Pick a species below to see how to get each one."
+					else "Tap a species for its conditions.",
+			},
+		},
+	}
+	local detailsButton = Kit.DetailsButton({ LayoutOrder = 5, Parent = section }, "HOW IT WORKS")
+	detailsButton.Activated:Connect(function()
+		local existing = view.detailsSheet
+		local sheet: Kit.DetailsSheet = if existing then existing else Kit.DetailsSheet(view.root)
+		view.detailsSheet = sheet
+		sheet.Open("Mutation Index", sections)
+	end)
 
 	if compact then
 		local picker = Instance.new("ScrollingFrame")

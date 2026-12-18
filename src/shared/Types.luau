@@ -28,6 +28,10 @@ export type CreatureInstance = {
 	-- locked, earns nothing and can't be placed or sold (it would otherwise carry a run's
 	-- income into the next one: tools/sim/prestige.luau). Show Off still works.
 	keepsake: boolean?,
+	-- Given by an admin or QA command (DevService GrantCreature), not caught. Its sales and pond
+	-- income still pay Gold but never count as earned: no Gold Earned board, no Tide Pearls
+	-- (2026-12-18 audit, P1-4; DataService.AddGold's countsAsEarned).
+	granted: boolean?,
 }
 
 export type RodState = {
@@ -196,6 +200,9 @@ export type ReferralState = {
 	inviteeRewarded: boolean, -- this account's one-time invitee reward was paid
 	inviterRewards: number, -- referral rewards collected as an inviter (capped, Social.Referral)
 	credited: { [string]: boolean }, -- invitee UserIds (as strings) already paid out to this inviter
+	-- the inviter's credit for this account was queued in the pending mailbox (or the inviter was
+	-- capped); set only after that DataStore write succeeds, so a failure is retried (audit P1-4)
+	inviterCredited: boolean,
 }
 
 -- Phase 2.5: Experience Notifications opt-in state (NotificationService).
@@ -228,6 +235,7 @@ export type PrestigeView = {
 	canReset: boolean, -- the requirement is met (the server re-checks on the request)
 	requirement: string, -- plain-words requirement
 	nextPearlAt: number, -- lifetimeSinceReset at which `pending` goes up by one
+	challenge: ChallengeState?, -- F6 Challenge Tide of the current run (ruleId "" = none)
 }
 
 -- Phase 3.3: cosmetic choices. The rod skin is only worn while the player is
@@ -253,6 +261,64 @@ export type LastOfflineState = {
 	doubled: boolean,
 }
 
+-- Retention build (2026-12-19, research_notes "Reel It In retention build plan" section 2).
+-- Step 0 lands these shapes with neutral defaults; each feature group fills its own service.
+
+-- F1 (Group A): social prompts the player answered (SocialAction remote). Never rewarded.
+export type PromptState = {
+	favoriteAskedAt: number, -- os.time() the favorite card was answered; 0 = never asked
+	favoriteResult: string, -- last favorite answer ("" = none): card answer, then Roblox's prompt result
+	shareCount: number, -- captures shared (ShareResult "Shared"), lifetime
+}
+
+-- F3 (Group C): Angler's Logbook, a free weekly goal board on a 4-week season.
+export type LogbookState = {
+	season: number, -- season number the stamps belong to (0 = none yet)
+	stamps: number, -- stamps earned this season
+	pagesClaimed: number, -- pages already paid out this season
+	week: number, -- week number the `weekly` goals were rolled for (0 = none yet)
+	weekly: { QuestProgress }, -- this week's goals
+	-- Season cosmetic pieces earned on Logbook pages (Config/Logbook Cosmetics ids), kept across
+	-- seasons. Group C, optional so Step 0 saves load; LogbookService repairs it on load.
+	cosmetics: { [string]: boolean }?,
+	-- Worn gear style per kind (Config/GearStyles: "Bobber" | "Line" | "PondTrim" -> style id);
+	-- missing = the default look. Optional (integration 2026-12-19); LogbookService repairs it.
+	equipped: { [string]: string }?,
+}
+
+-- What the owning client receives as `snapshot.logbook`. DataService sends the state with an
+-- empty `weekly`; LogbookService (Group C) replaces it with the full view.
+export type LogbookView = {
+	season: number,
+	seasonEndsAt: number?, -- os.time() the season ends
+	week: number,
+	weekEndsAt: number?, -- os.time() the week's goals reroll
+	stamps: number,
+	pagesClaimed: number,
+	weekly: { QuestView },
+	cosmetics: { string }?, -- owned season cosmetic ids, sorted (Group C)
+	equipped: { [string]: string }?, -- worn gear style per kind (Config/GearStyles)
+}
+
+-- F5 (Group C): one Expedition chain's progress.
+export type ExpeditionProgress = {
+	step: number, -- the step being worked on (1-based); past the last step = finished
+	progress: number, -- progress on that step
+}
+export type ExpeditionState = { [string]: ExpeditionProgress } -- chainId -> progress
+
+-- F5 (Group C): Secret bad-luck protection, validated casts per water since the last Secret bite.
+export type SecretPityState = { [Biome]: number }
+
+-- F6 (Group C): the Challenge Tide rule the current run is under.
+export type ChallengeState = {
+	ruleId: string, -- Prestige.ChallengeTides rule id; "" = no challenge
+	startedAt: number, -- os.time() the rule was chosen; 0 = none
+}
+
+-- What a Challenge Tide rule can refuse (PrestigeService.ChallengeAllows): a bait, a rod or a water.
+export type ChallengeKind = "Bait" | "Rod" | "Biome"
+
 -- What the Store needs from the snapshot (MonetizationService). Prices and items
 -- come from the GetStore remote; this is the small, frequently-changing part.
 export type StoreView = {
@@ -270,6 +336,9 @@ export type Profile = {
 	version: number,
 	gold: number,
 	slotsUnlocked: number,
+	-- PondConfig.SlotLadderVersion the slot count was written for (nil = the 3-to-8 ladder; DataService
+	-- migrates it, 2026-12-19)
+	slotLadder: number?,
 	creatures: { [string]: CreatureInstance },
 	pond: { [string]: string },
 	nextUid: number,
@@ -277,7 +346,11 @@ export type Profile = {
 	equippedRod: string,
 	baits: { [string]: number },
 	equippedBait: string,
-	pity: { rod: number, bait: number }, -- bait = crates since the last Epic-or-better bait
+	-- rod / rodLegendary / rodMythic = Gold rod pulls (free pulls too) since the last Epic+ /
+	-- Legendary+ / Mythic (Rods.PityTiers, 2026-12-19); robuxRod = Robux shrine pulls since the last
+	-- Epic+, its own counter so the two never share pity (audit P0-4); bait = crates since the last
+	-- Epic-or-better bait
+	pity: { rod: number, rodLegendary: number, rodMythic: number, bait: number, robuxRod: number },
 	-- Rod pulls paid for with Gold; prices the next pull (Rods.GetPullCost). Free and
 	-- Robux pulls don't count.
 	rodPullsBought: number,
@@ -311,6 +384,12 @@ export type Profile = {
 	-- throttle on the chase baits.
 	merchant: MerchantState,
 	crate: CrateState,
+	-- Retention build (2026-12-19); reconciled field by field in DataService
+	prompts: PromptState, -- F1
+	logbook: LogbookState, -- F3
+	expeditions: ExpeditionState, -- F5
+	secretPity: SecretPityState, -- F5
+	challenge: ChallengeState, -- F6 (sent to the client as snapshot.prestige.challenge)
 }
 
 -- What the owning client receives over StateSync (profile + derived values).
@@ -323,7 +402,7 @@ export type Snapshot = {
 	equippedRod: string,
 	baits: { [string]: number },
 	equippedBait: string,
-	pity: { rod: number, bait: number },
+	pity: { rod: number, rodLegendary: number?, rodMythic: number?, bait: number, robuxRod: number? },
 	crate: CrateState, -- crate stock left this rotation: Baits.Crate.StockPerRotation - opened
 	rodPullsBought: number, -- price the shop shows: Rods.GetPullCost / Rods.GetMultiCost of this
 	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },
@@ -349,6 +428,11 @@ export type Snapshot = {
 	prestige: PrestigeView?,
 	-- Added by MonetizationService (Phase 3.3)
 	store: StoreView?,
+	-- Retention build (2026-12-19): sent by DataService; nil only from an older server
+	prompts: PromptState?, -- F1
+	logbook: LogbookView?, -- F3 (LogbookService replaces DataService's state-only view)
+	expeditions: ExpeditionState?, -- F5
+	secretPity: SecretPityState?, -- F5
 }
 
 -- All-time leaderboards (LeaderboardService). `value` is in display units:

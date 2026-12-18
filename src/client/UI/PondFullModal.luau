@@ -94,6 +94,8 @@ function PondFullModal.Create(parentGui: ScreenGui, actions: Actions): Handle
 		local button = Kit.RoleButton({
 			Name = name,
 			Text = text,
+			-- Kit.RoleButton's default (14) drew 10 pt on phones (studio pass 2).
+			TextSize = T.Text.Button,
 			Size = UDim2.new(1, 0, 0, buttonHeight),
 			LayoutOrder = order,
 			ZIndex = 63,
@@ -111,7 +113,7 @@ function PondFullModal.Create(parentGui: ScreenGui, actions: Actions): Handle
 				child:Destroy()
 			end
 		end
-		detail.Text = `All {snapshot.maxSlots} pond slots are taken. Make room for your catch:`
+		detail.Text = `All {snapshot.maxSlots} pond slots are taken. Make room:`
 
 		local order = 0
 		local nextSlot = snapshot.slotsUnlocked + 1
@@ -119,9 +121,11 @@ function PondFullModal.Create(parentGui: ScreenGui, actions: Actions): Handle
 		if nextSlot <= PondConfig.MaxGoldSlots and nextCost then
 			order += 1
 			local short = math.max(0, nextCost - snapshot.gold)
+			-- Compact figures (studio pass 2): "Unlock slot 9: 38,000,000 Gold (37,412,880 to go)"
+			-- clipped on a phone-width button; the Pond tab keeps the exact price.
 			local text = if short > 0
-				then `Unlock slot {nextSlot}: {Format.Number(nextCost)} Gold ({Format.Number(short)} to go)`
-				else `Unlock slot {nextSlot}: {Format.Number(nextCost)} Gold`
+				then `Slot {nextSlot}: {Format.Compact(nextCost)} Gold ({Format.Compact(short)} to go)`
+				else `Unlock slot {nextSlot}: {Format.Compact(nextCost)} Gold`
 			addOption("UnlockSlot", text, if short > 0 then "Disabled" else "Sun", order, actions.unlockSlot)
 		end
 
@@ -134,7 +138,7 @@ function PondFullModal.Create(parentGui: ScreenGui, actions: Actions): Handle
 				local key = item.key
 				addOption(
 					`Pass_{key}`,
-					`{item.name}: +{slots} slots, {Format.Number(price)} Robux`,
+					`{item.name}: +{slots} slots · {Format.Number(price)} Robux`,
 					"Robux",
 					order,
 					function()
@@ -145,7 +149,7 @@ function PondFullModal.Create(parentGui: ScreenGui, actions: Actions): Handle
 		end
 
 		order += 1
-		addOption("ManagePond", "Swap a fish out (My Pond)", "Lagoon", order, actions.managePond)
+		addOption("ManagePond", "Swap a fish out", "Lagoon", order, actions.managePond)
 	end
 
 	return {

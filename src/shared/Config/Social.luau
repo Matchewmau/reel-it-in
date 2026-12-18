@@ -140,7 +140,8 @@ Social.Notifications = {
 			route = "pond",
 			text = "Your pond's 2-hour vault is full: {gold} Gold is ready at your pond.",
 		},
-		-- Payload ready; no trigger yet (needs a friend-best lookup, see the Phase 2.5 report).
+		-- Triggered by LeaderboardService on a new personal best (Social.FriendRecord, F1). The
+		-- route sends the friend to the river; {userId-friend} is the catcher (Roblox renders it).
 		FriendRecord = {
 			messageId = "",
 			category = "FriendRecord",
@@ -148,6 +149,95 @@ Social.Notifications = {
 			text = "{userId-friend} just landed a {weight} catch, beating your best. Time for a rematch?",
 		},
 	} :: { [string]: MessageDef },
+}
+
+-- F1 social prompts (retention build Step 0, 2026-12-19): what the SocialAction remote accepts
+-- (NotificationService). The client reports a card it showed or Roblox's answer to a prompt;
+-- the server validates it against this table, records profile.prompts and fires GameEvents
+-- "SocialAction" for analytics. Nothing is ever rewarded. Group A owns these values.
+Social.Actions = {
+	RateLimitSeconds = 1, -- per player; every prompt is one tap, so 1/s is never reached by hand
+	MaxContextLength = 32, -- `context` names where the prompt opened ("hud", "storm", "shoal", ...)
+	-- kind -> the results it may report
+	Kinds = {
+		InvitePrompt = { Shown = true, Opened = true, Unavailable = true }, -- invite card / Roblox prompt
+		InviteClosed = { Sent = true, Closed = true }, -- GameInvitePromptClosed (any recipients = Sent)
+		-- The favorite card's answer: once per account (Yes then opens Roblox's prompt).
+		FavoriteAsk = { Yes = true, NotNow = true },
+		-- Roblox's favorite prompt result; only after FavoriteAsk "Yes", once.
+		FavoriteResult = { Favorited = true, NotFavorited = true, Failed = true },
+		ShareResult = { Shared = true, Closed = true, Failed = true }, -- capture share prompt
+	} :: { [string]: { [string]: boolean } },
+}
+
+-- F1 social hooks (retention build plan, Group A, 2026-12-19) -----------------------------------
+-- Every Roblox prompt below opens only on the player's own tap, or is asked once; none repeats.
+-- Nothing rewards inviting, favoriting or sharing (plan section 3): the referral rewards stay on
+-- the invitee's catches (Social.Referral). Every card and answer is reported through the
+-- SocialAction remote (Social.Actions) for analytics only.
+
+-- Invite to my pond: Roblox's invite prompt (SocialService:PromptGameInvite with
+-- ExperienceInviteOptions). A friend who accepts joins with launchData "rii1:visit:<inviterId>"
+-- and is walked to the inviter's pond if the inviter is in that server (Social.ParseVisitUserId,
+-- NotificationService routeFromLaunchData); otherwise they simply start at their own pond.
+-- Context cards (a card with an Invite button; Roblox's prompt opens only on its tap) appear at
+-- two co-play moments: 1-2 anglers in a zone while a storm summon is possible, and a running
+-- shoal the player is fishing alone. Never in the first 5 minutes (the bounce window), at most
+-- one per 20 minutes and three per session.
+Social.Invite = {
+	Enabled = true,
+	PromptMessage = "Come fish at my pond!", -- player-facing; no reward promise
+	InviteMessageId = "", -- Creator Hub invite message id; "" = Roblox's default text
+	LaunchRoute = "visit", -- rii1:visit:<inviterUserId>
+	ContextCards = true, -- kill switch for the two context cards (the INVITE buttons stay)
+	ContextCooldownSeconds = 20 * 60, -- one context card per 20 min
+	MaxContextCardsPerSession = 3,
+	ContextMinSessionSeconds = 5 * 60, -- never in the first 5 min (bounce window)
+	ContextCardSeconds = 12, -- the card dismisses itself (no answer is recorded as a decline)
+	-- Seconds the player must have been fishing alone in the running shoal before its card.
+	ShoalAloneSeconds = 20,
+}
+
+-- One favorite ask per account, after the guide's final step and 10 minutes of play in the
+-- session (the onboarding's "moment of joy"). "Not now", or letting the card time out, is final:
+-- profile.prompts.favoriteAskedAt is set either way. Uses AvatarEditorService:PromptSetFavorite
+-- with the PlaceId as an Asset: a community practice, not a documented Roblox use, hence the
+-- kill switch.
+Social.Favorite = {
+	Enabled = true, -- kill switch
+	Trigger = "GuideComplete",
+	MinPlaySeconds = 10 * 60, -- seconds in this session before the card may appear
+	AskOncePerAccount = true, -- persisted in profile.prompts (SocialAction FavoriteAsk)
+	CardSeconds = 20, -- the card dismisses itself; that counts as "Not now"
+}
+
+-- SHARE on the catch card for Mythic and Secret catches and every Colossal (about 1.8% of
+-- catches, Social.RideAlong comment), so captures stay worth watching. CaptureService takes a
+-- screenshot with the card on it and opens Roblox's share prompt; a joiner routes to the
+-- sharer's pond (same visit route). Captures are 13+ and can be turned off by the player:
+-- Roblox handles both, and a capture call that fails hides the button for the session.
+local SHARE_MIN_RARITY: Types.Rarity = "Mythic" -- read through Social.GetShareMinRarity (union typing)
+Social.Share = {
+	Enabled = true,
+	MinRarity = SHARE_MIN_RARITY, -- Secret is above Mythic, so it is included
+	OnColossal = true,
+	OnSecret = true,
+	OnTitleClaim = true, -- SocialController.ShareCapture("title") for a title / Index claim
+	MaxPerSession = 5, -- the button just hides after this
+}
+
+function Social.GetShareMinRarity(): Types.Rarity
+	return SHARE_MIN_RARITY
+end
+
+-- FriendRecord notification trigger (LeaderboardService): a new personal-best catch that beats
+-- a friend's best by at least MinBeatKg notifies up to MaxFriendsNotifiedPerCatch of them (the
+-- closest records first), never a friend in the same server. Sending is still gated by
+-- Social.Notifications.SendEnabled and the one-per-day log; with sending off no lookup runs.
+Social.FriendRecord = {
+	MaxFriendsNotifiedPerCatch = 3,
+	MinBeatKg = 1,
+	CooldownSeconds = 10 * 60, -- per catcher: bounds the friends lookup + BatchGetAsync calls
 }
 
 -- launchData routes: "<prefix>:pond", "<prefix>:zone:<Biome>" (Freshwater, Saltwater, Thermal).
@@ -181,6 +271,25 @@ function Social.ParseLaunchData(launchData: any): string?
 		return ZONE_ROUTES[zone]
 	end
 	return nil
+end
+
+-- "<prefix>:visit:<userId>" (Social.Invite.LaunchRoute; invites and shared captures): the
+-- inviter's UserId, or nil for anything else (ParseLaunchData returns nil for this route).
+function Social.BuildVisitLaunchData(userId: number): string
+	return Social.BuildLaunchData(`{Social.Invite.LaunchRoute}:{math.floor(userId)}`)
+end
+
+function Social.ParseVisitUserId(launchData: any): number?
+	if type(launchData) ~= "string" or #launchData > 200 then
+		return nil
+	end
+	local prefix = `{Social.Notifications.LaunchPrefix}:{Social.Invite.LaunchRoute}:`
+	if string.sub(launchData, 1, #prefix) ~= prefix then
+		return nil
+	end
+	local digits = string.match(string.sub(launchData, #prefix + 1), "^(%d+)$")
+	local userId = if digits and #digits <= 19 then tonumber(digits) else nil
+	return if userId and userId > 0 then userId else nil
 end
 
 return Social

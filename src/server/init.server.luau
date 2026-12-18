@@ -19,12 +19,15 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	require(Services.WeatherService),
 	require(Services.PondService),
 	require(Services.IndexService),
+	require(Services.ShoalService), -- F4 Shoal Runs (retention build; FishingService bite-delay hook)
+	require(Services.ExpeditionService), -- F5 Expeditions (retention build; FishingService Secret pity hook)
 	require(Services.FishingService),
 	require(Services.PrestigeService), -- Phase 3.1 Tide Reset
 	require(Services.GachaService),
 	require(Services.MonetizationService), -- after Pond/Gacha: owns ProcessReceipt and passes
 	require(Services.TravelService),
 	require(Services.QuestService),
+	require(Services.LogbookService), -- F3 Angler's Logbook (retention build; stamps from QuestReward)
 	require(Services.DailyRewardService),
 	require(Services.BestCatchService),
 	require(Services.LeaderboardService),

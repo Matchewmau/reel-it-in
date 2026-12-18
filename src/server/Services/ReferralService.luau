@@ -6,13 +6,21 @@
 --      the invitee's profile only for a brand-new account (no catches yet), never for
 --      yourself, and never over an earlier referral.
 --   2. The invitee's FIRST catch (GameEvents "Catch") pays the invitee once
---      (profile.referral.inviteeRewarded) and credits the inviter.
---   3. The inviter may be offline or on another server, and their profile is session-
+--      (profile.referral.inviteeRewarded).
+--   3. The inviter is credited once the invitee has landed ServerGuards.Referral.
+--      InviterCreditCatches fish (anti alt-farming, audit P1-4; the reasoning is in that
+--      config). `profile.referral.inviterCredited` is set only after the credit is safely
+--      in the mailbox below; a failed write is retried (next catch after a back-off, or the
+--      next join), and the mailbox de-duplicates, so a credit is never lost or doubled.
+--   4. The inviter may be offline or on another server, and their profile is session-
 --      locked, so the credit goes to a DataStore of pending rewards keyed by the inviter
 --      (Social.Referral.PendingStoreName). The inviter's server collects it when their
 --      profile loads, or straight away when MessagingService says one is waiting.
---      `profile.referral.credited` stops an invitee ever paying the same inviter twice,
---      and `inviterRewards` caps lifetime payouts (anti alt-farming, per the docs).
+--      Collecting is read -> pay -> save the profile -> remove only the entries handled:
+--      an entry leaves the mailbox only after the payout that marks it is on disk, and
+--      `profile.referral.credited` makes a re-read entry pay nothing, so an inviter who
+--      leaves (or a server that dies) mid-claim loses nothing. `inviterRewards` caps
+--      lifetime payouts (anti alt-farming, per the docs).
 --
 -- Never per invite sent, never for Robux. In Studio (DataService in-memory mode) pending
 -- rewards live in memory, so tests never write real data. To test in Studio, set the
@@ -30,6 +38,7 @@ local Types = require(Shared.Types)
 local Net = require(Shared.Net)
 local Baits = require(Shared.Config.Baits)
 local Social = require(Shared.Config.Social)
+local ServerGuards = require(Shared.Config.ServerGuards)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -43,11 +52,14 @@ local ReferralService = {}
 local MAX_BAIT_STACK = 9999
 local STORE_ATTEMPTS = 3
 local STUDIO_REFERRER_ATTRIBUTE = "StudioReferredBy"
+local NAME_CACHE_MAX = 200 -- display-name cache bound; it is cleared past this (refills on demand)
 
 local pendingStore: DataStore? = nil
 local memoryPending: { [number]: Pending } = {} -- Studio / no-DataStore fallback
 local claiming: { [Player]: boolean } = {}
 local claimAgain: { [Player]: boolean } = {}
+local crediting: { [Player]: boolean } = {} -- an inviter credit write is in flight
+local creditRetryAt: { [Player]: number } = {} -- os.clock() before which a failed credit is not retried
 local inviterNames: { [number]: string } = {}
 
 local function retry(fn: () -> ()): (boolean, any)
@@ -138,38 +150,75 @@ local function payInviter(inviter: Player, profile: Profile, inviteeId: number)
 		baitId = if gaveBait then bait.id else nil,
 		baitAmount = if gaveBait then bait.amount else nil,
 		name = nameFor(inviteeId),
+		-- Paid at this many invitee catches now, not the first (client copy can say so).
+		inviteeCatches = ServerGuards.Referral.InviterCreditCatches,
 	})
 end
 
--- Takes every pending credit for this inviter and pays it out.
-local function takePending(inviterId: number): Pending?
+-- Reads this inviter's pending credits without removing them. (false, nil) = the read failed.
+local function readPending(inviterId: number): (boolean, Pending?)
 	local store = pendingStore
 	if not store then
 		local entries = memoryPending[inviterId]
-		memoryPending[inviterId] = nil
-		return entries
+		return true, if entries then table.clone(entries) else nil
 	end
-	local taken: Pending? = nil
+	local found: Pending? = nil
 	local ok, err = retry(function()
-		taken = nil
+		found = nil
 		store:UpdateAsync(
 			tostring(inviterId),
 			(
 					function(old: any): any
-						if type(old) ~= "table" or next(old) == nil then
-							return nil -- nothing waiting: cancel the write
+						if type(old) == "table" and next(old) ~= nil then
+							found = old
 						end
-						taken = old
-						return {}
+						return nil -- read only: cancel the write
 					end
 				) :: any
 		)
 	end)
 	if not ok then
 		warn(`[ReferralService] Could not read pending rewards for {inviterId}: {err}`)
-		return nil
+		return false, nil
 	end
-	return taken
+	return true, found
+end
+
+-- Removes exactly `keys` from the inviter's mailbox (entries added meanwhile stay).
+local function removePending(inviterId: number, keys: { string })
+	local store = pendingStore
+	if not store then
+		local entries = memoryPending[inviterId]
+		if entries then
+			for _, key in keys do
+				entries[key] = nil
+			end
+			if next(entries) == nil then
+				memoryPending[inviterId] = nil
+			end
+		end
+		return
+	end
+	local ok, err = retry(function()
+		store:UpdateAsync(
+			tostring(inviterId),
+			(
+					function(old: any): any
+						if type(old) ~= "table" then
+							return nil
+						end
+						for _, key in keys do
+							old[key] = nil
+						end
+						return old
+					end
+				) :: any
+		)
+	end)
+	if not ok then
+		-- Harmless: the entries are already marked in `credited`, so the next read pays nothing.
+		warn(`[ReferralService] Could not clear paid rewards for {inviterId}: {err}`)
+	end
 end
 
 local function claimPending(player: Player)
@@ -180,22 +229,30 @@ local function claimPending(player: Player)
 	claiming[player] = true
 	repeat
 		claimAgain[player] = nil
-		local entries = takePending(player.UserId)
+		local ok, entries = readPending(player.UserId)
 		local profile = DataService.Get(player)
-		if entries and profile and player:IsDescendantOf(Players) then
+		if ok and entries and profile and player:IsDescendantOf(Players) then
+			local handled: { string } = {}
 			for key in entries do
 				local inviteeId = tonumber(key)
 				if inviteeId and inviteeId > 0 then
-					payInviter(player, profile, inviteeId)
+					payInviter(player, profile, inviteeId) -- pays nothing if already credited or capped
 				end
+				table.insert(handled, key)
+			end
+			-- The payouts (and their `credited` marks) go to disk before the entries leave the
+			-- mailbox. A failed save keeps them queued: the next claim finds them marked.
+			if #handled > 0 and DataService.SaveNow(player) then
+				removePending(player.UserId, handled)
 			end
 		end
 	until not claimAgain[player]
 	claiming[player] = nil
 end
 
--- Records a credit for `inviterId` and gets it to them as soon as possible.
-local function creditInviter(inviterId: number, inviteeId: number)
+-- Records a credit for `inviterId` and gets it to them as soon as possible. Returns true once
+-- the credit is safely queued (or already was, or the inviter's mailbox is full: capped).
+local function creditInviter(inviterId: number, inviteeId: number): boolean
 	local store = pendingStore
 	local key = tostring(inviteeId)
 	if store then
@@ -223,7 +280,7 @@ local function creditInviter(inviterId: number, inviteeId: number)
 		end)
 		if not ok then
 			warn(`[ReferralService] Could not credit inviter {inviterId}: {err}`)
-			return
+			return false
 		end
 	else
 		local entries = memoryPending[inviterId] or {}
@@ -233,12 +290,13 @@ local function creditInviter(inviterId: number, inviteeId: number)
 
 	local inviter = Players:GetPlayerByUserId(inviterId)
 	if inviter and DataService.Get(inviter) then
-		claimPending(inviter)
+		task.spawn(claimPending, inviter)
 	elseif store then
 		pcall(function()
 			MessagingService:PublishAsync(Social.Referral.MessagingTopic, inviterId)
 		end)
 	end
+	return true
 end
 
 -- Invitee side --------------------------------------------------------------------------
@@ -272,7 +330,34 @@ local function payInvitee(player: Player, profile: Profile)
 			baitAmount = if gaveBait then bait.amount else nil,
 			name = nameFor(inviterId),
 		})
-		creditInviter(inviterId, player.UserId)
+	end)
+end
+
+-- Queues the inviter's credit once the invitee has played enough (ServerGuards.Referral).
+-- `inviterCredited` is set only after the mailbox write succeeded; a failure backs off and
+-- is retried on a later catch or the next join.
+local function tryCreditInviter(player: Player, profile: Profile)
+	local referral = profile.referral
+	if referral.referredBy == 0 or referral.inviterCredited or crediting[player] then
+		return
+	end
+	local gate = ServerGuards.Referral
+	if profile.stats.catches < gate.InviterCreditCatches or os.clock() < (creditRetryAt[player] or 0) then
+		return
+	end
+	crediting[player] = true
+	local inviterId = referral.referredBy
+	task.spawn(function()
+		local ok = creditInviter(inviterId, player.UserId)
+		crediting[player] = nil
+		if ok then
+			-- If the player left meanwhile this lands on a released profile and is not saved;
+			-- the next session credits again and the mailbox / `credited` de-duplicate it.
+			referral.inviterCredited = true
+			DataService.MarkDirty(player)
+		else
+			creditRetryAt[player] = os.clock() + gate.CreditRetrySeconds
+		end
 	end)
 end
 
@@ -295,9 +380,12 @@ local function onProfileLoaded(player: Player, profile: Profile)
 				role = "Welcome",
 				name = nameFor(referral.referredBy),
 				gold = Social.Referral.InviteeGold,
+				-- The inviter's reward waits for this many catches (client copy can say so).
+				inviterCatches = ServerGuards.Referral.InviterCreditCatches,
 			})
 		end)
 	end
+	tryCreditInviter(player, profile) -- a credit that failed in an earlier session
 	task.spawn(claimPending, player)
 end
 
@@ -310,6 +398,7 @@ function ReferralService.Init()
 		local profile = DataService.Get(player)
 		if profile and profile.stats.catches >= 1 then
 			payInvitee(player, profile)
+			tryCreditInviter(player, profile)
 		end
 	end)
 end
@@ -347,6 +436,17 @@ function ReferralService.Start()
 	Players.PlayerRemoving:Connect(function(player: Player)
 		claiming[player] = nil
 		claimAgain[player] = nil
+		crediting[player] = nil
+		creditRetryAt[player] = nil
+		-- Name cache (audit SEC-16): drop the leaver, and clear it if it ever grows large.
+		inviterNames[player.UserId] = nil
+		local count = 0
+		for _ in inviterNames do
+			count += 1
+		end
+		if count > NAME_CACHE_MAX then
+			table.clear(inviterNames)
+		end
 	end)
 end
 

@@ -88,6 +88,23 @@ Net.Functions = {
 	"PurchaseIntent", -- (key: string) -> { ok, kind, id?, subscriptionId? } validated; the client then prompts
 	"EquipRodSkin", -- (skinId: string) -> { ok, rodSkin } "" = no finish
 	"WatchOfflineAd", -- () -> { ok, result } shows a rewarded video; the reward comes from the receipt
+	-- Retention build (2026-12-19). Logbook, Expedition and Shoal state ride on the snapshot and
+	-- Workspace attributes, so they need no remote.
+	-- F1 (NotificationService): (kind: string, result: string, context: string?) -> { ok }
+	--   reports a social prompt the client showed or Roblox answered (Social.Actions: kinds
+	--   "InvitePrompt" | "InviteClosed" | "FavoriteAsk" | "FavoriteResult" | "ShareResult"). Records
+	--   into profile.prompts and fires GameEvents "SocialAction". Never rewarded.
+	"SocialAction",
+	-- F6 (PrestigeService): (ruleId: string) -> { ok, challenge, started } arm a Challenge Tide rule
+	--   (Tide 3+, nothing armed, line in). It starts now on a fresh run, else at the next Tide
+	--   Reset. Casts and rod equips a rule refuses answer reason "ChallengeRule".
+	"ChooseChallengeTide",
+	-- Gear styles (LogbookService; Config/GearStyles): (kind: "Bobber" | "Line" | "PondTrim",
+	--   styleId: string) -> { ok, kind, equipped } wear an owned Logbook piece or Challenge trim;
+	--   "" takes it off. Sets the Player attribute GearStyles.Attributes[kind].
+	"EquipStyle",
+	-- F6 (PrestigeService): () -> { ok, challenge } drop the current Challenge Tide rule (no reward, no penalty).
+	"AbandonChallengeTide",
 }
 
 -- QA-only request, created by the server only when it is running inside Studio

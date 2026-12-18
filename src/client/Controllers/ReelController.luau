@@ -21,6 +21,7 @@ local RunService = game:GetService("RunService")
 local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStorage.Shared)
 local Types = require(Shared.Types)
@@ -29,7 +30,6 @@ local Format = require(Shared.Util.Format)
 local Rarities = require(Shared.Config.Rarities)
 local Creatures = require(Shared.Config.Creatures)
 local Mutations = require(Shared.Config.Mutations)
-local Prestige = require(Shared.Config.Prestige)
 local Baits = require(Shared.Config.Baits)
 local ReelProfiles = require(Shared.Config.ReelProfiles)
 local ReelMastery = require(Shared.Config.ReelMastery)
@@ -41,6 +41,7 @@ local AudioController = require(script.Parent.AudioController)
 local CameraController = require(script.Parent.CameraController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
 local HUDController = require(script.Parent.HUDController)
+local SocialController = require(script.Parent.SocialController) -- F1: catch-card SHARE
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
@@ -51,7 +52,9 @@ local Lod = require(script.Parent.Parent.Visual.Lod)
 type ReelDifficulty = Rarities.ReelDifficulty
 type BitePayload = {
 	castId: number,
-	speciesId: string,
+	-- Only for a species the player has landed: an undiscovered one is never named before the
+	-- catch (the server leaves it out while `known` is false).
+	speciesId: string?,
 	rarity: Types.Rarity,
 	reel: ReelDifficulty,
 	motion: ReelProfiles.ReelMotion?, -- movement personality (absent from an older server)
@@ -90,6 +93,9 @@ local CARD_SLIDE_TWEEN = T.Motion.CardSlide
 local SINK_ACTION = "ReelItInReelSink"
 local CAST_HELP_TIME = 8 -- seconds a blocked-cast fix-it prompt stays up
 local CAST_RETRY_GAP = 0.85 -- FishingService rate-limits Cast to one per 0.75 s; plus latency slack
+-- Seconds past the server's bite delay before a bite that never arrived counts as lost and the
+-- line is reset on both sides (ResetLine).
+local BITE_SAFETY_SECONDS = 8
 local SNAP_STAMP_TIME = 0.75 -- seconds the "SNAP!" stamp is on screen
 local SNAP_TRAUMA = 0.3 -- camera shake when the line breaks
 local SNAP_RECENT_CAST = 3 -- seconds back to look for the bobber position
@@ -163,7 +169,14 @@ local castId = 0
 -- generation drops its answer, so a late reply can never put a reset line back.
 local lineGen = 0
 local heldInputs = 0
-local promptsShown = 0
+-- True while a CancelCast is in flight: a cast pressed then would be refused as LineOut.
+local cancelling = false
+-- True during the one automatic re-cast after a LineOut refusal (see tryCast).
+local lineOutRetried = false
+-- Proximity prompts on screen right now ([E] belongs to them). A set rather than a counter: a
+-- prompt destroyed or streamed out while shown may never fire PromptHidden, so stale entries
+-- are dropped when read (promptBlocksCast) instead of blocking [E] for the session.
+local shownPrompts: { [ProximityPrompt]: true } = {}
 local reelConnection: RBXScriptConnection? = nil
 
 local gui: ScreenGui
@@ -216,6 +229,8 @@ local cardBaseHeight = 0 -- catch card height without the PLACE NOW row (set in 
 local cardPlaceRowHeight = 0 -- extra height the PLACE NOW row adds (set in build)
 local saleLabel: TextLabel
 local keepCaption: TextLabel
+local shareButton: TextButton -- F1: Mythic / Secret / Colossal catches (SocialController.CanShare)
+local shareContext = "catch"
 
 -- Line snap stamp + blocked-cast fix-it prompt refs
 local snapLabel: TextLabel
@@ -542,19 +557,48 @@ local function showCatch(response: { [string]: any })
 
 	-- A first catch lands as "???" and the name is revealed once the card is up.
 	local revealName = response.isNew == true
-	cardName.Text = if revealName then "???" else fullName
-	local details = { `[{species.rarity}]`, Format.Weight(creature.weight) }
-	if #mutations == 1 then
-		local mutation = Mutations.Get(mutations[1])
-		table.insert(details, `{mutation.name} ×{Format.Multiplier(mutation.multiplier)}`)
-	elseif #mutations > 1 then
-		-- The name lists them; the detail gives the combined value (Mutations.CombinedMultiplier).
-		table.insert(details, `{#mutations} mutations ×{Format.Multiplier(Mutations.CombinedMultiplier(mutations))}`)
+	-- A stacked prefix that cannot fit at the Caption floor gives way to the species name (the
+	-- detail line carries the mutation count and value): studio pass 2 saw "Void-Touched
+	-- Storm-Charged Golden" with the species cut off. Checked once the label has laid out.
+	local function showFullName()
+		cardName.Text = fullName
+		if fullName ~= species.name then
+			task.delay(0.1, function()
+				if catchUid == creature.uid and cardName.Text == fullName and not cardName.TextFits then
+					cardName.Text = species.name
+				end
+			end)
+		end
 	end
-	if perfect then
+	if revealName then
+		cardName.Text = "???"
+	else
+		showFullName()
+	end
+	-- The rarity is on the pill over the name, so the line starts at the weight (studio pass 2:
+	-- "[Mythic] • 1,234.5kg • 5 mutations ×46.25" ran out of the card on phones).
+	local details = { Format.Weight(creature.weight) }
+	-- The bonus figure only; "PERFECT" is already the banner unless a Colossal or new-species
+	-- banner took its place. With a Perfect on the line the mutation part is just its value, so
+	-- the line still fits a phone card (about 30 characters at the Caption floor).
+	local perfectOnLine = perfect and (creature.colossal or response.isNew)
+	if #mutations > 0 then
+		local multiplier = Format.Multiplier(Mutations.CombinedMultiplier(mutations))
+		if perfectOnLine then
+			table.insert(details, `×{multiplier}`)
+		elseif #mutations == 1 then
+			table.insert(details, `{Mutations.Get(mutations[1]).name} ×{multiplier}`)
+		else
+			-- The name lists them; the detail gives the combined value (Mutations.CombinedMultiplier).
+			table.insert(details, `{#mutations} mutations ×{multiplier}`)
+		end
+	end
+	if perfectOnLine then
 		table.insert(details, `Perfect +{string.format("%.3g", perfectBonus * 100)}%`)
+	elseif perfect then
+		table.insert(details, `+{string.format("%.3g", perfectBonus * 100)}% weight`)
 	end
-	cardDetail.Text = table.concat(details, "  •  ")
+	cardDetail.Text = table.concat(details, " • ")
 	cardIncome.Text = `{Format.Rate(response.goldPerSec :: number)} in your pond`
 
 	-- A full backpack sold this very fish (everything else was worth more or locked):
@@ -572,6 +616,9 @@ local function showCatch(response: { [string]: any })
 	placeButton.Visible = not catchAutoSold
 	card.Size = UDim2.fromOffset(card.Size.X.Offset, cardBaseHeight + (if catchAutoSold then 0 else cardPlaceRowHeight))
 	refreshPlaceButton()
+	-- F1 SHARE: only on the catches worth a capture; one tap per catch, then it hides.
+	shareButton.Visible = not catchAutoSold and SocialController.CanShare(species.rarity, creature.colossal)
+	shareContext = if creature.colossal then "catch_Colossal" else `catch_{species.rarity}`
 	previewGlow.BackgroundColor3 = info.color
 	previewOuterStroke.Color = if creature.colossal then C.Sun else info.color
 	previewStroke.Color = info.color:Lerp(WHITE, 0.45)
@@ -581,14 +628,17 @@ local function showCatch(response: { [string]: any })
 		ColorSequenceKeypoint.new(1, C.Abyss:Lerp(C.Ink, 0.5)),
 	})
 	if catchAutoSold then
-		saleLabel.Text = `AUTO-SOLD +{Format.Number(autoSold.gold :: number)}g`
+		-- Compact figures: the half-width button holds about nine characters on a phone (studio
+		-- pass 2: "SELL FOR 999,999g" lost its first letters). The exact sum is in the sell toast.
+		saleLabel.Text = `SOLD +{Format.Compact(autoSold.gold :: number)}`
 		cardIncome.Text = "Backpack full: sold for space"
 	elseif catchAutoLocked then
 		saleLabel.Text = "LOCKED"
 	else
 		local snapshot = ClientState.Snapshot
 		local prestige = if snapshot then snapshot.prestige else nil
-		saleLabel.Text = `SELL FOR {Format.Number(Prestige.SellValue(prestige, creature))}g`
+		-- With the live Gold event, as the server pays it (display only).
+		saleLabel.Text = `SELL {Format.Compact(ClientState.SellPrice(prestige, creature))}`
 	end
 
 	-- Spinning 3D model of the catch, in its mutation colours.
@@ -669,7 +719,7 @@ local function showCatch(response: { [string]: any })
 				if catchRevealSeq ~= mySeq then
 					return
 				end
-				cardName.Text = fullName
+				showFullName()
 				local pop = cardName:FindFirstChild("RevealScale") :: UIScale?
 				if not pop then
 					local created = Instance.new("UIScale")
@@ -853,7 +903,7 @@ local function setRarityChip(rarity: Types.Rarity, color: Color3)
 end
 
 local function startReel(payload: BitePayload)
-	local species = Creatures.Get(payload.speciesId)
+	local species = if type(payload.speciesId) == "string" then Creatures.Get(payload.speciesId) else nil
 	local info = Rarities.Get(payload.rarity)
 	local reel = payload.reel
 
@@ -881,9 +931,7 @@ local function startReel(payload: BitePayload)
 	-- also spells the tier and shows its pips, so rarity never rides on colour alone.
 	local rarity: Types.Rarity = payload.rarity
 	-- A species never landed stays a mystery until it is: "???" (the rarity still shows).
-	local speciesName = if payload.known == false
-		then "???"
-		else string.upper(if species then species.name else "Unknown")
+	local speciesName = if payload.known == false or not species then "???" else string.upper(species.name)
 	reelTitle.Text = if Kit.IsCompact() then speciesName else `REELING: {speciesName}`
 	setRarityChip(rarity, info.color)
 	reelBannerAccent.Color = info.color
@@ -1087,19 +1135,56 @@ end
 
 -- Casting -----------------------------------------------------------------------------
 
+-- Asks the server to end whatever line it still has out, after the client already went Idle
+-- (a refused or rate-limited cancel, a bite that never arrived). Sent only while the client is
+-- still Idle, so it can never reach the server after a newer Cast and end that one. Returns the
+-- ResetLine answer ({} when it was not sent).
+local function syncLineReset(): { [string]: any }
+	if state ~= "Idle" then
+		return {}
+	end
+	return Net.Invoke("ResetLine")
+end
+
+-- True while a prompt that still exists, is enabled and is in the world is on screen.
+local function promptBlocksCast(): boolean
+	for prompt in shownPrompts do
+		if prompt.Enabled and prompt:IsDescendantOf(Workspace) then
+			return true
+		end
+		shownPrompts[prompt] = nil
+	end
+	return false
+end
+
 local function cancelCast()
 	if state ~= "Waiting" then
 		return
 	end
 	state = "Idle"
+	castId = 0 -- a Bite already on its way for this cast no longer matches
+	cancelling = true
 	setMovementLocked(false)
 	AudioController.StopLoop("reel")
 	CameraController.SetTargetFOV(nil)
 	setStatus(nil)
+	local gen = lineGen
 	local response = Net.Invoke("CancelCast")
+	-- A cancel the server refused ("Slow down!", or an older server that only cancels before
+	-- the bite) would leave its session out behind this Idle client: end it explicitly.
+	local refunded = response.ok == true and response.baitRefunded == true
+	if not response.ok and lineGen == gen then
+		local reset = syncLineReset()
+		refunded = reset.ok == true and reset.baitRefunded == true
+	end
+	cancelling = false
+	if lineGen ~= gen then
+		return -- a hard reset ran meanwhile and said its own piece
+	end
 	HUDController.Toast(
-		if response.ok and response.baitRefunded == true
-			then "Line reeled in. Your bait was saved."
+		if response.ok and response.lostBite == true
+			then (if refunded then "The fish got away. Your bait was saved." else "The fish got away.")
+			elseif refunded then "Line reeled in. Your bait was saved."
 			else "Line reeled in.",
 		"info"
 	)
@@ -1176,12 +1261,21 @@ local function showCastBlocked(response: { [string]: any })
 		showCastHelp(message, label, function()
 			equipAndCast(if def then baitId else "")
 		end)
-	elseif reason == "NoZone" then
+	elseif reason == "NoZone" or (reason == "ChallengeRule" and type(response.suggestedTravel) == "string") then
+		-- NoZone, and a One Water Challenge Tide cast in the wrong water: both name a water.
 		local destination = if type(response.suggestedTravel) == "string"
 			then response.suggestedTravel
 			else "Freshwater"
-		showCastHelp(message, "Go fish", function()
+		-- Name the water on the button when the refusal is a Challenge Tide rule (required inline:
+		-- this file is at the top-level local limit).
+		local place = if reason == "ChallengeRule" then require(Shared.Config.Travel).Get(destination) else nil
+		showCastHelp(message, if place then `Go to {place.name}` else "Go fish", function()
 			travelTo(destination)
+		end)
+	elseif reason == "ChallengeRule" and response.suggestedBait == "" then
+		-- A Challenge Tide refused the equipped bait: one tap casts with a bare hook.
+		showCastHelp(message, "Fish with bare hook", function()
+			equipAndCast("")
 		end)
 	elseif reason == "BackpackFull" then
 		showCastHelp(message, "Open Backpack", function()
@@ -1234,6 +1328,9 @@ tryCast = function()
 		cancelCast()
 		return
 	end
+	if cancelling then
+		return -- the cancel is still in flight; a Cast now would be refused as LineOut
+	end
 	if catchUid and not selling and not placing then
 		dismissCatch()
 	end
@@ -1264,6 +1361,23 @@ tryCast = function()
 		setMovementLocked(false)
 		setStatus(nil)
 		state = "Idle"
+		if response.reason == "LineOut" and not lineOutRetried then
+			-- The client is Idle, so a line the server still holds is a leftover (a lost
+			-- cancel, a dropped Bite). End it and cast again, once.
+			local reset = syncLineReset()
+			if reset.ok == true and lineGen == gen and state == "Idle" then
+				local wait = CAST_RETRY_GAP - (os.clock() - lastCastAttempt)
+				if wait > 0 then
+					task.wait(wait)
+				end
+				if lineGen == gen and state == "Idle" then
+					lineOutRetried = true
+					tryCast()
+					lineOutRetried = false
+					return
+				end
+			end
+		end
 		showCastBlocked(response)
 		return
 	end
@@ -1281,13 +1395,12 @@ tryCast = function()
 		HUDController.Toast("Backpack full: each catch sells your cheapest unlocked fish.", "info")
 	end
 
-	-- Safety net: if the bite never arrives, don't strand the player in Waiting.
+	-- Safety net: if the bite never arrives, don't strand the player in Waiting, and tell the
+	-- server so its session (now Biting, or about to be) does not keep the line out.
 	local thisCast = castId
-	task.delay((response.biteDelay :: number) + 8, function()
+	task.delay((response.biteDelay :: number) + BITE_SAFETY_SECONDS, function()
 		if inState("Waiting") and castId == thisCast then
-			setMovementLocked(false)
-			setStatus(nil)
-			state = "Idle"
+			ReelController.ResetLine(true, "The fish slipped away. Your line was reset.")
 		end
 	end)
 end
@@ -1982,7 +2095,9 @@ local function build()
 	cardName.TextScaled = true
 	local nameSize = Instance.new("UITextSizeConstraint")
 	nameSize.MaxTextSize = if compact then 20 else 26
-	nameSize.MinTextSize = if compact then 11 else 13
+	-- Never under the Caption floor (11 drew ~8 pt at the phone scale); a name that cannot fit
+	-- falls back to the species alone (showCatch).
+	nameSize.MinTextSize = if compact then T.Text.Caption else 13
 	nameSize.Parent = cardName
 
 	cardDetail = centeredText(
@@ -2087,6 +2202,26 @@ local function build()
 	sellButton.Activated:Connect(sellCatch)
 	placeButton.Activated:Connect(placeCatch)
 
+	-- F1 SHARE (catch-card Share button, Group A): a square button in the card's left gutter, beside
+	-- the specimen, so the screenshot it takes shows the whole card. Text label, never icon-only.
+	local shareSide = if compact then Kit.Compact.ButtonHeight else 52
+	shareButton = Kit.RoleButton({
+		Name = "Share",
+		Text = "SHARE",
+		TextSize = T.Text.Caption,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.fromScale(0.0925, 0.15),
+		Size = UDim2.fromOffset(shareSide, shareSide),
+		ZIndex = 4,
+		Visible = false,
+		Parent = cardBody,
+	}, "Lagoon", shareSide)
+	shareButton.Activated:Connect(function()
+		if SocialController.ShareCapture(shareContext) then
+			shareButton.Visible = false
+		end
+	end)
+
 	-- "SNAP!" stamp for a lost fish (above the reel meter's spot, clear of the avatar).
 	snapLabel = centeredText(
 		gui,
@@ -2157,7 +2292,8 @@ local function build()
 	castHelpText = Kit.Label({
 		Name = "Message",
 		Text = "",
-		TextSize = if compact then 14 else 16,
+		-- Caption on phones: 14 drew 10 pt at the compact scale (studio pass 2).
+		TextSize = if compact then T.Text.Caption else 16,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextColor3 = C.Foam,
 		Size = UDim2.fromScale(1, 0),
@@ -2230,6 +2366,7 @@ function ReelController.Start()
 		-- Usually already reset by Died; this covers a respawn without a death.
 		local wasBusy = state ~= "Idle"
 		ReelController.ResetLine(false, if wasBusy then "Your line was reset." else nil)
+		table.clear(shownPrompts) -- a respawn moves the player away from every prompt
 		watchCharacter(character)
 	end)
 	if player.Character then
@@ -2259,7 +2396,7 @@ function ReelController.Start()
 			end
 			return
 		end
-		if processed or promptsShown > 0 then
+		if processed or promptBlocksCast() then
 			return
 		end
 		-- [E] casts, unless a vendor / feed prompt is using the key right now.
@@ -2273,11 +2410,11 @@ function ReelController.Start()
 		end
 	end)
 
-	ProximityPromptService.PromptShown:Connect(function()
-		promptsShown += 1
+	ProximityPromptService.PromptShown:Connect(function(prompt: ProximityPrompt)
+		shownPrompts[prompt] = true
 	end)
-	ProximityPromptService.PromptHidden:Connect(function()
-		promptsShown = math.max(0, promptsShown - 1)
+	ProximityPromptService.PromptHidden:Connect(function(prompt: ProximityPrompt)
+		shownPrompts[prompt] = nil
 	end)
 end
 

@@ -102,6 +102,18 @@ local function grantTitle(player: Player, profile: Profile, def: Titles.TitleDef
 	return true
 end
 
+-- Retention build (Group C): Logbook, Expedition and Challenge titles are paid by their own
+-- services (Config/Titles "granted" sources) through this one door, so ownership, auto-wear and
+-- the EquippedTitle attribute stay in one place. Returns true when the title was newly added.
+function IndexService.GrantTitle(player: Player, titleId: string): boolean
+	local profile = DataService.Get(player)
+	local def = Titles.Get(titleId)
+	if not profile or not def then
+		return false
+	end
+	return grantTitle(player, profile, def)
+end
+
 local function titleFor(milestoneId: string): string?
 	local def = Titles.ForMilestone(milestoneId)
 	return if def then def.id else nil

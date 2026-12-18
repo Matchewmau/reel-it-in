@@ -3,7 +3,7 @@
 --   1. Animated glowing arc Beam through every Guide step (Quests.Guide, 7 steps)
 --      from the player to that step's landmark: the river for catches, the
 --      player's own pond for placing / expanding, the Fish Appraiser for selling
---      and the Rod Gacha Shrine for the first pull (targets in GoalTracker).
+--      and the Abyss for the first saltwater catch (targets in GoalTracker).
 --   2. Soft translucent beacon pillar above the player's own Pond<n> when they are
 --      more than 55 studs away so they can always spot home across the Basin.
 --
@@ -150,6 +150,9 @@ end
 local function exactGuideTarget(map: Instance, target: GoalTracker.TargetKind): Vector3?
 	if target == "FreshwaterSpot" then
 		return fishingSpot(map, "Freshwater")
+	elseif target == "SaltwaterSpot" then
+		-- F2 guide step "Catch a fish in the Abyss": the Abyss whatever bait is equipped.
+		return fishingSpot(map, "Saltwater")
 	elseif target == "FishingSpot" then
 		return fishingSpot(map, GoalTracker.FishingBiome(ClientState.Snapshot))
 	elseif target == "OwnPond" then

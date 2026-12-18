@@ -16,6 +16,7 @@ local Weather = require(Shared.Config.Weather)
 
 local AudioController = require(script.Parent.AudioController)
 local CameraController = require(script.Parent.CameraController)
+local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local Lod = require(script.Parent.Parent.Visual.Lod)
 
 type WeatherId = Types.WeatherId
@@ -189,6 +190,14 @@ local function triggerLightningFlash()
 	if lightningTween then
 		lightningTween:Cancel()
 		lightningTween = nil
+	end
+	-- "Reduce motion and flashes" (ClientSettings.ReducesMotion, seeded from Roblox's Reduced
+	-- Motion): no scene brightness flash, screen flash or shake; the bolt and the thunder stay
+	-- as the cue that lightning struck.
+	if ClientSettings.ReducesMotion() then
+		AudioController.Play("Thunder")
+		spawnLightningBolt()
+		return
 	end
 	local stormVisual = Weather.Get("Storm").visual
 	Lighting.Brightness = cfg.LightningFlashBrightness

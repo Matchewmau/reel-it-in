@@ -10,9 +10,15 @@
 --     says the player can be prompted: that call is where Roblox applies the 13+ rule,
 --     "already opted in" and its own 30-day limit. The card reports back through the
 --     NotifyOptIn remote (rate-limited, validated) so the cooldown is persisted.
+--   * SocialAction remote (F1, retention build): invite / favorite / share prompt reports,
+--     recorded in profile.prompts and fired as GameEvents "SocialAction" (Social.Actions).
 --   * launchData routing: a join from one of our notifications carries
 --     "<prefix>:pond" or "<prefix>:zone:<Biome>" (Social.ParseLaunchData). The client is
 --     told the destination and asks TravelService for it through the normal Teleport remote.
+--     A join from an invite or a shared capture carries "<prefix>:visit:<inviterId>"
+--     (Social.ParseVisitUserId, F1): the friend is sent to the inviter's pond ("Pond", plot)
+--     if the inviter is in this server. It fires GameEvents "SocialAction" with the server-only
+--     kind "InviteJoin" (result "HostHere" / "HostAway"; the remote never accepts that kind).
 --   * Sending (Social.Notifications.SendEnabled, off until Creator Hub setup is done):
 --     when a player with pond income leaves, a "vault full" notice is queued in a
 --     MemoryStore sorted map with sendAt = now + PondConfig.Offline.MaxSeconds (when their
@@ -38,6 +44,7 @@ local Rarities = require(Shared.Config.Rarities)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
 local Social = require(Shared.Config.Social)
+local Onboarding = require(Shared.Config.Onboarding)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -74,7 +81,13 @@ local function offerOptIn(player: Player, reason: string)
 		return
 	end
 	promptStage[player] = "Offered"
-	Net.Event("Social"):FireClient(player, "OptInMoment", { reason = reason, delay = cfg.PromptDelaySeconds })
+	-- Never during a pre-roll ad (Player.Presence, F2): the offline payout fires on join, before
+	-- the player can see anything. A player who never becomes present is not offered this session.
+	task.spawn(function()
+		if Onboarding.WaitForPresence(player) then
+			Net.Event("Social"):FireClient(player, "OptInMoment", { reason = reason, delay = cfg.PromptDelaySeconds })
+		end
+	end)
 end
 
 local function handleOptIn(player: Player, action: any): { [string]: any }
@@ -109,11 +122,79 @@ end
 
 -- launchData routing --------------------------------------------------------------------
 
+-- SocialAction(kind, result, context?) -> { ok } (F1, retention build Step 0). Validates the
+-- report against Social.Actions, records it in profile.prompts and fires GameEvents
+-- "SocialAction". The favorite card is answered once per account; its Roblox result only after a
+-- "Yes". Nothing here is rewarded.
+local function handleSocialAction(player: Player, kind: any, result: any, context: any): { [string]: any }
+	local cfg = Social.Actions
+	if not RateLimiter.Check(player, "SocialAction", cfg.RateLimitSeconds) then
+		return { ok = false, error = "Slow down!" }
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return { ok = false, error = "Still loading your data..." }
+	end
+	if type(kind) ~= "string" or type(result) ~= "string" then
+		return { ok = false, error = "Invalid request." }
+	end
+	local results = cfg.Kinds[kind]
+	if not results or results[result] ~= true then
+		return { ok = false, error = "Invalid request." }
+	end
+	if
+		context ~= nil
+		and (type(context) ~= "string" or #context > cfg.MaxContextLength or string.find(context, "[^%w_]") ~= nil)
+	then
+		return { ok = false, error = "Invalid request." }
+	end
+
+	local prompts = profile.prompts
+	if kind == "FavoriteAsk" then
+		if prompts.favoriteAskedAt > 0 then
+			return { ok = false, error = "Already answered." }
+		end
+		prompts.favoriteAskedAt = os.time()
+		prompts.favoriteResult = result
+	elseif kind == "FavoriteResult" then
+		if prompts.favoriteResult ~= "Yes" then
+			return { ok = false, error = "Nothing to answer." }
+		end
+		prompts.favoriteResult = result
+	elseif kind == "ShareResult" and result == "Shared" then
+		prompts.shareCount += 1
+	end
+	DataService.MarkDirty(player)
+	GameEvents.Fire(player, "SocialAction", 1, { kind = kind, result = result, context = context })
+	return { ok = true }
+end
+
 local function routeFromLaunchData(player: Player)
 	local ok, joinData = pcall(function(): any
 		return player:GetJoinData()
 	end)
 	if not ok or type(joinData) ~= "table" then
+		return
+	end
+	-- F1 invite / shared capture: "rii1:visit:<inviterId>". Walk the friend to the inviter's pond
+	-- when the inviter is in this server with a plot; otherwise they stay at their own pond (where
+	-- everyone arrives). The client asks the normal Teleport remote ("Pond", plot), so
+	-- TravelService still checks the trip.
+	local visitId = Social.ParseVisitUserId(joinData.LaunchData)
+	if visitId then
+		local host = Players:GetPlayerByUserId(visitId)
+		local plot = if host and host ~= player then PondService.GetPlot(host) else 0
+		GameEvents.Fire(player, "SocialAction", 1, {
+			kind = "InviteJoin",
+			result = if plot > 0 then "HostHere" else "HostAway",
+		})
+		if host and plot > 0 then
+			Net.Event("Social"):FireClient(player, "Route", {
+				destination = "Pond",
+				plot = plot,
+				hostName = host.DisplayName,
+			})
+		end
 		return
 	end
 	local destination = Social.ParseLaunchData(joinData.LaunchData)
@@ -288,6 +369,7 @@ end
 
 function NotificationService.Init()
 	Net.Handle("NotifyOptIn", handleOptIn)
+	Net.Handle("SocialAction", handleSocialAction)
 
 	DataService.OnProfileLoaded(function(player: Player, _profile: Profile)
 		cancelVault(player)

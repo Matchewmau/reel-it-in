@@ -26,6 +26,7 @@ local Monetization = require(Shared.Config.Monetization)
 local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
+local Titles = require(Shared.Config.Titles)
 local Travel = require(Shared.Config.Travel)
 
 local Net = require(Shared.Net)
@@ -98,7 +99,7 @@ local function shopEffectText(def: Prestige.ShopItemDef, level: number, snapshot
 		return if level > 0 then `Bought {level} time{if level == 1 then "" else "s"}.` else "Buy as often as you like."
 	end
 	if level <= 0 then
-		return "Not bought yet."
+		return "" -- the Lv 0/N pill already says so
 	end
 	local value = def.values[math.min(level, #def.values)] or 0
 	if def.kind == "Keepsake" then
@@ -108,7 +109,7 @@ local function shopEffectText(def: Prestige.ShopItemDef, level: number, snapshot
 			table.insert(names, creatureName(creature))
 		end
 		local list = if #names > 0 then table.concat(names, ", ") else "no fish yet"
-		return `Your best {value} fish (by pond income) stay as locked trophies to show off (they earn no Gold and can't be sold or placed). A reset now keeps: {list}.`
+		return `Trophies: no Gold, can't be sold or placed. A reset now keeps: {list}.`
 	elseif def.kind == "SeedPurse" then
 		return `Each run starts with {Format.Number(value)} Gold.`
 	elseif def.kind == "Foundations" then
@@ -118,7 +119,7 @@ local function shopEffectText(def: Prestige.ShopItemDef, level: number, snapshot
 			else `{PondConfig.FreeSlots + 1}-{last}`} stay{if value == 1 then "s" else ""} yours through a reset.`
 	elseif def.kind == "AutoAppraiser" then
 		local on = Prestige.IsToggleOn(snapshot.prestige, def.id)
-		return `{if on then "ON" else "OFF"}: sells plain repeat {RARITY_TIER_TEXT[value] or "catches"} as they land (never a new species, mutation, Colossal or locked fish).`
+		return `{if on then "ON" else "OFF"}: sells plain repeat {RARITY_TIER_TEXT[value] or "catches"}. Never new species, mutations or Colossals.`
 	elseif def.kind == "Finish" then
 		return "Owned. Wear it from here; it shows on your rod to everyone."
 	end
@@ -229,7 +230,7 @@ end
 -- Current total effect of an upgrade, in words ("+30% pond Gold/sec").
 local function effectText(def: Prestige.UpgradeDef, level: number): string
 	if level <= 0 then
-		return "not bought yet"
+		return "" -- the Lv 0/N pill already says so
 	end
 	local parts: { string } = {}
 	for _, effect in def.effects do
@@ -300,6 +301,118 @@ local function resetButton(view: Types.PrestigeView, ctx: Context): ManagementPa
 	})
 end
 
+-- Owned title ids, from the Fish Index view (IndexService sends every title with `owned`).
+local function ownedTitles(snapshot: Snapshot): { [string]: boolean }
+	local owned: { [string]: boolean } = {}
+	local index = snapshot.index
+	if index and index.titles then
+		for _, title in index.titles do
+			if title.owned then
+				owned[title.id] = true
+			end
+		end
+	end
+	return owned
+end
+
+-- F6 Challenge Tides rows (appended to `rows`). The server decides everything (eligibility,
+-- when the rule starts, what it refuses); these rows only show the state and send intents.
+function TidePage.ChallengeRows(snapshot: Snapshot, ctx: Context, rows: { Row })
+	local view = snapshot.prestige
+	if not view then
+		return
+	end
+	local config = Prestige.ChallengeTides
+	local challenge = view.challenge
+	local active = Prestige.ActiveChallenge(challenge)
+	local pendingRule = if Prestige.ChallengePending(challenge) and challenge
+		then Prestige.GetChallenge(challenge.ruleId)
+		else nil
+	local unlocked = view.level >= config.UnlockTide
+	local headerText = if not unlocked
+		then `Optional harder runs for a title and a pond trim. Open at Tide level {config.UnlockTide}.`
+		elseif active then `This run: {active.name}. Finish the run with a Tide Reset to earn it.`
+		elseif pendingRule then `{pendingRule.name} starts at your next Tide Reset.`
+		else "Pick one rule for a whole run."
+	local headerButtons: { ManagementPanel.Action } = {}
+	if active or pendingRule then
+		table.insert(
+			headerButtons,
+			roleAction("Coral", {
+				text = "Drop",
+				onClick = function()
+					pearlRequest(ctx, "AbandonChallengeTide")
+				end,
+			})
+		)
+	end
+	table.insert(rows, {
+		title = "Challenge Tides",
+		quality = if active then "ACTIVE" elseif pendingRule then "NEXT RUN" else nil,
+		color = if unlocked then PEARL_COLOR else LOCKED_COLOR,
+		silhouette = not unlocked,
+		subtitle = headerText,
+		buttons = headerButtons,
+		details = if unlocked
+			then {
+				label = "HOW IT WORKS",
+				title = "Challenge Tides",
+				sections = {
+					{
+						lines = {
+							"Pick one rule for a whole run.",
+							"Chosen at the start of a run, it starts now. Later, it starts at your next Tide Reset.",
+							"Buy every Gold slot and do a Tide Reset under the rule to earn it.",
+						},
+					},
+					{
+						heading = "Reward",
+						lines = {
+							"A title and a pond trim. Never power.",
+							"Pearls are paid as normal.",
+							"Dropping a rule costs nothing.",
+						},
+					},
+				},
+			}
+			else nil,
+	})
+	if not unlocked then
+		return
+	end
+	local owned = ownedTitles(snapshot)
+	local busy = active ~= nil or pendingRule ~= nil
+	for _, rule in config.Rules do
+		local title = Titles.Get(rule.titleId)
+		local earned = owned[rule.titleId] == true
+		local waterOpen = rule.water == nil or Prestige.IsBiomeUnlocked(view.level, rule.water)
+		local isCurrent = (active and active.id == rule.id) or (pendingRule and pendingRule.id == rule.id)
+		local ruleId = rule.id
+		local buttons: { ManagementPanel.Action } = {}
+		if not isCurrent then
+			local can = not busy and waterOpen
+			table.insert(
+				buttons,
+				roleAction(if can then "Pearl" else "Disabled", {
+					text = "Choose",
+					disabled = not can,
+					onClick = function()
+						pearlRequest(ctx, "ChooseChallengeTide", ruleId)
+					end,
+				})
+			)
+		end
+		table.insert(rows, {
+			title = rule.name,
+			quality = if isCurrent then (if active then "ACTIVE" else "NEXT RUN") elseif earned then "EARNED" else nil,
+			color = if waterOpen then PEARL_COLOR else LOCKED_COLOR,
+			silhouette = not waterOpen,
+			subtitle = `{rule.description}\nReward: "{if title then title.name else rule.titleId}" title + {rule.trimName}.`,
+			buttons = buttons,
+		})
+	end
+end
+
 function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 	local view = snapshot.prestige
 	if not view then
@@ -311,11 +424,34 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 	local need = Prestige.Requirement.GoldSlots
 	local armed = armedUntil > os.clock() and armedLevel == view.level
 	local nextPearlIn = math.max(0, view.nextPearlAt - view.lifetimeSinceReset)
+	-- The card keeps two short lines (where you stand, what's next); what a reset takes and
+	-- keeps moved behind WHAT RESETS? (it was a 297-character paragraph that clipped on phones).
 	local status = if view.canReset
-		then `A reset now pays {pearls(view.pending)} for the {Format.Number(view.lifetimeSinceReset)} Gold you earned this run.`
-		else `Requirement: {view.requirement} ({math.min(snapshot.slotsUnlocked, need)}/{need} owned). This run so far is worth {pearls(
-			view.pending
-		)}.`
+		then `A reset now pays {pearls(view.pending)}.`
+		else `Needs {need} Gold pond slots. This run is worth {pearls(view.pending)} so far.`
+	local resetsLines = {
+		`Your Gold, pond slots 4-{need}, and every fish (locked ones too).`,
+	}
+	local keepsLines = {
+		"Rods and their stars, and your baits.",
+		"Fish Index, Mutation Index and their Luck.",
+		"Stats, leaderboards and Robux pond slots.",
+	}
+	local keptFish = Prestige.KeptFish(view)
+	if keptFish > 0 then
+		table.insert(keepsLines, `Keepsake Tank: your best {keptFish} fish, as trophies.`)
+	end
+	local startingGold = Prestige.StartingGold(view)
+	if startingGold > 0 then
+		table.insert(keepsLines, `Seed Purse: you start with {Format.Number(startingGold)} Gold.`)
+	end
+	local keptSlots = Prestige.KeptSlots(view)
+	if keptSlots > 0 then
+		table.insert(
+			keepsLines,
+			`Deep Foundations: you keep {keptSlots} Gold pond slot{if keptSlots == 1 then "" else "s"}.`
+		)
+	end
 	local rows: { Row } = {
 		{
 			title = `Tide Reset • Tide level {view.level}`,
@@ -324,27 +460,26 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 			color = PEARL_COLOR,
 			highlight = if view.canReset then "READY" else nil,
 			subtitle = if armed
-				then `Are you sure? Tap again within {Prestige.ConfirmWindowSeconds} s: your Gold, pond slots and every fish reset now.`
-				else `{status}\nNext Pearl after {Format.Number(nextPearlIn)} more Gold. A longer run pays more Pearls, but each extra Pearl costs more Gold.`,
+				then `Tap again within {Prestige.ConfirmWindowSeconds} s: your Gold, slots and fish reset now.`
+				else `{status}\nNext Pearl: {Format.Number(nextPearlIn)} more Gold.`,
 			progress = { current = math.min(snapshot.slotsUnlocked, need), max = need, label = "Gold pond slots" },
 			buttons = { resetButton(view, ctx) },
-		},
-		{
-			title = "What a Tide Reset does",
-			color = C.Shoal,
-			subtitle = `Resets: your Gold, pond slots 4-{need} and every fish in your pond and backpack (locked fish too).\nKeeps: rods and their stars, baits, your Fish Index and Mutation Index (and their Luck), stats, leaderboards and Robux pond slots.\nYou get: Tide Pearls for upgrades that last forever, and Tide level +1.{if Prestige.KeptFish(
-					view
-				) > 0
-				then `\nKeepsake Tank: your best {Prestige.KeptFish(view)} fish come with you as trophies.`
-				else ""}{if Prestige.StartingGold(view) > 0
-				then `\nSeed Purse: you start with {Format.Number(Prestige.StartingGold(view))} Gold.`
-				else ""}{if Prestige.KeptSlots(view) > 0
-				then `\nDeep Foundations: you keep {Prestige.KeptSlots(view)} Gold pond slot{if Prestige.KeptSlots(
-						view
-					) == 1
-					then ""
-					else "s"}.`
-				else ""}`,
+			details = {
+				label = "WHAT RESETS?",
+				title = "Tide Reset",
+				sections = {
+					{ heading = "Resets", lines = resetsLines },
+					{ heading = "Keeps", lines = keepsLines },
+					{
+						heading = "You get",
+						lines = {
+							"Tide Pearls for upgrades that last forever.",
+							"Tide level +1.",
+							"A longer run pays more Pearls, but each extra Pearl costs more Gold.",
+						},
+					},
+				},
+			},
 		},
 	}
 
@@ -400,7 +535,7 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 			title = def.name,
 			quality = `Lv {level}/{def.maxLevel}`,
 			color = PEARL_COLOR,
-			subtitle = `{def.description} per level. {effectText(def, level)}.{if cost
+			subtitle = `{def.description} per level.{if level > 0 then ` {effectText(def, level)}.` else ""}{if cost
 				then `\nNext level: {pearls(cost)}.`
 				else "\nMaxed out."}`,
 			progress = { current = level, max = def.maxLevel, color = PEARL_COLOR },
@@ -408,12 +543,15 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 		})
 	end
 
+	-- F6 Challenge Tides (Prestige.ChallengeTides): optional rules from Tide 3, title + trim only.
+	TidePage.ChallengeRows(snapshot, ctx, rows)
+
 	-- The Tidekeeper's Exchange: shelves that open by Tide level (Config/Prestige.luau).
 	table.insert(rows, {
 		title = "Tidekeeper's Exchange",
 		quality = pearls(view.currency),
 		color = PEARL_COLOR,
-		subtitle = "Keep fish, start runs ahead, automate the Appraiser and earn a finish. New shelves open at Tide levels 1, 2 and 3. Nothing here changes catch odds.",
+		subtitle = "Pearl upgrades for every run. Shelves open at Tide 1, 2 and 3. None change catch odds.",
 	})
 	for _, def in Prestige.Shop do
 		local level = view.shop[def.id] or 0
@@ -425,9 +563,10 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 			elseif def.repeatable == true then "Repeatable"
 			elseif def.kind == "Finish" then (if level > 0 then "OWNED" else "Cosmetic")
 			else `Lv {level}/{#def.costs}`
+		local effect = if locked then "" else shopEffectText(def, level, snapshot)
 		local subtitle = if locked
 			then `{def.description}. Opens at Tide level {def.tideLevel}.`
-			else `{def.description}. {shopEffectText(def, level, snapshot)}{nextLevelText(def, level)}{if cost
+			else `{def.description}.{if effect ~= "" then ` {effect}` else ""}{nextLevelText(def, level)}{if cost
 				then `\nNext: {pearls(cost)}.`
 				elseif maxed and def.kind ~= "Finish" then "\nMaxed out."
 				else ""}`

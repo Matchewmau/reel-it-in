@@ -16,6 +16,12 @@
 -- no per-friend GetAsync, no GetFriendsAsync paging). Both calls are pcall'd and
 -- cached per player.
 --
+-- FriendRecord (F1, retention build): a catch that sets a new personal best and beats a friend's
+-- best by Social.FriendRecord.MinBeatKg sends that friend the FriendRecord notification (closest
+-- records first, at most MaxFriendsNotifiedPerCatch, never a friend in this server). It reuses the
+-- friends list and BatchGetAsync of the Friends filter, runs at most once per CooldownSeconds per
+-- catcher, and does nothing at all while Social.Notifications.SendEnabled is off.
+--
 -- leaderstats: every player gets `leaderstats.Best Catch` (kg, 1 decimal) and
 -- `leaderstats.Gold Earned` (lifetime Gold, the same integer stored in
 -- TotalGold_v1) so the built-in player list has a Here tab.
@@ -29,8 +35,11 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage.Shared
 local Types = require(Shared.Types)
 local Net = require(Shared.Net)
+local Format = require(Shared.Util.Format)
+local Social = require(Shared.Config.Social)
 
 local DataService = require(script.Parent.DataService)
+local NotificationService = require(script.Parent.NotificationService) -- F1 FriendRecord sender
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
@@ -66,6 +75,10 @@ local FRIENDS_BOARDS: { [string]: BoardKey } = { heaviest = "heaviest" } -- boar
 local LEADERSTATS_BEST = "Best Catch" -- kg, rounded to LEADERSTATS_KG_STEP
 local LEADERSTATS_GOLD = "Gold Earned" -- lifetime Gold (matches TotalGold_v1)
 local LEADERSTATS_KG_STEP = 0.1
+
+-- Display-name cache bound: names of leavers who are on no cached board are dropped when
+-- they leave, and past this many entries the whole cache is cleared (it refills on demand).
+local NAME_CACHE_MAX = 500
 
 type FriendIdCache = { at: number, ids: { number } }
 type FriendResultCache = { at: number, response: { [string]: any } }
@@ -132,6 +145,39 @@ local function resolveName(userId: number): string
 		end
 	end
 	return `Angler #{userId}`
+end
+
+local function onCachedBoard(userId: number): boolean
+	for _, key: BoardKey in BOARD_KEYS do
+		for _, entry in cachedBoards[key] do
+			if entry.userId == userId then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Drops a departed player's per-UserId cache entries (audit SEC-16), after their final flush.
+local function forgetUser(userId: number)
+	for _, key: BoardKey in BOARD_KEYS do
+		lastWritten[key][userId] = nil
+		-- In DataStore mode the boards come from the store; the in-memory scores only stand in
+		-- for players on this server. Without a DataStore they ARE the board, so they stay.
+		if useDataStore then
+			localScores[key][userId] = nil
+		end
+	end
+	if not onCachedBoard(userId) then
+		nameCache[userId] = nil
+	end
+	local count = 0
+	for _ in nameCache do
+		count += 1
+	end
+	if count > NAME_CACHE_MAX then
+		table.clear(nameCache)
+	end
 end
 
 local function encodeScore(key: BoardKey, value: number): number
@@ -429,6 +475,60 @@ local function fetchScores(key: BoardKey, userIds: { number }): { [number]: numb
 	return scores
 end
 
+-- FriendRecord trigger ---------------------------------------------------------------
+
+local personalBest: { [Player]: number } = {} -- heaviest kg before the latest catch
+local friendRecordAt: { [Player]: number } = {} -- os.clock() of the last friend lookup
+
+local function notifyBeatenFriends(player: Player, weight: number)
+	local cfg = Social.FriendRecord
+	local now = os.clock()
+	if now - (friendRecordAt[player] or -math.huge) < cfg.CooldownSeconds then
+		return
+	end
+	friendRecordAt[player] = now
+	task.spawn(function()
+		local ids = getFriendIds(player)
+		if #ids == 0 then
+			return
+		end
+		local scores = fetchScores("heaviest", ids)
+		local beaten: { ScoreItem } = {}
+		for userId, best in scores do
+			if best > 0 and weight - best >= cfg.MinBeatKg and not Players:GetPlayerByUserId(userId) then
+				table.insert(beaten, { userId = userId, value = best })
+			end
+		end
+		table.sort(beaten, function(a: ScoreItem, b: ScoreItem): boolean
+			return a.value > b.value
+		end)
+		for index = 1, math.min(#beaten, cfg.MaxFriendsNotifiedPerCatch) do
+			NotificationService.Send(beaten[index].userId, "FriendRecord", {
+				["userId-friend"] = tostring(player.UserId),
+				weight = Format.Weight(weight),
+			})
+		end
+	end)
+end
+
+local function onFriendRecordEvent(player: Player, name: string, _amount: number, context: { [string]: any })
+	if name ~= "Catch" then
+		return
+	end
+	local weight = context.weight
+	if type(weight) ~= "number" or weight ~= weight or weight <= 0 then
+		return
+	end
+	local previous = personalBest[player]
+	if previous == nil or weight <= previous then
+		return
+	end
+	personalBest[player] = weight
+	if Social.Notifications.SendEnabled then
+		notifyBeatenFriends(player, weight)
+	end
+end
+
 local function handleGetFriendsLeaderboard(player: Player, boardArg: any): { [string]: any }
 	if not RateLimiter.Check(player, "GetFriendsLeaderboard", FRIENDS_RATE_LIMIT) then
 		return { ok = false, error = "Slow down!" }
@@ -525,16 +625,24 @@ function LeaderboardService.Init()
 	end
 
 	GameEvents.On(onEvent)
+	GameEvents.On(onFriendRecordEvent)
 
 	DataService.OnProfileLoaded(function(player: Player, profile: Profile)
 		syncPlayerToMemory(player, profile)
 		dirtyPlayers[player] = true
+		personalBest[player] = profile.stats.heaviestKg
 	end)
 
+	-- Leaving: capture the final values without yielding, and write them only after the
+	-- profile save has finished (OnProfileReleased), so the OrderedDataStore retries never
+	-- delay the save or eat the shutdown budget first (audit SEC-4).
 	DataService.OnProfileReleasing(function(player: Player, profile: Profile)
 		syncPlayerToMemory(player, profile)
 		dirtyPlayers[player] = nil
+	end)
+	DataService.OnProfileReleased(function(player: Player, profile: Profile)
 		flushPlayerToDataStore(player, profile)
+		forgetUser(player.UserId)
 	end)
 
 	Net.Handle("GetLeaderboards", handleGetLeaderboards)
@@ -544,6 +652,8 @@ function LeaderboardService.Init()
 		friendIdCache[player] = nil
 		friendResultCache[player] = nil
 		dirtyPlayers[player] = nil
+		personalBest[player] = nil
+		friendRecordAt[player] = nil
 	end)
 end
 

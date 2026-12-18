@@ -2,7 +2,11 @@
 -- Rod Gacha Shrine, Bait Merchant and Bait Crates.
 --
 -- All pulls roll on the server. Odds are published in the shared config so the
--- shop UI can disclose them, and rod pulls carry a pity counter.
+-- shop UI can disclose them, and rod pulls carry pity. Gold pulls (free pulls included) have three
+-- counters (owner decision 2026-12-19, Rods.PityTiers): Epic+ by pull 50 (`pity.rod`), Legendary+
+-- by pull 100 (`pity.rodLegendary`) and the Mythic rod by pull 200 (`pity.rodMythic`). Robux shrine
+-- pulls keep one Epic+ counter of their own (`pity.robuxRod`), so paying Robux never spends or
+-- builds the Gold pity (audit P0-4).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -54,9 +58,16 @@ local function grantRodPulls(
 	local results: { PullResult } = {}
 	for index = 1, count do
 		-- A guarantee (and the welcome pull's floor) applies to the first pull of the batch only.
+		local current: Rods.RodPity = if paidWithRobux
+			then { epic = profile.pity.robuxRod }
+			else Rods.PityFromSave(profile.pity)
 		local rodId, pity =
-			Rods.RollPull(rng, profile.pity.rod, guaranteeEpic and index == 1, if index == 1 then minRarity else nil)
-		profile.pity.rod = pity
+			Rods.RollPull(rng, current, guaranteeEpic and index == 1, if index == 1 then minRarity else nil)
+		if paidWithRobux then
+			profile.pity.robuxRod = pity.epic
+		else
+			Rods.WritePity(profile.pity, pity)
+		end
 
 		local def = Rods.Get(rodId)
 		assert(def, "RollPull returned an unknown rod id")
@@ -129,6 +140,8 @@ local function handleRodPull(player: Player, count: any): { [string]: any }
 		ok = true,
 		results = results,
 		pity = profile.pity.rod,
+		pityLegendary = profile.pity.rodLegendary,
+		pityMythic = profile.pity.rodMythic,
 		cost = cost,
 		welcome = welcome,
 		nextPullCost = Rods.GetPullCost(profile.rodPullsBought),

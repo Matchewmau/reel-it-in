@@ -27,7 +27,7 @@ Travel.Destinations = {
 	{
 		id = "Hub",
 		name = "Player Hub",
-		description = "The market: Rod Gacha Shrine, Bait Merchant and Fish Appraiser.",
+		description = "The market: Rod Shrine, Bait Shop and Fish Appraiser.",
 	},
 	{
 		id = "Freshwater",

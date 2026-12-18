@@ -41,6 +41,7 @@ local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local Audio = require(Shared.Config.Audio)
+local Glossary = require(Shared.Config.Glossary)
 
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
@@ -228,7 +229,8 @@ local GLOW_LAYERS: { { size: number, transparency: number } } = {
 
 -- Per-rarity intensity of a single rod pull. Total time before the reveal can be
 -- dismissed = buildUp + BURST_LEAD + CARD_IN_TIME + hold:
--- Common 2.5 s, Uncommon 2.6, Rare 2.9, Epic 3.4, Legendary 4.2, Mythic 5.0.
+-- Common 2.5 s, Uncommon 2.6, Rare 2.9, Epic 3.4, Legendary 4.2, Mythic 5.0, Secret 5.4.
+-- Read through intensityFor: a rarity missing here falls back to Common instead of erroring.
 local INTENSITY = {
 	Common = {
 		buildUp = 1.0,
@@ -302,7 +304,27 @@ local INTENSITY = {
 		godRays = 2,
 		pulseTitle = true,
 	},
+	-- No rod or bait is Secret today (CLAUDE.md "Secret tier"); this keeps a future one from
+	-- erroring the reveal. A longer build-up, not a brighter flash (same as Mythic).
+	Secret = {
+		buildUp = 2.7,
+		hold = 2.1,
+		shake = 14,
+		rays = 28,
+		sparks = 38,
+		rings = 3,
+		flash = 0.85,
+		cardShake = 11,
+		godRays = 2,
+		pulseTitle = true,
+	},
 } :: { [Rarity]: Intensity }
+
+local FALLBACK_INTENSITY: Rarity = "Common"
+
+local function intensityFor(rarity: Rarity): Intensity
+	return INTENSITY[rarity] or INTENSITY[FALLBACK_INTENSITY]
+end
 
 -- State -------------------------------------------------------------------------------
 
@@ -620,7 +642,8 @@ end
 -- One fade from a tinted flash back to clear. Reveals never flash faster than
 -- about once a second, so this stays well away from strobing.
 local function flashScreen(color: Color3, peak: number)
-	if peak <= 0 then
+	-- "Reduce motion and flashes" turns full-screen flashes off (the burst still plays as a glow).
+	if peak <= 0 or reduced then
 		return
 	end
 	flash.BackgroundColor3 = color:Lerp(WHITE, FLASH_WHITENESS)
@@ -1101,7 +1124,7 @@ local function buildRodCard(parent: Instance, position: UDim2, entry: RodEntry):
 	local nameLabel = centered({
 		Text = def.name,
 		Font = Kit.FontHeavy,
-		TextColor3 = if INTENSITY[rarity].pulseTitle then color:Lerp(C.Foam, 0.38) else C.Foam,
+		TextColor3 = if intensityFor(rarity).pulseTitle then color:Lerp(C.Foam, 0.38) else C.Foam,
 		Position = UDim2.new(0.5, 0, 0, 264),
 		Size = UDim2.fromOffset(innerWidth, 38),
 		ZIndex = Z_FOCUS + 1,
@@ -1445,7 +1468,7 @@ end
 local function miniBurst(parent: Instance, card: MiniCard)
 	local rarity: Rarity = card.spec.rarity
 	local color = Kit.RarityColor(rarity)
-	local fx = INTENSITY[rarity]
+	local fx = intensityFor(rarity)
 	playSound("burst")
 	playBurst(
 		parent,
@@ -1511,11 +1534,11 @@ end
 local function revealSingleRod(entry: RodEntry)
 	local rarity: Rarity = entry.def.rarity
 	local color = Kit.RarityColor(rarity)
-	local fx = INTENSITY[rarity]
+	local fx = intensityFor(rarity)
 	local focus = at(0, FOCUS_Y)
 	local frame = newScene()
 
-	addHeader(frame, "ROD GACHA SHRINE")
+	addHeader(frame, string.upper(Glossary.RodShrine)) -- was "ROD GACHA SHRINE" (Glossary: never "gacha")
 	startFlamePulse(color)
 
 	-- Build-up: the sealed crystal shakes and its glow climbs toward the rarity.
@@ -1632,7 +1655,7 @@ local function revealRodGrid(entries: { RodEntry })
 	local bestColor = Kit.RarityColor(bestRarity)
 	local frame = newScene()
 
-	addHeader(frame, `ROD GACHA SHRINE  ·  {count} PULLS`)
+	addHeader(frame, `{string.upper(Glossary.RodShrine)}  ·  {count} PULLS`)
 	startFlamePulse(bestColor)
 
 	-- Deal the cards face-down.
@@ -1959,7 +1982,7 @@ local function revealBaits(entries: { BaitEntry })
 		tween(crate.scale, CRATE_POP_TIME, { Scale = 0 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
 	end
 	playBurst(frame, focus, bestColor, CRATE_BURST_SIZE, CRATE_RAYS, CRATE_SPARKS, 1, Z_BACK)
-	flashScreen(bestColor, INTENSITY[bestRarity].flash * MINI_FX_SCALE)
+	flashScreen(bestColor, intensityFor(bestRarity).flash * MINI_FX_SCALE)
 	Debris:AddItem(crate.root, CRATE_POP_TIME)
 	task.wait(CRATE_POP_TIME)
 

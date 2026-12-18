@@ -20,11 +20,23 @@
 -- Colours avoid saturated red (Coral is the alert colour) and the Gold-currency yellow; every
 -- loop is <= 1 Hz and nothing flashes (WCAG 2.3.1 allows at most 3 flashes per second).
 -- Title names are fixed developer strings, so they need no TextService filtering.
+--
+-- Granted titles (retention build, Group C, 2026-12-19). Three more sources are paid by a server
+-- service instead of claimed in the Index, so they are never "claimable" (Progress says not
+-- earned) and the ClaimTitle remote refuses them; once granted they are worn like any other:
+--   Logbook     the season title on page 30 of an Angler's Logbook season (Config/Logbook themes;
+--               it returns every #Logbook.Themes seasons)              LogbookService
+--   Expedition  finishing a water's Expedition (Config/Expeditions)    ExpeditionService
+--   Challenge   a Tide Reset completed under a Challenge Tide rule (Prestige.ChallengeTides)
+--                                                                      PrestigeService
+-- They grant through IndexService.GrantTitle (auto-wear if it is at least the worn tier).
 
 local IndexRewards = require(script.Parent.IndexRewards)
 local MutationIndex = require(script.Parent.MutationIndex)
 
-export type TitleSource = { kind: "Milestone" | "Mutation", id: string }
+-- Milestone / Mutation: claimed in the Fish Index. Logbook / Expedition / Challenge: granted by a
+-- service (see the header); `id` is the theme, chain or rule group that pays it.
+export type TitleSource = { kind: "Milestone" | "Mutation" | "Logbook" | "Expedition" | "Challenge", id: string }
 export type Particle = "Droplets" | "Bubbles" | "Embers" | "Leaves" | "Motes" | "Sparkles"
 export type TitleDef = {
 	id: string,
@@ -34,6 +46,7 @@ export type TitleDef = {
 	colors: { Color3 }, -- 2-3 gradient stops, left to right (tier 1-2 use the first)
 	particle: Particle?, -- drawn from tier 5 up
 	flavor: string, -- one line shown in the Index
+	requirement: string?, -- how to earn a granted title (Logbook / Expedition / Challenge), one line
 }
 
 local Titles = {}
@@ -204,6 +217,97 @@ Titles.List = {
 		particle = "Sparkles",
 		flavor = "Gold on every species. There is nothing left to prove.",
 	},
+	-- Retention build (2026-12-19, Group C). Granted, never claimed (see the header).
+	-- Expedition titles: tier 4 (Sweep), the plan's tier, level with the water Masters: a chain is
+	-- ~10 h of play in one water, comparable to finishing that water's Bestiary.
+	{
+		id = "RiverPathfinder",
+		name = "River Pathfinder",
+		tier = 4,
+		source = { kind = "Expedition", id = "River" },
+		colors = { rgb(120, 220, 170), rgb(90, 190, 230), rgb(190, 245, 210) },
+		flavor = "Walked every bend of the River, rain and dark included.",
+		requirement = "Finish the River Expedition (five steps in the River).",
+	},
+	{
+		id = "AbyssExpeditioner",
+		name = "Abyss Expeditioner",
+		tier = 4,
+		source = { kind = "Expedition", id = "Abyss" },
+		colors = { rgb(90, 130, 255), rgb(100, 210, 255), rgb(60, 90, 210) },
+		flavor = "Charted the Abyss from the rail to the dark.",
+		requirement = "Finish the Abyss Expedition (five steps in the Abyss).",
+	},
+	{
+		id = "GrottoDelver",
+		name = "Grotto Delver",
+		tier = 4,
+		source = { kind = "Expedition", id = "Grotto" },
+		colors = { rgb(255, 170, 110), rgb(250, 210, 160), rgb(230, 140, 90) },
+		flavor = "Knows every vent pool in the Ember Grotto by its glow.",
+		requirement = "Finish the Grotto Expedition (opens at Tide 1).",
+	},
+	-- Logbook season titles: tier 4, page 30 of a season (~12 play days). One per theme; each
+	-- theme returns every three seasons, so none is ever gone for good.
+	{
+		id = "MistwaterChronicler",
+		name = "Mistwater Chronicler",
+		tier = 4,
+		source = { kind = "Logbook", id = "Mistwater" },
+		colors = { rgb(200, 236, 240), rgb(140, 200, 220), rgb(230, 248, 250) },
+		flavor = "Filled every page of a Mistwater Log.",
+		requirement = "Fill page 30 of the Angler's Logbook in a Mistwater season (returns every 3 seasons).",
+	},
+	{
+		id = "SunwakeChronicler",
+		name = "Sunwake Chronicler",
+		tier = 4,
+		source = { kind = "Logbook", id = "Sunwake" },
+		colors = { rgb(250, 205, 165), rgb(240, 225, 190), rgb(245, 180, 150) },
+		flavor = "Filled every page of a Sunwake Log.",
+		requirement = "Fill page 30 of the Angler's Logbook in a Sunwake season (returns every 3 seasons).",
+	},
+	{
+		id = "FrostcurrentChronicler",
+		name = "Frostcurrent Chronicler",
+		tier = 4,
+		source = { kind = "Logbook", id = "Frostcurrent" },
+		colors = { rgb(180, 220, 255), rgb(225, 240, 255), rgb(140, 170, 235) },
+		flavor = "Filled every page of a Frostcurrent Log.",
+		requirement = "Fill page 30 of the Angler's Logbook in a Frostcurrent season (returns every 3 seasons).",
+	},
+	-- Challenge Tide titles: tier 5 (Glow + particles), the plan's 4-5: a whole run (slot 8 and a
+	-- reset) under a rule from Tide 3, 1.3-3x a normal run (tools/sim/prestige.luau).
+	{
+		id = "BareHookLegend",
+		name = "Bare Hook Legend",
+		tier = 5,
+		source = { kind = "Challenge", id = "BareHook" },
+		colors = { rgb(200, 210, 220), rgb(132, 222, 236), rgb(170, 180, 200) },
+		particle = "Droplets",
+		flavor = "Filled a whole pond without a single bait.",
+		requirement = "Complete a Tide Reset under the Bare Hook Challenge Tide (from Tide 3).",
+	},
+	{
+		id = "DriftwoodPurist",
+		name = "Driftwood Purist",
+		tier = 5,
+		source = { kind = "Challenge", id = "StarterRod" },
+		colors = { rgb(196, 160, 120), rgb(150, 210, 160), rgb(170, 130, 95) },
+		particle = "Leaves",
+		flavor = "Needed nothing but the old Driftwood Rod.",
+		requirement = "Complete a Tide Reset under the Starter Rod Challenge Tide (from Tide 3).",
+	},
+	{
+		id = "SingleWaterSage",
+		name = "Single-Water Sage",
+		tier = 5,
+		source = { kind = "Challenge", id = "OneWater" },
+		colors = { rgb(120, 200, 255), rgb(170, 150, 255), rgb(100, 230, 220) },
+		particle = "Bubbles",
+		flavor = "Built a whole run from one water.",
+		requirement = "Complete a Tide Reset under the One Water Challenge Tide (from Tide 3).",
+	},
 } :: { TitleDef }
 
 local byId: { [string]: TitleDef } = {}
@@ -219,8 +323,13 @@ for _, def in Titles.List do
 	assert(#def.colors >= 1 and #def.colors <= 3, `Title "{def.id}" needs 1-3 colours`)
 	if def.source.kind == "Milestone" then
 		assert(IndexRewards.Get(def.source.id) ~= nil, `Title "{def.id}": unknown milestone "{def.source.id}"`)
-	else
+	elseif def.source.kind == "Mutation" then
 		assert(mutationTitles[def.source.id] ~= nil, `Title "{def.id}": unknown Mutation Index title`)
+	else
+		-- Granted titles: their configs (Logbook, Expeditions, Prestige) name them, and
+		-- tools/sim/economy.luau 7c / 7e / 7f checks both directions. Titles can't require those
+		-- configs (Prestige is required by half the game), so only the text is checked here.
+		assert(type(def.requirement) == "string" and def.requirement ~= "", `Title "{def.id}" needs a requirement`)
 	end
 	local key = def.source.kind .. ":" .. def.source.id
 	assert(bySource[key] == nil, `Two titles share the source {key}`)
@@ -239,6 +348,11 @@ function Titles.Get(id: string): TitleDef?
 	return byId[id]
 end
 
+-- Is this title paid by a service (Logbook / Expedition / Challenge) rather than claimed?
+function Titles.IsGranted(def: TitleDef): boolean
+	return def.source.kind ~= "Milestone" and def.source.kind ~= "Mutation"
+end
+
 -- The title a milestone grants (every milestone has one).
 function Titles.ForMilestone(milestoneId: string): TitleDef?
 	return bySource["Milestone:" .. milestoneId]
@@ -246,6 +360,9 @@ end
 
 -- How to earn it, in one line ("Discover 12 unique species across the Basin.").
 function Titles.Requirement(def: TitleDef): string
+	if def.requirement then
+		return def.requirement
+	end
 	if def.source.kind == "Milestone" then
 		local milestone = IndexRewards.Get(def.source.id)
 		return if milestone then milestone.description else ""
@@ -255,6 +372,7 @@ function Titles.Requirement(def: TitleDef): string
 end
 
 -- (progress, goal, earned) from the player's discovered species and Mutation Index summary.
+-- `earned` = claimable in the Fish Index; always false for a granted title (see the header).
 function Titles.Progress(
 	def: TitleDef,
 	discovered: { [string]: boolean },
@@ -266,6 +384,9 @@ function Titles.Progress(
 			return 0, 1, false
 		end
 		return IndexRewards.GetProgress(milestone, discovered)
+	elseif def.source.kind ~= "Mutation" then
+		-- Granted titles are never claimable here: their service pays them.
+		return 0, 1, false
 	end
 	local rule = mutationTitles[def.source.id]
 	if not rule then

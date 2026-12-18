@@ -6,6 +6,12 @@
 --   otherwise:      "Next: Golden Hour in 2d 4h" or "Next update in 2d 4h" (whichever is sooner)
 -- Everything is read from the server's Workspace attributes (LiveConfigService), so
 -- each countdown is the real schedule. It never links to a shop or a Robux offer.
+--
+-- F4 Shoal Runs (retention build): the chip also carries the shoal, from ShoalController.ChipInfo.
+-- A running shoal wins over everything (it lasts 3 min, a live event days) and adds the shared
+-- haul bar under its two lines; a shoal forecast wins over the quiet "Next ..." countdowns but not
+-- over a running event or boost. init.client.luau runs ShoalController.Init / Start (before this
+-- controller), like every other controller.
 
 local Players = game:GetService("Players")
 local TextService = game:GetService("TextService")
@@ -18,6 +24,7 @@ local Creatures = require(Shared.Config.Creatures)
 local Baits = require(Shared.Config.Baits)
 
 local Kit = require(script.Parent.Parent.UI.Kit)
+local ShoalController = require(script.Parent.ShoalController)
 
 -- Lagoon tokens: an Abyss chip for the quiet "next" countdown, a Lagoon chip with Brass trim for
 -- a running event or boost (information, so never Sun, which is kept for Gold itself).
@@ -32,6 +39,10 @@ local LiveEventController = {}
 local GAP_BELOW_FORECAST = 86
 local SINGLE_HEIGHT = 22
 local DOUBLE_HEIGHT = 36
+-- Running shoal: the two lines plus a 4 px haul bar. Desktop top 102 + 40 = 142 and compact
+-- 96 + 40 = 136 both end above the toasts (y = 146).
+local SHOAL_HEIGHT = 40
+local SHOAL_BAR_HEIGHT = 4
 local REFRESH_SECONDS = 1
 local TEXT_PAD = 16 -- design px of chip beyond the wider of its two lines
 -- The chip grows to fit its text instead of truncating, up to this width. It stays clear of
@@ -51,6 +62,7 @@ local ATTRIBUTES = {
 	"LiveMutation",
 	"NextUpdateAt",
 }
+local SHOAL_ATTRIBUTES = { "ShoalZone", "ShoalEndsAt", "ShoalProgress", "ShoalGoal", "ShoalNext", "ShoalNextAt" }
 
 local chip: Frame
 local chipWidth = 0
@@ -59,6 +71,8 @@ local gradient: UIGradient
 local stroke: UIStroke
 local titleLabel: TextLabel
 local detailLabel: TextLabel
+local shoalBar: Kit.ProgressBar
+local topOffset = 0 -- design px of the chip's top edge (layout)
 
 local function countdown(seconds: number): string
 	local s = math.max(0, math.floor(seconds))
@@ -123,8 +137,12 @@ local function textWidth(label: TextLabel, text: string): number
 	return TextService:GetTextSize(text, label.TextSize, label.Font, Vector2.new(10_000, 100)).X
 end
 
-local function show(title: string, detail: string?, active: boolean)
+local function show(title: string, detail: string?, active: boolean, barFraction: number?)
 	setStyle(active)
+	shoalBar.frame.Visible = barFraction ~= nil
+	if barFraction then
+		shoalBar.set(barFraction)
+	end
 	titleLabel.Text = title
 	detailLabel.Text = detail or ""
 	detailLabel.Visible = detail ~= nil
@@ -135,7 +153,8 @@ local function show(title: string, detail: string?, active: boolean)
 		needed = math.max(needed, textWidth(detailLabel, detail))
 	end
 	local width = math.clamp(math.ceil(needed) + TEXT_PAD, chipWidth, math.max(chipWidth, maxChipWidth))
-	chip.Size = UDim2.fromOffset(width, if detail then DOUBLE_HEIGHT else SINGLE_HEIGHT)
+	local height = if barFraction then SHOAL_HEIGHT elseif detail then DOUBLE_HEIGHT else SINGLE_HEIGHT
+	chip.Size = UDim2.fromOffset(width, height)
 	titleLabel.Size = UDim2.new(1, -12, 0, if detail then 18 else SINGLE_HEIGHT)
 	chip.Visible = true
 end
@@ -146,6 +165,11 @@ local function refresh()
 	end
 	local now = Workspace:GetServerTimeNow()
 	local boost = LiveEvents.Describe(multipliers())
+	local shoal = ShoalController.ChipInfo()
+	if shoal and shoal.running then
+		show(shoal.title, shoal.detail, true, shoal.progress)
+		return
+	end
 
 	local name = stringAttr("LiveEvent")
 	local endsAt = numberAttr("LiveEventEndsAt")
@@ -171,6 +195,11 @@ local function refresh()
 		return
 	end
 
+	if shoal then
+		show(shoal.title, shoal.detail, false)
+		return
+	end
+
 	local nextName = stringAttr("LiveEventNext")
 	local nextAt = numberAttr("LiveEventNextAt")
 	local updateAt = numberAttr("NextUpdateAt")
@@ -193,7 +222,8 @@ local function layout()
 	local centerWidth = if compact then 224 else 300 -- HUDController's weather banner width
 	chipWidth = centerWidth - 24
 	maxChipWidth = if compact then MAX_WIDTH_COMPACT else MAX_WIDTH_DESKTOP
-	chip.Position = UDim2.new(0.5, 0, 0, topMargin + GAP_BELOW_FORECAST)
+	topOffset = topMargin + GAP_BELOW_FORECAST
+	chip.Position = UDim2.new(0.5, 0, 0, topOffset)
 	chip.Size = UDim2.fromOffset(math.max(chipWidth, chip.Size.X.Offset), chip.Size.Y.Offset)
 	-- The Caption floor on both layouts (it renders at ~10 px at the 0.72 compact scale).
 	titleLabel.TextSize = T.Text.Caption
@@ -250,6 +280,15 @@ local function build()
 		Parent = chip,
 	})
 	Kit.TextStroke(detailLabel, C.Ink, 1)
+	-- F4: the shared shoal haul bar (Kelp: it fills toward a reward the player earns by fishing).
+	shoalBar = Kit.ProgressBar({
+		Name = "ShoalHaulBar",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -3),
+		Size = UDim2.new(1, -16, 0, SHOAL_BAR_HEIGHT),
+		Visible = false,
+		Parent = chip,
+	}, C.Kelp)
 	layout()
 	local camera = Workspace.CurrentCamera
 	if camera then
@@ -260,6 +299,15 @@ local function build()
 	gui.Parent = player:WaitForChild("PlayerGui")
 end
 
+-- Design px of the chip's bottom edge while it is visible, else nil (SocialController stacks its
+-- status pills under it so the two never overlap).
+function LiveEventController.ChipBottom(): number?
+	if not chip or not chip.Visible then
+		return nil
+	end
+	return topOffset + chip.Size.Y.Offset
+end
+
 function LiveEventController.Init()
 	build()
 end
@@ -267,6 +315,12 @@ end
 function LiveEventController.Start()
 	for _, name in ATTRIBUTES do
 		Workspace:GetAttributeChangedSignal(name):Connect(refresh)
+	end
+	for _, name in SHOAL_ATTRIBUTES do
+		Workspace:GetAttributeChangedSignal(name):Connect(refresh)
+	end
+	for _, name in { "ShoalCatches", "ShoalHauled" } do
+		Players.LocalPlayer:GetAttributeChangedSignal(name):Connect(refresh)
 	end
 	refresh()
 	task.spawn(function()

@@ -59,6 +59,11 @@ Performance.Creature = {
 	AuraDistanceLowVfx = 45, -- the same with the Low VFX setting (or a low-end device)
 	HighlightDistance = 140, -- Mythic / Void / Storm pond Highlights only within this (pool cap is 18)
 	ViewMargin = 8, -- studs added to a pond's bounding sphere for the frustum test (big fish poke out)
+	-- Fish per pond that draw mutation / rarity auras (best earners first; the rest swim without
+	-- particles). 2026-12-19: ponds grew to 14 Gold slots (18 with passes), so a full late pond could
+	-- run 18 x 3 auras x ~23/s; 12 is the old ladder's largest pond (8 Gold + 4 pass slots), so no
+	-- pond draws more aura particles than one could before. Highlights stay capped by their pool (18).
+	MaxAuraFishPerPond = 12,
 	-- Off-screen ponds closer than NearDistance still animate (the camera can swing
 	-- round in one frame); farther off-screen ponds only advance path time.
 }

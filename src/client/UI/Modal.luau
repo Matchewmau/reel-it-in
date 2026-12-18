@@ -72,6 +72,11 @@ local SCROLL_INSET = 10 -- a scrolling body keeps this margin from the window ed
 local AUTO_INSET = 12 -- an auto-height body's side and bottom margin
 local SCROLL_BAR = 6 -- visible enough to say "this scrolls"
 
+-- A tap on the scrim in the first moments after opening is ignored: the window is still popping
+-- in (Tokens.Motion.PanelIn), so a tap aimed at a button can land just outside the scaled window
+-- (playtest 2026-12-19: two taps on the finale's PULL MY ROD! closed the card instead).
+local SCRIM_GRACE_SECONDS = 0.45
+
 -- Above Roblox's default PlayerScripts contexts, so ButtonB is sunk before character controls
 -- see it (the Input Action System guide uses 2000 for the same job).
 local INPUT_PRIORITY = 2000
@@ -105,6 +110,7 @@ export type Options = {
 	bodyName: string?, -- default "Body"
 	closeSize: number?, -- desktop close button side (default 34); phones never go below the touch floor
 	keepOnBite: boolean?, -- true = stay open when a bite starts (default: close)
+	scrimCloses: boolean?, -- false = a tap on the scrim does nothing (X, Escape, ButtonB still close)
 }
 
 export type Handle = {
@@ -118,6 +124,9 @@ export type Handle = {
 	SetTitle: (text: string) -> (),
 	SetSubtitle: (text: string) -> (),
 	OnClose: (callback: () -> ()) -> (),
+	-- For a card whose one button must not be lost to a mis-tap (the guide finale's free pull):
+	-- false = only the X, Escape or ButtonB close it.
+	SetScrimCloses: (closes: boolean) -> (),
 }
 
 -- What the module-level registry needs from each pop-up.
@@ -283,6 +292,8 @@ function Modal.Create(parentGui: ScreenGui, opts: Options): Handle
 	local hasSubtitle = opts.subtitle ~= nil
 
 	local isOpen = false
+	local openedAt = 0
+	local scrimCloses = opts.scrimCloses ~= false
 	local openSerial = 0
 	local closeCallbacks: { () -> () } = {}
 	local popTween: Tween? = nil
@@ -570,6 +581,7 @@ function Modal.Create(parentGui: ScreenGui, opts: Options): Handle
 			other.close(false)
 		end
 		isOpen = true
+		openedAt = os.clock()
 		openSerial += 1
 		local serial = openSerial
 		current = entry
@@ -606,6 +618,9 @@ function Modal.Create(parentGui: ScreenGui, opts: Options): Handle
 	end
 
 	backdrop.Activated:Connect(function()
+		if not scrimCloses or os.clock() - openedAt < SCRIM_GRACE_SECONDS then
+			return
+		end
 		close(false)
 	end)
 	closeButton.Activated:Connect(function()
@@ -635,6 +650,9 @@ function Modal.Create(parentGui: ScreenGui, opts: Options): Handle
 		CloseButton = closeButton,
 		SetTitle = function(text: string)
 			title.Text = text
+		end,
+		SetScrimCloses = function(closes: boolean)
+			scrimCloses = closes
 		end,
 		SetSubtitle = function(text: string)
 			local label = subtitle

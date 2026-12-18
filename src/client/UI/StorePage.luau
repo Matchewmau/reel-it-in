@@ -321,6 +321,9 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 	local buttons: { Action } = {}
 	local pills: { ManagementPanel.Pill } = {}
 	local subtitle = item.description
+	-- Long item text (up to 400 characters for the Club) lives behind WHAT YOU GET; the card
+	-- keeps a one-line summary plus anything that must stay in view (renewal, random-item odds).
+	local details: ManagementPanel.RowDetails? = nil
 	local quality = if item.kind == "Subscription"
 		then "Robux · monthly"
 		elseif item.kind == "GamePass" then "Robux · one-time"
@@ -331,10 +334,20 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 	end
 
 	if item.kind == "Subscription" then
-		if #clubPerks > 0 then
-			subtitle ..= "\n• " .. table.concat(clubPerks, "\n• ")
+		local whatYouGet = { item.description }
+		for _, perk in clubPerks do
+			table.insert(whatYouGet, perk)
 		end
-		subtitle ..= "\nRenews monthly until you cancel in your Roblox subscriptions."
+		details = {
+			label = "WHAT YOU GET",
+			title = item.name,
+			sections = {
+				{ lines = whatYouGet },
+				{ heading = "Billing", lines = { "Renews monthly until you cancel in your Roblox subscriptions." } },
+			},
+		}
+		subtitle =
+			"Club tag, the Aurora Spire rod and daily bait. No Gold, Luck or odds.\nRenews monthly until you cancel."
 		if owned then
 			table.insert(pills, { text = "MEMBER", color = C.Kelp })
 		else
@@ -352,6 +365,11 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 
 	-- Rod finishes: wear / remove once owned (passes and the Club's own finish).
 	local skinId = item.rodSkin
+	local finishDef = if skinId and item.kind ~= "Subscription" then Monetization.GetRodSkin(skinId) else nil
+	if finishDef then
+		details = { label = "WHAT YOU GET", title = item.name, sections = { { lines = { item.description } } } }
+		subtitle = `{finishDef.description} Cosmetic only: no stat changes.`
+	end
 	if skinId and view and view.ownedSkins[skinId] then
 		local skin = Monetization.GetRodSkin(skinId)
 		if view.rodSkin == skinId then
@@ -408,6 +426,7 @@ local function itemRow(item: StoreItem, view: Types.StoreView?, pity: number): R
 		color = ROBUX_INK,
 		pills = if #pills > 0 then pills else nil,
 		buttons = buttons,
+		details = details,
 		-- Rod finishes show their own signature rod (each finish is a different rod, not a tint).
 		preview = if item.rodSkin then { kind = "RodFinish", id = item.rodSkin } else nil,
 		spinPreview = if item.rodSkin then true else nil,
@@ -498,7 +517,8 @@ function StorePage.Rows(snapshot: Snapshot): ({ Row }, string)
 				color = C.Brass,
 			})
 			for _, item in list do
-				table.insert(rows, itemRow(item, view, snapshot.pity.rod))
+				-- Robux shrine pulls keep their own pity counter (audit P0-4), never the Gold pulls' `rod`.
+				table.insert(rows, itemRow(item, view, snapshot.pity.robuxRod or 0))
 			end
 		end
 	end

@@ -39,6 +39,11 @@ type State = {
 	nextStarfall: number, -- 0 = no Leviathan timer running
 	nextSurge: number,
 	luckBuffUntil: number,
+	-- The part of income.total that counts as earned (Gold Earned board, Tide Pearls): the
+	-- `slotsUnlocked` best-earning slots holding caught fish. Robux pass slots and admin-granted
+	-- fish still pay, but not as earned (2026-12-18 audit, P1-3 / P1-4).
+	earnedIncome: number,
+	offlineAway: number?, -- seconds away at load, paid once the pass check answers (nil = done)
 	pendingIncome: number, -- passive gold paid since the last PondIncome report
 	nextIncomeReport: number, -- os.clock() deadline for the next report
 }
@@ -159,6 +164,47 @@ local function getPlotModel(plot: number): Instance?
 	return ponds and ponds:FindFirstChild("Pond" .. plot)
 end
 
+-- Gold from a creature counts as earned unless an admin or QA command granted it.
+local function isEarnedCreature(creature: CreatureInstance): boolean
+	return creature.granted ~= true
+end
+
+-- Pays `amount` split into its earned and not-earned parts by `earnedShare` (0..1).
+local function addSplitGold(player: Player, amount: number, earnedShare: number)
+	local earned = amount * math.clamp(earnedShare, 0, 1)
+	if earned > 0 then
+		DataService.AddGold(player, earned, true)
+	end
+	if amount - earned > 0 then
+		DataService.AddGold(player, amount - earned, false)
+	end
+end
+
+-- The earned part of a pond's income: the best `goldSlots` slots holding caught (not granted)
+-- fish. Pass slots add slots beyond the Gold ones, so their share is never earned, whichever
+-- physical slot they are.
+local function computeEarnedIncome(
+	pond: { [number]: CreatureInstance },
+	income: PondConfig.IncomeBreakdown,
+	goldSlots: number
+): number
+	local values: { number } = {}
+	for slot, value in income.perSlot do
+		local creature = pond[slot]
+		if creature and isEarnedCreature(creature) then
+			table.insert(values, value)
+		end
+	end
+	table.sort(values, function(a, b)
+		return a > b
+	end)
+	local earned = 0
+	for index = 1, math.min(goldSlots, #values) do
+		earned += values[index]
+	end
+	return math.min(earned, income.total)
+end
+
 -- Recomputes income + aura state after any pond change and replicates it.
 function PondService.Recompute(player: Player)
 	local profile = DataService.Get(player)
@@ -177,6 +223,7 @@ function PondService.Recompute(player: Player)
 		-- every reward paid in "seconds of income" alike.
 		incomeMultiplier = Prestige.GetMultiplier(profile.prestige, "PondIncome"),
 	})
+	state.earnedIncome = computeEarnedIncome(pond, state.income, profile.slotsUnlocked)
 
 	-- Aura timers start when the aura first appears. They are not reset by
 	-- re-slotting, so swapping a fish in and out can't fast-forward them.
@@ -301,7 +348,7 @@ function PondService.AutoSellOverflow(player: Player, newUid: string): AutoSale?
 	-- The cheapest fish is picked on its base price; the payout takes the Tide Reset sell
 	-- upgrade and the live Gold multiplier like every other sale.
 	local paid = LiveConfigService.ScaleGold(Prestige.SellValue(profile.prestige, pick))
-	DataService.AddGold(player, paid)
+	DataService.AddGold(player, paid, isEarnedCreature(pick))
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "AutoSell", 1, { gold = paid, speciesId = pick.speciesId })
 
@@ -332,7 +379,7 @@ function PondService.AutoAppraise(player: Player, creature: Types.CreatureInstan
 	end
 	profile.creatures[creature.uid] = nil
 	local paid = LiveConfigService.ScaleGold(Prestige.SellValue(profile.prestige, creature))
-	DataService.AddGold(player, paid)
+	DataService.AddGold(player, paid, isEarnedCreature(creature))
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "AutoSell", 1, { gold = paid, speciesId = creature.speciesId, source = "AutoAppraiser" })
 	return { uid = creature.uid, speciesId = creature.speciesId, gold = paid, appraiser = true }
@@ -406,7 +453,7 @@ local function handlePlace(player: Player, uid: any, slot: any): { [string]: any
 		return fail("Invalid request.")
 	end
 	if not profile.creatures[uid] then
-		return fail("You don't own that creature.")
+		return fail("You don't own that fish.")
 	end
 	if profile.creatures[uid].keepsake == true then
 		return fail("Keepsakes are trophies: show them off, they don't go in the pond.")
@@ -544,10 +591,10 @@ local function handleSell(player: Player, uid: any): { [string]: any }
 	end
 	local creature = profile.creatures[uid]
 	if not creature then
-		return fail("You don't own that creature.")
+		return fail("You don't own that fish.")
 	end
 	if creature.locked == true then
-		return fail("Unlock this creature before selling it.")
+		return fail("Unlock this fish before selling it.")
 	end
 	if findSlotOf(profile, uid) then
 		return fail("Remove it from your pond before selling.")
@@ -555,7 +602,7 @@ local function handleSell(player: Player, uid: any): { [string]: any }
 
 	local value = LiveConfigService.ScaleGold(Prestige.SellValue(profile.prestige, creature))
 	profile.creatures[uid] = nil
-	DataService.AddGold(player, value)
+	DataService.AddGold(player, value, isEarnedCreature(creature))
 	DataService.MarkDirty(player)
 	GameEvents.Fire(player, "Sell", 1, { gold = value })
 	return { ok = true, gold = value }
@@ -574,7 +621,7 @@ local function handleToggleLock(player: Player, uid: any): { [string]: any }
 	end
 	local creature = profile.creatures[uid]
 	if not creature then
-		return fail("You don't own that creature.")
+		return fail("You don't own that fish.")
 	end
 
 	if creature.keepsake == true then
@@ -604,6 +651,7 @@ local function handleSellBulk(player: Player, uids: any): { [string]: any }
 	local processed = 0
 	local skippedLocked = 0
 	local totalGold = 0
+	local grantedGold = 0 -- the part from admin-granted fish (not earned)
 
 	for _, rawUid in uids do
 		processed += 1
@@ -625,23 +673,28 @@ local function handleSellBulk(player: Player, uids: any): { [string]: any }
 			skippedLocked += 1
 			continue
 		end
-		totalGold += Prestige.SellValue(profile.prestige, creature)
+		local value = Prestige.SellValue(profile.prestige, creature)
+		totalGold += value
+		if not isEarnedCreature(creature) then
+			grantedGold += value
+		end
 		table.insert(soldUids, rawUid)
 	end
 
 	local soldCount = #soldUids
 	if soldCount == 0 then
 		if skippedLocked > 0 then
-			return fail("All selected creatures are locked.")
+			return fail("All selected fish are locked.")
 		end
-		return fail("No sellable creatures selected.")
+		return fail("No sellable fish selected.")
 	end
 
 	for _, uid in soldUids do
 		profile.creatures[uid] = nil
 	end
+	local earnedShare = if totalGold > 0 then 1 - grantedGold / totalGold else 1
 	totalGold = LiveConfigService.ScaleGold(totalGold)
-	DataService.AddGold(player, totalGold)
+	addSplitGold(player, totalGold, earnedShare)
 	DataService.MarkDirty(player)
 	-- ShowcaseService listens for "Sell" and stows the held creature if it was sold.
 	GameEvents.Fire(player, "Sell", soldCount, { gold = totalGold })
@@ -733,23 +786,33 @@ local function setPlotOwner(plot: number, player: Player?)
 	end
 end
 
+-- Pays the offline earnings captured at load (state.offlineAway), once. Called when the Robux
+-- pass check answers (so pass slots count) or after Offline.EntitlementWaitSeconds.
+-- 2026-12-18 audit: paid at 1x live Gold (P1-4; a Gold event must not multiply time away), and
+-- split like passive income: pass slots and granted fish are paid but not earned (P1-3).
 local function grantOfflineEarnings(player: Player, profile: Profile, state: State)
+	local away = state.offlineAway
+	state.offlineAway = nil
+	if away == nil then
+		return
+	end
 	local cfg = PondConfig.Offline
-	if not cfg.Enabled or profile.lastSeen <= 0 then
-		return
-	end
-	local away = os.time() - profile.lastSeen
-	if away < cfg.MinSeconds then
-		return
-	end
 	-- Phase 3.1: Still Waters raises the rate and the cap (Config/Prestige.luau keeps the
 	-- maxed rate at half of active income, so idling never beats playing).
 	local maxSeconds = cfg.MaxSeconds * Prestige.GetMultiplier(profile.prestige, "OfflineCap")
 	local rate = cfg.Rate * Prestige.GetMultiplier(profile.prestige, "OfflineRate")
-	local earned = LiveConfigService.ScaleGold(math.floor(state.income.total * math.min(away, maxSeconds) * rate))
+	local seconds = math.min(away, maxSeconds) * rate
+	local earned = math.floor(state.income.total * seconds)
 	if earned > 0 then
-		DataService.AddGold(player, earned)
-		GameEvents.Fire(player, "OfflineEarnings", 1, { gold = earned, awaySeconds = away })
+		local earnedShare = if state.income.total > 0 then state.earnedIncome / state.income.total else 1
+		addSplitGold(player, earned, earnedShare)
+		-- `earnedGold`: the part that counts as earned (a repeat of this payout, such as the
+		-- rewarded ad, should keep the same split).
+		GameEvents.Fire(player, "OfflineEarnings", 1, {
+			gold = earned,
+			earnedGold = math.floor(earned * math.clamp(earnedShare, 0, 1)),
+			awaySeconds = away,
+		})
 		Net.Event("Notify")
 			:FireClient(
 				player,
@@ -771,6 +834,8 @@ local function onProfileLoaded(player: Player, profile: Profile)
 		nextStarfall = 0,
 		nextSurge = 0,
 		luckBuffUntil = 0,
+		earnedIncome = 0,
+		offlineAway = nil,
 		pendingIncome = 0,
 		nextIncomeReport = os.clock() + PondConfig.IncomeReportSeconds,
 	}
@@ -780,9 +845,22 @@ local function onProfileLoaded(player: Player, profile: Profile)
 
 	applyPasses(player, state)
 	PondService.Recompute(player)
-	grantOfflineEarnings(player, profile, state)
 	-- Pass ownership is checked by MonetizationService (web calls, off the load path);
-	-- OnEntitlementsChanged below applies it when it lands.
+	-- OnEntitlementsChanged below applies it when it lands and then pays the offline earnings,
+	-- so pass slots count. A fallback pays them if the check never answers.
+	local cfg = PondConfig.Offline
+	if cfg.Enabled and profile.lastSeen > 0 then
+		local away = os.time() - profile.lastSeen
+		if away >= cfg.MinSeconds then
+			state.offlineAway = away
+			task.delay(cfg.EntitlementWaitSeconds, function()
+				local current = DataService.Get(player)
+				if states[player] == state and current then
+					grantOfflineEarnings(player, current, state)
+				end
+			end)
+		end
+	end
 end
 
 -- Reports the passive income paid since the last report (see PondConfig.IncomeReportSeconds).
@@ -878,7 +956,7 @@ function PondService.Start()
 						local mult = SocialBonusService.GetGoldMultiplier(player)
 							* LiveConfigService.GetGoldMultiplier()
 						local earned = state.income.total * mult * dt
-						DataService.AddGold(player, earned)
+						addSplitGold(player, earned, state.earnedIncome / state.income.total)
 						state.pendingIncome += earned
 					end
 					if now >= state.nextIncomeReport then
@@ -894,6 +972,10 @@ function PondService.Start()
 		if state then
 			applyPasses(player, state)
 			PondService.Recompute(player)
+			local profile = DataService.Get(player)
+			if profile and state.offlineAway ~= nil then
+				grantOfflineEarnings(player, profile, state)
+			end
 		end
 	end)
 end

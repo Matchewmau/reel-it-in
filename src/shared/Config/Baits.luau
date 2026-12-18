@@ -178,7 +178,7 @@ Baits.Defs = {
 		-- Was Epic & Legendary x2 with no floor. The new Uncommon floor already doubles every tier
 		-- above Common, so the boost drops to x1.5 (Epic 9.4% -> 14.6% on the starter rod).
 		rarityMultipliers = { Epic = 1.5, Legendary = 1.5 },
-		price = 40_000, -- was 15_000 (Rare prices: economy.luau section 6e)
+		price = 40_000, -- was 15_000 (Rare prices: reports/Rod and bait tier rework.md; economy.luau 6d)
 		bundle = 5,
 		description = "Freshwater only. Epic & Legendary ×1.5.",
 	},

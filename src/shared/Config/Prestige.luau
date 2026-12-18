@@ -20,6 +20,8 @@
 local Types = require(script.Parent.Parent.Types)
 local PondConfig = require(script.Parent.PondConfig)
 local Creatures = require(script.Parent.Creatures)
+local Baits = require(script.Parent.Baits)
+local Rarities = require(script.Parent.Rarities)
 
 type PrestigeState = Types.PrestigeState
 type CreatureInstance = Types.CreatureInstance
@@ -71,8 +73,15 @@ Prestige.Reward = {
 -- reset is the answer to that wall, so it is not offered before the wall is climbed, and
 -- it cannot be farmed by resetting early: a run must buy slots 4-8 again every time.
 -- Pass slots (Robux) don't count and are never taken away.
+-- 2026-12-19 (14 Gold slots): the requirement is no longer "every Gold slot". The last slot is now a
+-- 12-20 h goal, and a first reset that far out would leave the Ember Grotto and the Pearl shop
+-- unseen for days of play. Slot 10 is bought at ~2.5-3 h of guided play (longhorizon.luau), where
+-- the old requirement (slot 8 of the old ladder) sat, and it is past the save migration's slot 9 (the
+-- old slot 8 + the free 4th slot), so a run still has to climb the ladder's first wall. Slots
+-- 11-14 are the longer run a player can choose before resetting: Pearls are a square root of the
+-- run's Gold, so staying longer always pays more, less and less.
 Prestige.Requirement = {
-	GoldSlots = PondConfig.MaxGoldSlots,
+	GoldSlots = 10, -- was PondConfig.MaxGoldSlots (8 on the old ladder)
 }
 
 -- Two-step confirm on the client (the button arms, a second tap within this window resets).
@@ -107,6 +116,11 @@ Prestige.BiomeUnlocks = {
 -- 2.3-2.5 h; run 2 at ~1.07 h (ratio 0.42-0.47; 0.52 with Pearls unspent: kept rods and
 -- Index Luck do most of it); runs 3-6 at ~54-60 min. First pass (+15% income, +20% sell,
 -- 1.6x growth) put run 2 at ~0.42 with Pearls doing twice as much as now.
+-- 2026-12-18 audit (P1-5), guided sim player (tools/sim/model.luau), 40 players, seeds 1-3: run 1
+-- reaches slot 8 at 2.0-2.5 h and pays ~56-61 Pearls; run 2 at 0.55-0.84 of run 1 (0.80-1.03 with
+-- Pearls unspent: the guide, first-catch and Index Gold are paid in run 1 only, so kept rods help
+-- little and Pearls carry the speed-up); runs 3-6 at ~53-80 min. Rising Tide and Appraiser's
+-- Favour now grow 1.15x / 1.25x a level so they stay open over ~12 resets.
 Prestige.Upgrades = {
 	{
 		id = "RisingTide",
@@ -114,8 +128,11 @@ Prestige.Upgrades = {
 		description = "+10% pond Gold/sec",
 		effects = { { key = "PondIncome", perLevel = 0.10 } },
 		maxLevel = 25,
-		baseCost = 3,
-		costGrowth = 1.5,
+		-- 2026-12-18 audit (P1-5): 4 / x1.15, was 3 / x1.5. At x1.5 level 25 cost ~150k Pearls in
+		-- all (unreachable: a reset pays ~60-75 Pearls in the guided sim); now ~850, so the line
+		-- is still being bought around reset 12.
+		baseCost = 4, -- was 3
+		costGrowth = 1.15, -- was 1.5
 	},
 	{
 		id = "AppraisersFavour",
@@ -124,7 +141,7 @@ Prestige.Upgrades = {
 		effects = { { key = "SellPrice", perLevel = 0.10 } },
 		maxLevel = 10,
 		baseCost = 3,
-		costGrowth = 1.5,
+		costGrowth = 1.25, -- was 1.5 (all ten levels ~100 Pearls, was ~340)
 	},
 	{
 		id = "StillWaters",
@@ -211,12 +228,14 @@ Prestige.Shop = {
 		name = "Seed Purse",
 		kind = "SeedPurse",
 		description = "Start every run with Gold",
-		-- 20k, 60k (most of slot 4), 150k (slot 4 and a pull). Not counted as earned, so it
-		-- never pays Pearls back (DataService.AddGold's countsAsEarned). First pass was
-		-- 25k / 100k / 400k: with Deep Foundations it put runs 5-6 at ~31 min, at the floor.
+		-- 2026-12-19 (4 free slots): slot 5's price, slot 6's, then most of slot 7 (150k / 600k / 3M;
+		-- was 150k / 750k / 4M for slots 4 / 5 / most of 6 of the old ladder). Not counted as earned,
+		-- so it never pays Pearls back (DataService.AddGold's countsAsEarned). Was 20k / 60k /
+		-- 150k (first pass 25k / 100k / 400k), set against the old slot prices (75k / 375k):
+		-- after the 2026-12-18 slot reprice (x2-x8) that was under half of slot 4.
 		tideLevel = 1,
 		costs = { 5, 12, 30 },
-		values = { 20_000, 60_000, 150_000 },
+		values = { 150_000, 600_000, 3_000_000 }, -- was 150_000, 750_000, 4_000_000 (before: 20k / 60k / 150k)
 	},
 	{
 		id = "AutoAppraiser",
@@ -246,19 +265,23 @@ Prestige.Shop = {
 		name = "Deep Foundations",
 		kind = "Foundations",
 		description = "Gold pond slots you keep through a Tide Reset",
-		-- Slot 4 (75k), then slot 5 (375k). The requirement is still all 8 Gold slots, so a
-		-- run must still buy slots 6-8 (3.42M, 32.5M, 257M: the real wall) every time.
+		-- 2026-12-19 (4 free slots, requirement slot 10): slot 5 (150k), slot 6 (600k), then slot 7
+		-- (4M); a run must still buy slots 8-10 (12M, 38M, 300M: the real wall) every time. (Was
+		-- slots 4 / 5 / 6 of the old ladder with the requirement at all 8.)
+		-- 2026-12-18 audit (P1-5): 30 / 90 Pearls for 0.45M of slots was a trap (a run earned that
+		-- back in minutes, and 90 Pearls was more than a whole reset paid); now 8 / 20 / 45 and a
+		-- third level that keeps slot 6.
 		tideLevel = 3,
-		costs = { 30, 90 }, -- first pass 25 / 60 (see Seed Purse)
-		values = { 1, 2 },
+		costs = { 8, 20, 45 }, -- was 30, 90 (first pass 25 / 60)
+		values = { 1, 2, 3 }, -- was 1, 2
 	},
 	{
 		id = "GeodeSatchel",
 		name = "Geode Satchel",
 		kind = "Exchange",
 		description = "5 Mineral Geodes and 10 Vent Shrimp for the Ember Grotto",
-		-- 2 Pearls for 75k Gold worth of counter bait: a soak for spare Pearls, priced so it
-		-- never beats an upgrade level while one is open.
+		-- 2 Pearls for ~40k Gold of counter bait (5 Geodes 40k + 10 Shrimp 50): a soak for spare
+		-- Pearls, priced so it never beats an upgrade level while one is open.
 		tideLevel = 1,
 		costs = { 2 },
 		values = { 1 },
@@ -387,7 +410,7 @@ end
 -- Whether a player with this many Gold slots may reset, and the requirement in words.
 function Prestige.MeetsRequirement(goldSlotsUnlocked: number): (boolean, string)
 	local need = Prestige.Requirement.GoldSlots
-	return goldSlotsUnlocked >= need, `Own all {need} Gold pond slots`
+	return goldSlotsUnlocked >= need, `Own {need} pond slots`
 end
 
 -- Upgrades -------------------------------------------------------------------------------------
@@ -542,6 +565,188 @@ end
 
 function Prestige.IsBiomeUnlocked(tideLevel: number, biome: string): boolean
 	return tideLevel >= Prestige.BiomeLevel(biome)
+end
+
+-- F6 Challenge Tides (retention build plan, Group C) ---------------------------------------
+-- From Tide 3 a run can be played under one optional rule. Reaching every Gold slot and doing
+-- the Tide Reset under it pays the rule's title (Config/Titles, source kind "Challenge") and its
+-- pond trim (cosmetic; derived from owning the title). Pearls are paid normally and nothing else
+-- extra: no Pearls, Luck, odds or Gold, so a challenge never speeds the next run
+-- (`reports/Volcanic vents and prestige shop.md`: "a unique title and pond cosmetic, never
+-- power"). After Tide 3 a reset unlocks nothing new (audit ECO-2); this is the status layer.
+--
+-- When a rule applies. Choosing one at the very start of a run (no Gold slot bought this run and
+-- under FreshRunGold earned since the reset) starts it at once; otherwise it is armed and starts at
+-- the next Tide Reset. So a rule always covers a whole run: no picking a rule at slot 7.
+-- Dropping it (AbandonChallengeTide) is always allowed and costs nothing but the title.
+--
+-- Enforcement is server-side: FishingService asks PrestigeService.ChallengeAllows for the water,
+-- the rod and the bait of every cast and for every rod equip (refusal reason "ChallengeRule").
+--
+-- Run length: tools/sim/prestige.luau plays each rule from the Tide 3 state and asserts the
+-- challenge run takes TargetRunRatio x the same player's normal run (a real challenge, not a
+-- multi-day grind). Measured numbers: research_notes/Build/groupC_long_loops.md.
+export type ChallengeRuleDef = {
+	id: string, -- ChooseChallengeTide(ruleId)
+	group: string, -- the title / trim belongs to the group (the three One Water rules share one)
+	name: string,
+	description: string, -- one line for the Tide page
+	forbids: "Bait" | "Rod" | "Biome",
+	allowRod: string?, -- "Rod": the one rod allowed (stars kept)
+	water: string?, -- "Biome": the one water allowed
+	-- "Biome" rules also refuse every bait from outside that water (the any-water chase baits
+	-- included) and any bait above maxBaitRarity. Measured (tools/sim/prestige.luau, Tide-3 run):
+	-- one water alone 1.02-1.13x a normal run, one water + its own bait 1.00-1.56x, one water +
+	-- its own Common bait ~1.7x; TargetRunRatio is 1.3-3x, so the rule is the last one.
+	waterBaitOnly: boolean?,
+	maxBaitRarity: string?, -- highest bait rarity a waterBaitOnly rule accepts
+	titleId: string,
+	trimId: string, -- pond trim cosmetic (renderer not built yet: handoff)
+	trimName: string,
+}
+
+Prestige.ChallengeTides = {
+	UnlockTide = 3,
+	-- A run counts as "just started" (rule starts at once) while no Gold slot is bought and the
+	-- Gold earned since the reset is under the first Gold slot's price.
+	FreshRunGold = PondConfig.SlotCosts[PondConfig.FreeSlots + 1],
+	-- Challenge run length / the same player's normal run, median (tools/sim/prestige.luau).
+	TargetRunRatio = { min = 1.3, max = 3.0 },
+	Rules = {
+		{
+			id = "BareHook",
+			group = "BareHook",
+			name = "Bare Hook",
+			description = "No bait at all: every cast is a bare hook.",
+			forbids = "Bait",
+			titleId = "BareHookLegend",
+			trimId = "BareHookTrim",
+			trimName = "Weathered Hook Trim",
+		},
+		{
+			id = "StarterRod",
+			group = "StarterRod",
+			name = "Starter Rod",
+			description = "Only the Driftwood Rod (its stars stay).",
+			forbids = "Rod",
+			allowRod = "DriftwoodRod", -- Rods.Starter (economy.luau 7f checks they match)
+			titleId = "DriftwoodPurist",
+			trimId = "DriftwoodTrim",
+			trimName = "Driftwood Purist Trim",
+		},
+		{
+			id = "OneWaterFreshwater",
+			group = "OneWater",
+			name = "One Water: the River",
+			description = "Fish only in the River, Falls and Lagoon, with Earthworms or a bare hook.",
+			forbids = "Biome",
+			water = "Freshwater",
+			waterBaitOnly = true,
+			maxBaitRarity = "Common",
+			titleId = "SingleWaterSage",
+			trimId = "OneWaterTrim",
+			trimName = "Sage's Stone Trim",
+		},
+		{
+			id = "OneWaterSaltwater",
+			group = "OneWater",
+			name = "One Water: the Abyss",
+			description = "Fish only in The Abyss, with Krill Paste or a bare hook.",
+			forbids = "Biome",
+			water = "Saltwater",
+			waterBaitOnly = true,
+			maxBaitRarity = "Common",
+			titleId = "SingleWaterSage",
+			trimId = "OneWaterTrim",
+			trimName = "Sage's Stone Trim",
+		},
+		{
+			id = "OneWaterThermal",
+			group = "OneWater",
+			name = "One Water: the Ember Grotto",
+			description = "Fish only in the Ember Grotto, with Vent Shrimp or a bare hook.",
+			forbids = "Biome",
+			water = "Thermal",
+			waterBaitOnly = true,
+			maxBaitRarity = "Common",
+			titleId = "SingleWaterSage",
+			trimId = "OneWaterTrim",
+			trimName = "Sage's Stone Trim",
+		},
+	} :: { ChallengeRuleDef },
+}
+
+local challengeById: { [string]: ChallengeRuleDef } = {}
+for _, rule in Prestige.ChallengeTides.Rules do
+	assert(challengeById[rule.id] == nil, `Prestige: duplicate Challenge Tide {rule.id}`)
+	assert(#rule.id <= 32, `Prestige: Challenge Tide id {rule.id} is too long for the save`)
+	assert(rule.forbids ~= "Rod" or rule.allowRod ~= nil, `Prestige: {rule.id} needs allowRod`)
+	assert(rule.forbids ~= "Biome" or rule.water ~= nil, `Prestige: {rule.id} needs a water`)
+	challengeById[rule.id] = rule
+end
+
+function Prestige.GetChallenge(ruleId: string): ChallengeRuleDef?
+	return challengeById[ruleId]
+end
+
+-- The rule a run is under right now (nil = none, or only armed for the next reset).
+function Prestige.ActiveChallenge(challenge: { ruleId: string, startedAt: number }?): ChallengeRuleDef?
+	if not challenge or challenge.ruleId == "" or challenge.startedAt <= 0 then
+		return nil
+	end
+	return challengeById[challenge.ruleId]
+end
+
+-- Is the rule only armed (it starts at the next Tide Reset)?
+function Prestige.ChallengePending(challenge: { ruleId: string, startedAt: number }?): boolean
+	return challenge ~= nil and challenge.ruleId ~= "" and challenge.startedAt <= 0
+end
+
+local function rarityOrder(rarity: string): number
+	for index, id in Rarities.Order do
+		if id == rarity then
+			return index
+		end
+	end
+	return math.huge
+end
+
+-- Does a rule allow `id` of `kind`? (allowed, refusal message). Pure, shared with the sims.
+function Prestige.ChallengeAllows(rule: ChallengeRuleDef?, kind: string, id: string): (boolean, string?)
+	if rule and kind == "Bait" and rule.waterBaitOnly then
+		local bait = Baits.Get(id)
+		local maxOrder = if rule.maxBaitRarity then rarityOrder(rule.maxBaitRarity) else math.huge
+		if bait and (bait.biome ~= rule.water or rarityOrder(bait.rarity) > maxOrder) then
+			return false, `{rule.name} Challenge Tide: only this water's Common bait (or a bare hook) this run.`
+		end
+		return true, nil
+	end
+	if not rule or rule.forbids ~= kind then
+		return true, nil
+	end
+	if kind == "Bait" then
+		return false, `{rule.name} Challenge Tide: no bait this run. Cast with a bare hook.`
+	elseif kind == "Rod" then
+		if id == rule.allowRod then
+			return true, nil
+		end
+		return false, `{rule.name} Challenge Tide: only the Driftwood Rod this run.`
+	elseif kind == "Biome" then
+		if id == rule.water then
+			return true, nil
+		end
+		-- Name the water and its bait (the rule's own description: "Fish only in the Ember
+		-- Grotto, with Vent Shrimp or a bare hook."), so the refusal says where to go. The cast
+		-- refusal adds suggestedTravel = rule.water for the one-tap "Go fish" fix.
+		return false, `Challenge Tide: {rule.description}`
+	end
+	return true, nil
+end
+
+-- Is the run "just started" (a chosen rule applies at once rather than at the next reset)?
+function Prestige.IsFreshRun(state: ShopState?, goldSlotsUnlocked: number, lifetimeSinceReset: number): boolean
+	return goldSlotsUnlocked <= PondConfig.FreeSlots + Prestige.KeptSlots(state)
+		and lifetimeSinceReset < Prestige.ChallengeTides.FreshRunGold
 end
 
 return Prestige

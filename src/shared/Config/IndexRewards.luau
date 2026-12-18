@@ -247,6 +247,10 @@ IndexRewards.Milestones = {
 		-- Roe: all Index Roe stays <= 8, under a day of crate supply (economy.luau 5d1). Phoenix
 		-- Ember's Epic floor lifts Secret odds ~14x (0.02% -> 0.28% on the starter rod), so the
 		-- reward still feeds the Thermal Secret hunt.
+		-- 2026-12-18 audit: the hardest milestone (median ~25-28 h of play, longhorizon.luau
+		-- --hours 40) paid less than the capstone (300 s vs 600 s of income). Now it pays the most
+		-- Gold time of any milestone (900 s, floor 2M), twice the chase bait and a Free Rod Pull
+		-- (one 125M pull); still no Luck and no Roe.
 		id = "SecretKeeper",
 		title = "Secret Keeper",
 		description = `Catch both Secret species of the Basin ({STARTING_SECRETS}: one in each water).`,
@@ -254,12 +258,13 @@ IndexRewards.Milestones = {
 		biomes = STARTING_WATERS,
 		secret = true,
 		reward = {
-			gold = 300_000,
-			incomeSeconds = 300,
+			gold = 2_000_000, -- was 300_000
+			incomeSeconds = 900, -- was 300 (the capstone pays 600)
 			baitId = "PhoenixEmber",
-			baitCount = 5,
+			baitCount = 10, -- was 5
 			luckBonus = 0,
-			bonusBaits = { { baitId = "AmethystLure", count = 5 } },
+			freeRodPull = true, -- was none
+			bonusBaits = { { baitId = "AmethystLure", count = 10 } }, -- was 5
 		},
 	},
 } :: { MilestoneDef }

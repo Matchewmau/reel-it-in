@@ -24,6 +24,7 @@ local HubNpcController = require(Controllers.HubNpcController)
 local GachaRevealController = require(Controllers.GachaRevealController)
 local LeaderboardController = require(Controllers.LeaderboardController)
 local SocialController = require(Controllers.SocialController)
+local ShoalController = require(Controllers.ShoalController)
 local LiveEventController = require(Controllers.LiveEventController)
 local TitleController = require(Controllers.TitleController)
 
@@ -46,6 +47,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	GachaRevealController,
 	LeaderboardController,
 	SocialController,
+	ShoalController,
 	LiveEventController,
 	TitleController,
 }
@@ -103,7 +105,7 @@ end)
 ClientSettings.OnChanged(function(settings)
 	WaypointController.SetEnabled(settings.waypointBeam)
 	WaterfallVisualController.SetLowVfx(settings.lowVfx or Lod.LowVfx())
-	HubNpcController.SetReducedMotion(settings.reducedMotion)
+	HubNpcController.SetReducedMotion(ClientSettings.ReducesMotion(settings))
 end)
 -- Low-end devices (phones, low saved graphics quality) get Low VFX by default
 -- (Config/Performance LowEnd.ImpliesLowVfx); Lod also fires when the setting flips.

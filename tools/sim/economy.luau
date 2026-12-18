@@ -191,7 +191,7 @@ do
 	check(
 		"a save from before stacking (no `mutations`) earns what it did",
 		near(Creatures.BaseIncome(legacy), Creatures.BaseIncome(stacked), 1e-9)
-			and near(Creatures.BaseIncome(legacy), 36 * 2.5, 1e-9)
+			and near(Creatures.BaseIncome(legacy), 36 * Rarities.Get("Rare").incomeScale * 2.5, 1e-9)
 	)
 	check(
 		'ParseList refuses a typo and reads "Golden+VoidTouched"',
@@ -325,8 +325,8 @@ end
 
 local gar = fish("AlligatorGar", 2.0, "Golden")
 check(
-	"GoldPerSec = BaseGold * ratio^1.5 * mutation",
-	near(Creatures.BaseIncome(gar), 36 * 2 ^ 1.5 * 2.5, 1e-6),
+	"GoldPerSec = BaseGold * tier incomeScale * ratio^1.5 * mutation",
+	near(Creatures.BaseIncome(gar), 36 * Rarities.Get("Rare").incomeScale * 2 ^ 1.5 * 2.5, 1e-6),
 	tostring(Creatures.BaseIncome(gar))
 )
 
@@ -342,7 +342,7 @@ check(
 )
 check(
 	"Regeneration: non-adjacent slot and the Axolotl itself unchanged",
-	near(regen.perSlot[5], 3, 1e-6) and near(regen.perSlot[2], 140, 1e-6)
+	near(regen.perSlot[5], 3, 1e-6) and near(regen.perSlot[2], 140 * Rarities.Get("Epic").incomeScale, 1e-6)
 )
 
 local harmony = PondConfig.ComputeIncome({
@@ -353,7 +353,33 @@ local harmony = PondConfig.ComputeIncome({
 check("Tidal Harmony: +8% per unique species (2 unique = x1.16)", near(harmony.pondMultiplier, 1.16, 1e-6))
 
 local starfall = PondConfig.ComputeIncome({ [1] = fish("CelestialLeviathan", 1) }, { starfall = true })
-check("Cosmic Tide: Starfall doubles income", near(starfall.total, 3600 * 2, 1e-6))
+check("Cosmic Tide: Starfall doubles income", near(starfall.total, 3600 * Rarities.Get("Mythic").incomeScale * 2, 1e-6))
+
+-- Tier income scale (Rarities incomeScale, 2026-12-19): every tier still out-earns the whole tier
+-- below it at the same weight, Common and Uncommon are untouched, and no scale rises with rarity.
+do
+	local lo: { [string]: number }, hi: { [string]: number } = {}, {}
+	for _, species in Creatures.List do
+		local pay = species.baseGold * Rarities.Get(species.rarity).incomeScale
+		lo[species.rarity] = math.min(lo[species.rarity] or math.huge, pay)
+		hi[species.rarity] = math.max(hi[species.rarity] or 0, pay)
+	end
+	local ordered, falling = true, true
+	for index = 2, #Rarities.Order do
+		local below, tier = Rarities.Order[index - 1], Rarities.Order[index]
+		if lo[tier] and hi[below] and lo[tier] <= hi[below] then
+			ordered = false
+		end
+		if Rarities.Get(tier).incomeScale > Rarities.Get(below).incomeScale then
+			falling = false
+		end
+	end
+	check("every tier's cheapest fish out-earns the tier below's best (after incomeScale)", ordered)
+	check(
+		"incomeScale never rises with rarity, and Common / Uncommon keep their pay",
+		falling and Rarities.Get("Common").incomeScale == 1 and Rarities.Get("Uncommon").incomeScale == 1
+	)
+end
 
 local hoard = PondConfig.GetFishingModifiers({ [1] = fish("JadeRiverDragon", 1), [2] = fish("AbyssalAngler", 1) })
 check(
@@ -365,25 +391,75 @@ check(
 
 print("\n== Rod gacha ==")
 do
-	local pulls = 300_000
-	local counts, pity, worstDrought = {}, 0, 0
+	-- Owner decision 2026-12-19: Epic+ by pull 50, Legendary+ by 100, Mythic by 200 (Rods.PityTiers).
+	local pulls = 600_000
+	local counts, pity = {}, Rods.NewPity()
+	local drought = { epic = 0, legendary = 0, mythic = 0 }
+	local worst = { epic = 0, legendary = 0, mythic = 0 }
+	local mythicWaits: { number } = {}
 	for _ = 1, pulls do
 		local rodId, newPity = Rods.RollPull(rng, pity)
 		pity = newPity
-		worstDrought = math.max(worstDrought, pity)
 		local rarity = Rods.Defs[rodId].rarity
 		counts[rarity] = (counts[rarity] or 0) + 1
+		for _, tier in Rods.PityTiers do
+			drought[tier.key] += 1
+			if Rarities.IsAtLeast(rarity, tier.rarity) then
+				worst[tier.key] = math.max(worst[tier.key], drought[tier.key])
+				if tier.key == "mythic" then
+					table.insert(mythicWaits, drought.mythic)
+				end
+				drought[tier.key] = 0
+			end
+		end
 	end
 	local parts = {}
 	for _, rarity in Rarities.Order do
 		table.insert(parts, string.format("%s %.2f%%", rarity, (counts[rarity] or 0) / pulls * 100))
 	end
 	print("  observed (pity included): " .. table.concat(parts, " | "))
-	check(
-		`pity guarantees Epic+ within {Rods.Gacha.PityThreshold} pulls`,
-		worstDrought < Rods.Gacha.PityThreshold,
-		`worst drought {worstDrought}`
+	for _, tier in Rods.PityTiers do
+		check(
+			`pity guarantees {tier.rarity}{if tier.rarity == "Mythic" then "" else "+"} by pull {tier.threshold}`,
+			worst[tier.key] <= tier.threshold,
+			`longest wait {worst[tier.key]}`
+		)
+	end
+	table.sort(mythicWaits)
+	local atPity = 0
+	for _, wait in mythicWaits do
+		if wait == 200 then
+			atPity += 1
+		end
+	end
+	print(
+		string.format(
+			"  pulls to the Mythic rod: median %d, p25 %d, %.0f%% on the pity pull; worst case %s Gold",
+			mythicWaits[math.max(1, #mythicWaits // 2)],
+			mythicWaits[math.max(1, #mythicWaits // 4)],
+			atPity / #mythicWaits * 100,
+			tostring(Rods.PityTiers[1].threshold * Rods.Gacha.PullCost)
+		)
 	)
+	-- Due on the same pull: the highest tier wins (pull 200 is a Mythic even with Epic due too).
+	local both = { epic = Rods.PityTiers[3].threshold - 1, legendary = 50, mythic = Rods.PityTiers[1].threshold - 1 }
+	local onlyMythic = true
+	for _ = 1, 2000 do
+		local rodId, after = Rods.RollPull(rng, both)
+		onlyMythic = onlyMythic and Rods.Defs[rodId].rarity == "Mythic" and after.epic == 0 and after.legendary == 0
+	end
+	check("when several guarantees are due, the highest wins and resets the lower counters", onlyMythic)
+	-- A Robux table (Epic counter only) never grows the Gold counters and uses Gacha.PityThreshold.
+	local robux = { epic = Rods.Gacha.PityThreshold - 1 }
+	local robuxOk = true
+	for _ = 1, 2000 do
+		local rodId, after = Rods.RollPull(rng, robux)
+		robuxOk = robuxOk
+			and Rarities.IsAtLeast(Rods.Defs[rodId].rarity, "Epic")
+			and after.legendary == nil
+			and after.mythic == nil
+	end
+	check("Robux pity (one Epic+ counter) stays separate and fires at Gacha.PityThreshold", robuxOk)
 
 	local state = { stars = 1, shards = 0 }
 	local dupes = 0
@@ -431,13 +507,13 @@ do
 	local minRarity = Rods.WelcomeMinRarity()
 	local below = 0
 	for _ = 1, 20_000 do
-		local rodId = Rods.RollPull(rng, 0, false, minRarity)
+		local rodId = Rods.RollPull(rng, Rods.NewPity(), false, minRarity)
 		if not Rarities.IsAtLeast(Rods.Defs[rodId].rarity, minRarity) then
 			below += 1
 		end
 	end
 	local welcomeOdds, welcomeOk = 0, true
-	for _, entry in Rods.GetPullOdds(0, false, minRarity) do
+	for _, entry in Rods.GetPullOdds(Rods.NewPity(), false, minRarity) do
 		welcomeOdds += entry.pct
 		welcomeOk = welcomeOk and Rarities.IsAtLeast(entry.rarity, minRarity)
 	end
@@ -475,13 +551,42 @@ do
 			fuseTotal
 		)
 	)
-	check("maxing every rod by fusion costs over 20x the whole slot ladder", fuseTotal > 20 * slotTotal)
+	-- 2026-12-19: was "over 20x the whole slot ladder" (the 3-to-8 ladder cost ~2.3B). The 14-slot
+	-- ladder is itself a 12-20 h goal, so fusion now has to outlast it, not dwarf it.
+	check("maxing every rod by fusion costs over 2x the whole slot ladder", fuseTotal > 2 * slotTotal)
 
-	-- Slots 4-5 keep the first-session pace: GDD price x PriceScale, no late growth.
+	-- The first Gold slot keeps the old first slot's price, so the guide's last step lands early.
 	check(
-		"slots 4 and 5 are unchanged (GDD x PriceScale)",
-		PondConfig.SlotCosts[4] == 500 * PondConfig.PriceScale
-			and PondConfig.SlotCosts[5] == 2_500 * PondConfig.PriceScale
+		"the first Gold slot costs 150k (the 3-to-8 ladder's slot 4)",
+		PondConfig.SlotCosts[PondConfig.FreeSlots + 1] == 150_000
+	)
+	check(
+		"4 free slots, Gold slots to 14, passes to 18 (owner 2026-12-19)",
+		PondConfig.FreeSlots == 4 and PondConfig.MaxGoldSlots == 14 and PondConfig.MaxSlots == 18
+	)
+	check("the rod pull is a flat 35M (owner 2026-12-19)", Rods.Gacha.PullCost == 35_000_000)
+	-- Save migration (DataService): old-ladder saves keep every bought slot plus the new free one.
+	local migrateOk = PondConfig.MigrateLegacySlots(3) == 4
+		and PondConfig.MigrateLegacySlots(4) == 5
+		and PondConfig.MigrateLegacySlots(8) == 9
+		and PondConfig.MigrateLegacySlots(nil) == PondConfig.FreeSlots
+		and PondConfig.MigrateLegacySlots(0 / 0) == PondConfig.FreeSlots
+		and PondConfig.MigrateLegacySlots(-5) == PondConfig.FreeSlots
+		and PondConfig.MigrateLegacySlots(99) == PondConfig.MaxGoldSlots
+	check("old saves migrate 3 -> 4, 4 -> 5, 8 -> 9 (no slot lost); bad values fall back to the free slots", migrateOk)
+	-- The saved pity shape round-trips (DataService seeds old saves' rodLegendary / rodMythic from
+	-- their Epic+ counter `rod` before this is read).
+	local seeded = Rods.PityFromSave({ rod = 37, rodLegendary = 60, rodMythic = 150 })
+	local written = { rod = 0, rodLegendary = 0, rodMythic = 0 }
+	Rods.WritePity(written, seeded)
+	check(
+		"PityFromSave / WritePity round-trip the three Gold pity counters",
+		seeded.epic == 37
+			and seeded.legendary == 60
+			and seeded.mythic == 150
+			and written.rod == 37
+			and written.rodLegendary == 60
+			and written.rodMythic == 150
 	)
 	local slotsRise = true
 	for slot = PondConfig.FreeSlots + 2, PondConfig.MaxGoldSlots do
@@ -625,9 +730,11 @@ do
 			and #scheduleProblems == 1
 	)
 	local default = LiveEvents.ParseSchedule(nil)
+	-- Off by default (audit 2026-12-18): a countdown to "the next update" is honest only in a week
+	-- that ships one. Turned on in Configs, it is Saturday 14:00 UTC with a Storm hour.
 	check(
-		"default update slot is Saturday 14:00 UTC with a Storm hour",
-		default.enabled and default.weekday == 6 and default.hourUtc == 14 and default.boostWeather == "Storm"
+		"default update slot is off, and Saturday 14:00 UTC with a Storm hour when turned on",
+		not default.enabled and default.weekday == 6 and default.hourUtc == 14 and default.boostWeather == "Storm"
 	)
 end
 
@@ -635,7 +742,9 @@ print("\n== Live events: resolution ==")
 do
 	local thu = LiveEvents.ParseTime("2026-12-17T09:30:00Z") :: number
 	local sat = LiveEvents.ParseTime("2026-12-19T14:00:00Z") :: number
-	local schedule = LiveEvents.DefaultSchedule
+	-- The default slot is off; these tests turn it on, as in a week that ships an update.
+	local schedule = table.clone(LiveEvents.DefaultSchedule)
+	schedule.enabled = true
 	check("next update from Thursday is Saturday 14:00", LiveEvents.NextUpdateAt(schedule, thu) == sat)
 	check(
 		"at the update instant the next slot is a week later",
@@ -677,8 +786,93 @@ do
 		"effective multipliers are clamped",
 		effective.luck == LiveEvents.EffectiveMax
 			and effective.gold == LiveEvents.EffectiveMin
-			and effective.mutation == 2
+			and effective.mutation == LiveEvents.MutationEffectiveMax
 	)
+
+	-- P1-2 (audit 2026-12-18): the live mutation multiplier has its own ceiling. Mutations stack, so
+	-- the multiplier acts almost exponentially; measured on the strongest cast the game allows
+	-- (Chronos Sovereign Rod at max stars + Starlight Roe on a Storm night) and on a plain cast
+	-- (starter rod, Earthworm, clear day). Bounds: at the ceiling the average catch multiplier is at
+	-- most MUTATION_EVENT_BOUND x its 1x value, 3+ stacks stay a small share of plain casts and under
+	-- STRONG_STACK3_MAX of the strongest casts. At the old 5x ceiling the strongest cast went
+	-- x7.27 -> x39 with 3+ stacks on most catches; at 1.5x it measured x7.27 -> x11.6 (3+ stacks
+	-- 11% -> 31%), the plain cast x1.087 -> x1.131.
+	do
+		local MUTATION_EVENT_BOUND = 1.75 -- an event lifts the average catch by at most 75% (5x: +436%)
+		local PLAIN_STACK3_MAX = 0.01 -- 3+ stacks on a plain cast during a capped event
+		local STRONG_STACK3_MAX = 0.40 -- 3+ stacks on the strongest cast during a capped event
+		local SAMPLES = 60_000
+		local chronos = Rods.Defs.ChronosSovereignRod
+		local roe = Baits.Defs.StarlightRoe
+		local worm = Baits.Defs.Earthworm
+		local starter = Rods.Defs[Rods.Starter]
+		local function measure(rod: any, stars: number, bait: any, weather: string, night: boolean, live: number)
+			local stats = Rods.GetStats(rod.id, stars)
+			local ctx = {
+				mutationBonus = Mutations.CombineBonus(stats.mutationBonus, bait.mutationBonus or 0, live),
+				isNight = night,
+				weather = weather,
+				affinity = Mutations.MergeAffinity(rod.mutationAffinity, bait.mutationAffinity),
+				unlocked = Mutations.MergeUnlocks(rod.unlocksMutations, bait.unlocksMutations),
+			}
+			local total, stack3 = 0, 0
+			for _ = 1, SAMPLES do
+				local list = Mutations.RollAll(rng, ctx :: any)
+				total += Mutations.CombinedMultiplier(list)
+				if #list >= 3 then
+					stack3 += 1
+				end
+			end
+			return total / SAMPLES, stack3 / SAMPLES
+		end
+		local cap = LiveEvents.MutationEffectiveMax
+		local strong1, strongStack1 = measure(chronos, Rods.Stars.Max, roe, "Storm", true, 1)
+		local strongCap, strongStackCap = measure(chronos, Rods.Stars.Max, roe, "Storm", true, cap)
+		local strongOld = measure(chronos, Rods.Stars.Max, roe, "Storm", true, LiveEvents.EffectiveMax)
+		local plain1, plainStack1 = measure(starter, 1, worm, "Clear", false, 1)
+		local plainCap, plainStackCap = measure(starter, 1, worm, "Clear", false, cap)
+		print(
+			string.format(
+				"  live mutation: strongest cast x%.2f at 1x, x%.2f at the %.1fx ceiling (x%.2f at %gx), 3+ stacks %.1f%% -> %.1f%%",
+				strong1,
+				strongCap,
+				cap,
+				strongOld,
+				LiveEvents.EffectiveMax,
+				strongStack1 * 100,
+				strongStackCap * 100
+			)
+		)
+		print(
+			string.format(
+				"  live mutation: plain cast x%.3f at 1x, x%.3f at the ceiling, 3+ stacks %.2f%% -> %.2f%%",
+				plain1,
+				plainCap,
+				plainStack1 * 100,
+				plainStackCap * 100
+			)
+		)
+		check("the live mutation ceiling is under the Luck / Gold ceiling", cap < LiveEvents.EffectiveMax and cap >= 1)
+		check(
+			`a capped mutation event lifts the strongest cast's average catch by at most x{MUTATION_EVENT_BOUND}`,
+			strongCap <= strong1 * MUTATION_EVENT_BOUND,
+			string.format("(x%.2f vs x%.2f)", strongCap, strong1)
+		)
+		check(
+			`a capped mutation event lifts a plain cast's average catch by at most x{MUTATION_EVENT_BOUND}`,
+			plainCap <= plain1 * MUTATION_EVENT_BOUND
+		)
+		check(
+			`3+ stacks stay under {STRONG_STACK3_MAX * 100}% of the strongest casts during a capped event`,
+			strongStackCap < STRONG_STACK3_MAX,
+			string.format("(%.1f%%)", strongStackCap * 100)
+		)
+		check(
+			`3+ stacks stay under {PLAIN_STACK3_MAX * 100}% of plain casts during a capped event`,
+			plainStackCap < PLAIN_STACK3_MAX,
+			string.format("(%.2f%%)", plainStackCap * 100)
+		)
+	end
 
 	local stormy = LiveEvents.ParseCalendar({
 		{ id = "s", start = sat - 7200, ["end"] = sat - 1800, weather = "Rain" },
@@ -753,13 +947,15 @@ do
 	check("a summon on the plain chain is accepted", Weather.StartEvent(state, rng, t0 + 600, "Storm", 120, "Summon"))
 	check("a summon can replace a summon", Weather.StartEvent(state, rng, t0 + 610, "Rain", 120, "Summon"))
 
-	-- 28 days of the real default schedule + the example calendar, with a summon
+	-- 28 days of the default schedule (on) + the example calendar, with a summon
 	-- attempt every 10-30 min. The forecast must always come true unless a summon
 	-- interrupts, live windows must always show their weather, and summons must never
 	-- start inside one.
 	local start = LiveEvents.ParseTime("2026-12-11T00:00:00Z") :: number
 	local calendar = LiveEvents.ParseCalendar(serde.decode("json", LiveEvents.ExampleCalendarJson))
-	local schedule = LiveEvents.DefaultSchedule
+	-- The default schedule turned on (every week ships an update): the busiest case.
+	local schedule = table.clone(LiveEvents.DefaultSchedule)
+	schedule.enabled = true
 	local walk = Weather.NewScheduler(rng, start, Weather.Calm, Weather.OpeningCalmSeconds)
 	Weather.SetSegments(walk, rng, start, LiveEvents.WeatherSegments(calendar, schedule, start))
 	local t = start
@@ -1211,10 +1407,18 @@ do
 	-- Titles.luau asserts at load that every milestone and Mutation Index rule names exactly one
 	-- title; requiring it here runs those checks under the sim.
 	local Titles = requireNode(shared.Config.Titles)
+	-- Claimed titles only: Logbook / Expedition / Challenge titles are granted by their services
+	-- (retention build, Group C; checked in 7c / 7e / 7f).
+	local claimable = 0
+	for _, def in Titles.List do
+		if not Titles.IsGranted(def) then
+			claimable += 1
+		end
+	end
 	check(
 		"every milestone and Mutation Index title has one wearable title",
-		#Titles.List == #IndexRewards.Milestones + #MutationIndex.Titles,
-		`({#Titles.List} titles)`
+		claimable == #IndexRewards.Milestones + #MutationIndex.Titles,
+		`({claimable} claimable titles)`
 	)
 	local capstoneTop = true
 	for _, def in Titles.List do
@@ -1233,8 +1437,9 @@ do
 		end
 	end
 	check("completing the Bestiary pays Mythic bait (Starlight Roe)", roe >= 5, `{roe} Roe`)
-	-- Chase-bait supply ceiling: all milestone Roe together stay under a day of Merchant stock
-	-- (~0.33 per hour), so the Index never replaces the Merchant as the Roe faucet.
+	-- Chase-bait supply ceiling: all milestone Roe together stay under about a day of full-stock
+	-- Bait Crate play (~0.31 Roe an hour), so the Index never replaces the crate as the Roe faucet.
+	-- (The label used to say "Merchant": the Merchant stopped selling chase bait on 2026-12-18.)
 	local allRoe = 0
 	for _, def in IndexRewards.Milestones do
 		for _, grant in IndexRewards.BaitGrants(def.reward) do
@@ -1243,7 +1448,7 @@ do
 			end
 		end
 	end
-	check("all Index Roe <= 8 (one-off, under a day of Merchant supply)", allRoe <= 8, `{allRoe} Roe`)
+	check("all Index Roe <= 8 (one-off, about a day of full-stock Bait Crate supply)", allRoe <= 8, `{allRoe} Roe`)
 	check(
 		"the Secret Keeper title sits below the Prismatic capstones (tier 6)",
 		Titles.ForMilestone("SecretKeeper") ~= nil and (Titles.ForMilestone("SecretKeeper") :: any).tier == 6
@@ -2039,11 +2244,25 @@ do
 		end
 		return total
 	end
-	for _, case in { { 0, false }, { 20, false }, { Rods.Gacha.PityThreshold - 1, false }, { 0, true } } do
-		local odds = Rods.GetPullOdds(case[1], case[2])
+	local pityCases = {
+		{ "none", Rods.NewPity(), false },
+		{ "20 pulls", { epic = 20, legendary = 20, mythic = 20 }, false },
+		{ "Epic due", Rods.PityDueAt("Epic"), false },
+		{ "Legendary due", Rods.PityDueAt("Legendary"), false },
+		{ "Mythic due", Rods.PityDueAt("Mythic"), false },
+		{ "guaranteed", Rods.NewPity(), true },
+		{ "Robux", { epic = Rods.Gacha.PityThreshold - 1 }, false },
+	}
+	for _, case in pityCases do
+		local odds = Rods.GetPullOdds(case[2], case[3])
+		local floorOk = true
+		local due = Rods.DuePity(case[2])
+		for _, entry in odds do
+			floorOk = floorOk and (due == nil or Rarities.IsAtLeast(entry.rarity, due))
+		end
 		check(
-			`shrine odds sum to 100% (pity {case[1]}, guaranteed {case[2]})`,
-			near(sum(odds), 100, 1e-9),
+			`shrine odds sum to 100% and respect the due floor ({case[1]})`,
+			near(sum(odds), 100, 1e-9) and floorOk,
 			tostring(sum(odds))
 		)
 	end
@@ -2052,46 +2271,58 @@ do
 	for _ in Rods.Defs do
 		allRods += 1
 	end
-	check("shrine odds list every rod", #Rods.GetPullOdds(0, false) == allRods, tostring(#Rods.GetPullOdds(0, false)))
+	check(
+		"shrine odds list every rod",
+		#Rods.GetPullOdds(Rods.NewPity(), false) == allRods,
+		tostring(#Rods.GetPullOdds(Rods.NewPity(), false))
+	)
 
 	-- Monte Carlo: the disclosed per-rod odds match RollPull (unforced, at pity 0).
 	local pulls = 400_000
 	local counts: { [string]: number } = {}
 	for _ = 1, pulls do
-		local rodId = Rods.RollPull(rng, 0)
+		local rodId = Rods.RollPull(rng, Rods.NewPity())
 		counts[rodId] = (counts[rodId] or 0) + 1
 	end
 	local worst = 0
-	for _, entry in Rods.GetPullOdds(0, false) do
+	for _, entry in Rods.GetPullOdds(Rods.NewPity(), false) do
 		local observed = (counts[entry.rodId] or 0) / pulls * 100
 		worst = math.max(worst, math.abs(observed - entry.pct))
 	end
 	check("disclosed shrine odds match RollPull (max error < 0.25 pp)", worst < 0.25, string.format("%.3f", worst))
 
-	-- Consolidated Epic+ rate (pity included) matches a long simulated run.
-	local pity, epics = 0, 0
-	local runs = 400_000
+	-- Consolidated rates (pity included): the disclosed figure is a lower bound ("at least"), since
+	-- a lower tier's pity pull can also land a higher tier; it must stay within 25% of a long run.
+	local pity = Rods.NewPity()
+	local hits: { [string]: number } = {}
+	local runs = 600_000
 	for _ = 1, runs do
 		local rodId, newPity = Rods.RollPull(rng, pity)
 		pity = newPity
-		if Rarities.IsAtLeast(Rods.Defs[rodId].rarity, "Epic") then
-			epics += 1
+		for _, tier in Rods.PityTiers do
+			if Rarities.IsAtLeast(Rods.Defs[rodId].rarity, tier.rarity) then
+				hits[tier.rarity] = (hits[tier.rarity] or 0) + 1
+			end
 		end
 	end
-	local observedRate = epics / runs
-	print(
-		string.format(
-			"  Epic+ per pull: %.3f%% before pity, consolidated %.3f%% (observed %.3f%%)",
-			Rods.EpicPlusChance() * 100,
-			Rods.ConsolidatedEpicRate() * 100,
-			observedRate * 100
+	for _, tier in Rods.PityTiers do
+		local observedRate = (hits[tier.rarity] or 0) / runs
+		local disclosed = Rods.ConsolidatedRate(tier.rarity)
+		print(
+			string.format(
+				"  %s+ per pull: %.3f%% before pity, disclosed at least %.3f%% (observed %.3f%%)",
+				tier.rarity,
+				Rods.ChanceAtLeast(tier.rarity) * 100,
+				disclosed * 100,
+				observedRate * 100
+			)
 		)
-	)
-	check(
-		"consolidated Epic+ rate matches simulation",
-		near(observedRate, Rods.ConsolidatedEpicRate(), 0.002),
-		string.format("%.4f vs %.4f", observedRate, Rods.ConsolidatedEpicRate())
-	)
+		check(
+			`disclosed long-run {tier.rarity}+ rate is a true lower bound within 25%`,
+			observedRate >= disclosed * 0.98 and observedRate <= disclosed * 1.25,
+			string.format("%.5f vs %.5f", observedRate, disclosed)
+		)
+	end
 end
 
 -- 6b. Catch odds disclosure (HUD plan step 4) -----------------------------------------------
@@ -2402,15 +2633,19 @@ end
 
 -- 6c. Chase baits: Amethyst Lure, Phoenix Ember, Starlight Roe --------------------------------
 -- A rarity floor zeroes the tiers below it (Creatures.GetRarityWeights); a capped luck tilt puts
--- the rod back in the roll; their supply is the Merchant rotation and rewards only.
+-- the rod back in the roll; their supply is the Bait Crate and rewards only.
 -- reports/Epic and Legend bait design.md has the measurements these checks encode.
 print("\n== Chase baits (rarity floor, tilt, supply) ==")
 do
 	local Monetization = requireNode(shared.Config.Monetization)
 	local EPSILON = 1e-9
-	-- Per-player ceilings, units per hour, from the long-horizon sweep: slot 8 stays >= 2 h
-	-- (Amethyst 20, Phoenix 4, Roe 1 each alone; 10 + 2 + 0.5 together).
-	local SUPPLY_CEILING: { [string]: number } = { AmethystLure = 20, PhoenixEmber = 4, StarlightRoe = 1 }
+	-- Per-player ceilings, units per hour of crate supply. Re-swept on 2026-12-18 (audit P1-1) with
+	-- the guided player, who already opens the crate at its real price and stock: extra free supply
+	-- on top (`longhorizon.luau --amethyst N / --phoenix N / --roe N`, 80 runs, seed 1) kept slot 8
+	-- >= 2 h and the Mythic rod >= 8 h at +20 Amethyst, +4 Phoenix or +1 Roe an hour each alone
+	-- (slot 8 2.00-2.16 h: thin). The ceiling is the full-stock crate rate (7.8 / 1.25 / 0.31) plus
+	-- half of that tested extra. Was 20 / 4 / 1, swept on the old no-bait player.
+	local SUPPLY_CEILING: { [string]: number } = { AmethystLure = 18, PhoenixEmber = 3.25, StarlightRoe = 0.8 }
 	local chase = { "AmethystLure", "PhoenixEmber", "StarlightRoe" }
 	local LUCKS = { 1, 1.2, 1.5, 2, 3, 4, 5, 20, 86.3 }
 
@@ -2886,6 +3121,662 @@ failures += require("./social").Run()
 
 -- 8. Tide Reset prestige (Phase 3.1) --------------------------------------------------------
 failures += require("./prestige").Run()
+
+-- 7. Retention build (research_notes "Reel It In retention build plan", 2026-12-19) ----------
+-- Step 0: the shared contracts every feature group builds on. Each group fills only its own
+-- section below (7a F1 and 7d F4: Group A; 7b F2: Group B; 7c F3, 7e F5, 7f F6: Group C).
+do
+	print("\n== 7. Retention build: Step 0 contracts ==")
+	for _, name in
+		{
+			"SaltwaterCatch",
+			"SocialAction",
+			"ShoalStart",
+			"ShoalCatch",
+			"ShoalHaul",
+			"WeeklyGoal",
+			"LogbookPage",
+			"ExpeditionStep",
+			"SecretPity",
+			"ChallengeTideStart",
+			"ChallengeTideComplete",
+		}
+	do
+		check(`{name} is a GameEvents name`, GameEvents.NAMES[name] == true)
+	end
+	local Social = requireNode(shared.Config.Social)
+	local actions = Social.Actions
+	check("Social.Actions has a rate limit of at least 0.5 s", actions.RateLimitSeconds >= 0.5)
+	for _, kind in { "InvitePrompt", "InviteClosed", "FavoriteAsk", "FavoriteResult", "ShareResult" } do
+		local results = actions.Kinds[kind]
+		check(`Social.Actions accepts {kind}`, results ~= nil and next(results) ~= nil)
+	end
+	check(
+		"FavoriteAsk can answer Yes (FavoriteResult is accepted only after it)",
+		actions.Kinds.FavoriteAsk.Yes == true
+	)
+end
+
+-- 7a. F1 social hooks (Group A) ----------------------------------------------------------------
+do
+	print("\n== 7a. F1 social hooks ==")
+	local Social = requireNode(shared.Config.Social)
+	local invite, favorite, share = Social.Invite, Social.Favorite, Social.Share
+	-- Launch routes: invites and shared captures carry rii1:visit:<inviterId>.
+	local visit = Social.BuildVisitLaunchData(123)
+	check("launchData: visit route round-trips the inviter's UserId", Social.ParseVisitUserId(visit) == 123)
+	check(
+		"launchData: the visit route is not a Travel destination (ParseLaunchData ignores it)",
+		Social.ParseLaunchData(visit) == nil
+	)
+	check(
+		"launchData: malformed visit data is ignored",
+		Social.ParseVisitUserId("rii1:visit:") == nil
+			and Social.ParseVisitUserId("rii1:visit:12a") == nil
+			and Social.ParseVisitUserId("rii1:visit:-5") == nil
+			and Social.ParseVisitUserId("rii1:visit:0") == nil
+			and Social.ParseVisitUserId("other:visit:123") == nil
+			and Social.ParseVisitUserId(123) == nil
+			and Social.ParseVisitUserId(nil) == nil
+	)
+	check(
+		"launchData over 200 bytes is ignored (Roblox's limit)",
+		Social.ParseVisitUserId("rii1:visit:" .. string.rep("1", 200)) == nil
+			and Social.ParseLaunchData("rii1:" .. string.rep("x", 200)) == nil
+	)
+	check(
+		"a visit route for the largest UserIds stays far under 200 bytes",
+		#Social.BuildVisitLaunchData(9_999_999_999_999) <= 64
+	)
+	-- Prompts: tap-to-open, asked once, never early, never rewarded.
+	check("the invite message promises no reward", not string.find(string.lower(invite.PromptMessage), "reward"))
+	check(
+		"context cards wait out the bounce window (>= 5 min) and the 1-3 min first-play checks",
+		invite.ContextMinSessionSeconds >= 5 * 60
+	)
+	check(
+		"context cards: at most one per 20 min and three a session",
+		invite.ContextCooldownSeconds >= 20 * 60 and invite.MaxContextCardsPerSession <= 3
+	)
+	-- The worst case session: the first card at the bounce window, then one per cooldown.
+	local hourCards = math.min(
+		invite.MaxContextCardsPerSession,
+		1 + math.floor((3600 - invite.ContextMinSessionSeconds) / invite.ContextCooldownSeconds)
+	)
+	check(string.format("an hour of play shows at most %d context cards", hourCards), hourCards <= 3)
+	check(
+		"the favorite card comes after the guide and 10 min of play, once per account",
+		favorite.Trigger == "GuideComplete" and favorite.MinPlaySeconds >= 10 * 60 and favorite.AskOncePerAccount
+	)
+	check(
+		"cards dismiss themselves (no card waits forever)",
+		invite.ContextCardSeconds > 0 and favorite.CardSeconds > 0
+	)
+	check(
+		"SHARE starts at Mythic (Secret included) and is capped per session",
+		Social.GetShareMinRarity() == "Mythic"
+			and share.OnSecret
+			and share.MaxPerSession >= 1
+			and share.MaxPerSession <= 10
+	)
+	check(
+		"FriendRecord: bounded fan-out and lookups, sending still behind SendEnabled",
+		Social.FriendRecord.MaxFriendsNotifiedPerCatch <= 5
+			and Social.FriendRecord.MinBeatKg > 0
+			and Social.FriendRecord.CooldownSeconds >= 60
+			and Social.Notifications.Messages.FriendRecord ~= nil
+	)
+	local actionKinds = Social.Actions.Kinds
+	check("the SocialAction remote never accepts the server-only InviteJoin kind", actionKinds.InviteJoin == nil)
+	-- Nothing in the F1 config pays anything.
+	local paysNothing = true
+	for _, block in { invite, favorite, share, Social.FriendRecord } do
+		for key in block :: { [string]: any } do
+			local lower = string.lower(key)
+			if string.find(lower, "gold") or string.find(lower, "reward") or string.find(lower, "bait") then
+				paysNothing = false
+				print(`  F1 config field {key} looks like a reward`)
+			end
+		end
+	end
+	check("no invite, favorite, share or friend-record reward exists (plan section 3)", paysNothing)
+end
+
+-- 7b. F2 first session and HUD (Group B) -------------------------------------------------------
+-- The guide teaches bait-for-the-water before the Abyss refuses a cast and ends on the welcome
+-- rod pull; the dock grows with server state; one vocabulary; the welcome-back threshold.
+do
+	print("\n== 7b. F2 first session and HUD ==")
+	local Onboarding = requireNode(shared.Config.Onboarding)
+	local Glossary = requireNode(shared.Config.Glossary)
+
+	-- Guide: same seven slots and Gold as before F2, FirstWish -> FirstAbyss, pull last.
+	local expectedIds = { "FirstCatch", "FirstPlace", "CatchFive", "FillPond", "FirstSale", "FirstAbyss", "ExpandPond" }
+	local ids: { string } = {}
+	local guideGold = 0
+	for _, def in Quests.Guide do
+		table.insert(ids, def.id)
+		guideGold += def.rewardGold
+	end
+	check(
+		"guide ids are the F2 chain (FirstWish -> FirstAbyss)",
+		table.concat(ids, ",") == table.concat(expectedIds, ","),
+		table.concat(ids, ",")
+	)
+	check("every guide step pays Gold", guideGold > 0, tostring(guideGold))
+	for index, def in Quests.Guide do
+		if def.rewardWelcomePull then
+			check(`only the last guide step hands out the welcome pull ({def.id})`, index == #Quests.Guide)
+		end
+	end
+	check("the last guide step hands out the welcome pull", Quests.Guide[#Quests.Guide].rewardWelcomePull == true)
+	local abyssIndex = Onboarding.GuideIndexOf("FirstAbyss") or 0
+	local abyss = Quests.Guide[abyssIndex]
+	check(
+		"FirstAbyss counts a SaltwaterCatch (a GameEvents name)",
+		abyss ~= nil and abyss.event == "SaltwaterCatch" and GameEvents.NAMES.SaltwaterCatch == true
+	)
+	local saltBaitBefore = false
+	for index = 1, abyssIndex - 1 do
+		local bait = Quests.Guide[index].rewardBait
+		local baitDef = if bait then Baits.Get(bait.id) else nil
+		if baitDef and baitDef.biome == "Saltwater" then
+			saltBaitBefore = true
+		end
+	end
+	check("a guide step before FirstAbyss pays Saltwater bait (no refused first Abyss cast)", saltBaitBefore)
+	check(
+		"the welcome pull is free and Uncommon or better (Rods.IsWelcomePull)",
+		Rods.IsWelcomePull(0, 1) and not Rods.IsWelcomePull(1, 1) and not Rods.IsWelcomePull(0, 10)
+	)
+
+	-- Progressive dock: a fresh player sees two tiles, a late one all seven, and each rule opens
+	-- at its own threshold.
+	local function snapshot(fields: { [string]: any }): any
+		local base: { [string]: any } = {
+			quests = { { id = "FirstCatch", kind = "Guide", done = false } },
+			stats = { catches = 0 },
+			discovered = {},
+			rods = { StarterRod = { stars = 1 } },
+			slotsUnlocked = PondConfig.FreeSlots,
+			pond = {},
+			pity = { rod = 0, bait = 0 },
+			rodPullsBought = 0,
+		}
+		for key, value in fields do
+			base[key] = value
+		end
+		return base
+	end
+	local function dock(snap: any): string
+		local shown: { string } = {}
+		for _, tab in { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop", "Tide" } do
+			if Onboarding.DockUnlocked(tab, snap) then
+				table.insert(shown, tab)
+			end
+		end
+		return table.concat(shown, ",")
+	end
+	check("a fresh player's dock is Backpack + Baits", dock(snapshot({})) == "Backpack,Baits", dock(snapshot({})))
+	check("no snapshot yet: only the always tiles", dock(nil) == "Backpack,Baits", dock(nil))
+	check(
+		"the first catch adds My Pond",
+		dock(snapshot({ stats = { catches = 1 } })) == "Backpack,Baits,Pond",
+		dock(snapshot({ stats = { catches = 1 } }))
+	)
+	check(
+		"Shop opens on the Sell step, not before",
+		not Onboarding.DockUnlocked(
+				"Shop",
+				snapshot({ quests = { { id = "FillPond", kind = "Guide", done = false } } })
+			)
+			and Onboarding.DockUnlocked(
+				"Shop",
+				snapshot({ quests = { { id = "FirstSale", kind = "Guide", done = false } } })
+			)
+	)
+	check(
+		"Index opens at 3 species, Rods at 2 rods",
+		not Onboarding.DockUnlocked("Index", snapshot({ discovered = { A = true, B = true } }))
+			and Onboarding.DockUnlocked("Index", snapshot({ discovered = { A = true, B = true, C = true } }))
+			and Onboarding.DockUnlocked("Rods", snapshot({ rods = { A = {}, B = {} } }))
+	)
+	local tideSlots = PondConfig.FreeSlots + Onboarding.DockUnlocks.Tide.boughtSlots
+	check(
+		`Tide opens at slot {tideSlots} (3 bought) or at Tide 1`,
+		not Onboarding.DockUnlocked("Tide", snapshot({ slotsUnlocked = tideSlots - 1 }))
+			and Onboarding.DockUnlocked("Tide", snapshot({ slotsUnlocked = tideSlots }))
+			and Onboarding.DockUnlocked("Tide", snapshot({ prestige = { level = 1, currency = 0 } }))
+	)
+	check(
+		"something already used never hides (a pulled rod shows the Shop mid-guide)",
+		Onboarding.DockUnlocked("Shop", snapshot({ rodPullsBought = 1 }))
+			and Onboarding.DockUnlocked("Pond", snapshot({ pond = { ["1"] = "uid" } }))
+	)
+	local late = snapshot({
+		quests = {},
+		stats = { catches = 200 },
+		discovered = { A = true, B = true, C = true, D = true },
+		rods = { A = {}, B = {}, C = {} },
+		slotsUnlocked = tideSlots,
+	})
+	check(
+		"a player past the guide with 3 bought slots sees every tile",
+		dock(late) == "Backpack,Rods,Baits,Pond,Index,Shop,Tide",
+		dock(late)
+	)
+	check(
+		"GuideFinished reads an empty guide as done",
+		Onboarding.GuideFinished(late) and not Onboarding.GuideFinished(snapshot({}))
+	)
+
+	-- One vocabulary: no player-facing name says gacha, creature or teleport.
+	local offenders: { string } = {}
+	local texts = Glossary.All()
+	for _, def in Quests.Guide do
+		table.insert(texts, def.title)
+	end
+	for _, text in texts do
+		local lower = string.lower(text)
+		for _, word in Glossary.Forbidden do
+			if string.find(lower, word, 1, true) then
+				table.insert(offenders, `{text} ({word})`)
+			end
+		end
+	end
+	check(
+		`Glossary and guide titles avoid {table.concat(Glossary.Forbidden, " / ")} ({#texts} strings)`,
+		#offenders == 0,
+		table.concat(offenders, "; ")
+	)
+
+	-- Welcome back after 4 h (plan F2); never on a first session.
+	check("welcome-back card waits for 4 h away", Onboarding.WelcomeBack.MinAwaySeconds == 4 * 3600)
+	check("welcome-back card is off on a first session", Onboarding.WelcomeBack.FirstSessionOff == true)
+	check("Presence wait gives up within 5 minutes", Onboarding.Presence.WaitTimeoutSeconds <= 300)
+end
+
+-- 7c. F3 Angler's Logbook (Group C) ------------------------------------------------------------
+do
+	print("\n== 7c. F3 Angler's Logbook ==")
+	local Logbook = requireNode(shared.Config.Logbook)
+	local Titles = requireNode(shared.Config.Titles)
+
+	-- Calendar: weeks start on the update beat (Saturday 14:00 UTC), a season is 4 of them.
+	local anchor = os.date("!*t", Logbook.WeekAnchor) :: any
+	check(
+		"Logbook weeks start Saturday 14:00 UTC (the update beat)",
+		anchor.wday == 7 and anchor.hour == 14 and anchor.min == 0
+	)
+	check(
+		"week 1 starts at the anchor and ends a week later; a season is 4 weeks",
+		Logbook.WeekOf(Logbook.WeekAnchor) == 1
+			and Logbook.WeekOf(Logbook.WeekAnchor - 1) == 0
+			and Logbook.WeekEndsAt(1) == Logbook.WeekAnchor + Logbook.WeekSeconds
+			and Logbook.SeasonOfWeek(4) == 1
+			and Logbook.SeasonOfWeek(5) == 2
+			and Logbook.SeasonEndsAt(1) == Logbook.WeekEndsAt(4)
+	)
+
+	-- Pacing: "about 3 play days a week finishes the track". An active day = the 3 dailies plus
+	-- one weekly goal. Between 2 and 3 such days a week over the season (not trivial, not a chore).
+	local dayStamps = Quests.DailyCount * Logbook.StampsPerDaily + Logbook.StampsPerWeekly
+	local trackStamps = Logbook.Pages * Logbook.StampsPerPage
+	local activeDays = trackStamps / dayStamps
+	local maxStamps = 7 * Logbook.WeeksPerSeason * Quests.DailyCount * Logbook.StampsPerDaily
+		+ Logbook.WeeksPerSeason * Logbook.WeeklyCount * Logbook.StampsPerWeekly
+	print(
+		string.format(
+			"  track %d stamps = %.1f active days (%d dailies + 1 weekly a day); %d stamps possible a season",
+			trackStamps,
+			activeDays,
+			Quests.DailyCount,
+			maxStamps
+		)
+	)
+	check(
+		"the 30-page track takes 2-3 active days a week over the season",
+		activeDays >= 2 * Logbook.WeeksPerSeason and activeDays <= 3 * Logbook.WeeksPerSeason
+	)
+
+	-- Weekly roll: deterministic (same board on every server), WeeklyCount distinct goals, never a
+	-- goal whose feature is off (Shoals until F4 ships), and every enabled goal shows up.
+	local rollOk, seen = true, {}
+	for week = 1, 520 do
+		local a, b = Logbook.WeeklyGoals(week), Logbook.WeeklyGoals(week)
+		local ids = {}
+		rollOk = rollOk and #a == Logbook.WeeklyCount
+		for index, def in a do
+			rollOk = rollOk and b[index] == def and not ids[def.id]
+			rollOk = rollOk and (def.requires == nil or (Logbook.Enabled :: any)[def.requires] == true)
+			ids[def.id] = true
+			seen[def.id] = true
+		end
+	end
+	local allSeen = true
+	for _, def in Logbook.WeeklyPool do
+		if def.requires == nil or (Logbook.Enabled :: any)[def.requires] == true then
+			allSeen = allSeen and seen[def.id] == true
+		end
+		allSeen = allSeen and GameEvents.NAMES[def.event] == true
+	end
+	check("weekly goals: deterministic, 5 distinct, gated features left out (10 years of weeks)", rollOk)
+	check("every enabled weekly goal is rolled sometime and listens to a GameEvents name", allSeen)
+
+	-- Rewards: Gold, Common-Rare bait, Amethyst on 3 pages, cosmetics and a title. No Luck, odds
+	-- or Robux value anywhere; every theme's title and pieces return every #Themes seasons.
+	local rewardsOk, amethyst = true, 0
+	for season = 1, #Logbook.Themes do
+		for page = 1, Logbook.Pages + 3 do
+			local reward = Logbook.PageReward(page, season) :: any
+			for key in reward do
+				rewardsOk = rewardsOk
+					and (
+						key == "page"
+						or key == "bonus"
+						or key == "gold"
+						or key == "bait"
+						or key == "chaseBait"
+						or key == "cosmeticId"
+						or key == "titleId"
+					)
+			end
+			if reward.bait then
+				local def = Baits.Defs[reward.bait.id]
+				rewardsOk = rewardsOk and def ~= nil and Rarities.Info[def.rarity].order <= Rarities.Info.Rare.order
+			end
+			if reward.chaseBait and season == 1 then
+				amethyst += reward.chaseBait.amount
+			end
+			if reward.bonus then
+				rewardsOk = rewardsOk and reward.gold == nil and reward.cosmeticId == nil and reward.titleId == nil
+			end
+		end
+	end
+	check("Logbook pages pay only Gold, Common-Rare bait, the chase pages, cosmetics and a title", rewardsOk)
+	local themesOk = true
+	local themeTitles = {}
+	for _, theme in Logbook.Themes do
+		local title = Titles.Get(theme.titleId)
+		themesOk = themesOk and title ~= nil and title.source.kind == "Logbook" and title.source.id == theme.id
+		themeTitles[theme.titleId] = true
+	end
+	for _, def in Titles.List do
+		if def.source.kind == "Logbook" then
+			themesOk = themesOk and themeTitles[def.id] == true
+		end
+	end
+	check("every season theme has its own Logbook title, and every Logbook title has a theme", themesOk)
+	check(
+		"season pieces come back: themes cycle (season n and n + #Themes share a theme)",
+		Logbook.ThemeOf(1) == Logbook.ThemeOf(1 + #Logbook.Themes) and #Logbook.Themes >= 2
+	)
+
+	-- Gold bounds (live x1). Logbook alone: <= 5% of 28 short sessions' pond income (the ladder's
+	-- yardstick). Logbook + ladder + dailies at the guided sim's 1-h day: <= 15%.
+	local pageSeconds = Logbook.Pages * Logbook.PageGold.incomeSeconds
+	local SHORT_SESSION, GUIDED_SESSION = 25 * 60, 3600
+	local ladderSeconds, dailySeconds, dailyCount = 0, 0, 0
+	for day = 1, 28 do
+		ladderSeconds += DailyRewards.GetReward(day).incomeSeconds
+	end
+	for _, def in Quests.Daily do
+		dailySeconds += def.rewardIncomeSeconds or 0
+		dailyCount += 1
+	end
+	local dailiesSeconds = 28 * Quests.DailyCount * dailySeconds / math.max(dailyCount, 1)
+	local aloneShare = pageSeconds / (28 * SHORT_SESSION)
+	local combinedShare = (pageSeconds + ladderSeconds + dailiesSeconds) / (28 * GUIDED_SESSION)
+	print(
+		string.format(
+			"  a season's pages = %d s of income: %.1f%% of 28 x 25-min sessions; with ladder + dailies %.1f%% of 28 x 1-h sessions",
+			pageSeconds,
+			aloneShare * 100,
+			combinedShare * 100
+		)
+	)
+	check("Logbook page Gold is at most 5% of 28 short sessions' pond income", aloneShare <= 0.05)
+	check("Logbook + login ladder + dailies stay at most 15% of 28 one-hour sessions", combinedShare <= 0.15)
+
+	-- Chase bait: the season's Amethyst over its fastest finish (12 active short sessions), on top of
+	-- the crate's stock, stays under the supply sweep's ceiling (section 6c).
+	local cratesPerHour = Baits.Crate.StockPerRotation * 3600 / Baits.Merchant.RotationSeconds
+	local chaseWeight, amethystWeight, amethystAmount = 0, 0, 1
+	for _, entry in Baits.Crate.Entries do
+		if Baits.IsChaseBait(Baits.Defs[entry.baitId]) then
+			chaseWeight += entry.weight
+			if entry.baitId == "AmethystLure" then
+				amethystWeight += entry.weight
+				amethystAmount = entry.amount
+			end
+		end
+	end
+	local crateAmethyst = cratesPerHour
+		* Baits.ConsolidatedCrateChaseRate()
+		* amethystWeight
+		/ chaseWeight
+		* amethystAmount
+	local logbookAmethyst = amethyst / (activeDays * SHORT_SESSION / 3600)
+	check(
+		"crate + Logbook Amethyst per hour stays under the supply ceiling (18/h)",
+		crateAmethyst + logbookAmethyst <= 18,
+		string.format("(%.2f + %.2f)", crateAmethyst, logbookAmethyst)
+	)
+end
+
+-- 7d. F4 Shoal Runs (Group A) ------------------------------------------------------------------
+-- The schedule, goal, haul and Storm-overlap checks live in tools/sim/social.luau (plan F4 Verify).
+failures += require("./social").RunShoals()
+
+-- 7e. F5 Expeditions and Secret pity (Group C) -------------------------------------------------
+do
+	print("\n== 7e. F5 Expeditions and the Secret Compass ==")
+	local Expeditions = requireNode(shared.Config.Expeditions)
+	local Titles = requireNode(shared.Config.Titles)
+	local Prestige = requireNode(shared.Config.Prestige)
+
+	local chainsOk = true
+	for _, biome in Biomes.Order do
+		local chain = Expeditions.ForBiome(biome)
+		local title = chain and Titles.Get(chain.titleId)
+		chainsOk = chainsOk
+			and chain ~= nil
+			and title ~= nil
+			and title.source.kind == "Expedition"
+			and title.source.id == chain.id
+			and #chain.steps == Expeditions.StepCount
+		if chain then
+			for _, step in chain.steps :: { any } do
+				for key in step do
+					-- Steps pay Gold and counter bait only: no Luck, odds or Robux value.
+					chainsOk = chainsOk
+						and table.find({
+								"title",
+								"kind",
+								"goal",
+								"minRarity",
+								"weather",
+								"night",
+								"minRatio",
+								"incomeSeconds",
+								"flatGold",
+								"bait",
+							}, key)
+							~= nil
+				end
+				if step.bait then
+					local def = Baits.Defs[step.bait.id]
+					chainsOk = chainsOk and def ~= nil and def.price ~= nil and not Baits.IsChaseBait(def)
+				end
+			end
+		end
+	end
+	check("one Expedition per water, five steps, its own Expedition title, steps pay Gold + counter bait", chainsOk)
+	local titlesBack = true
+	for _, def in Titles.List do
+		if def.source.kind == "Expedition" then
+			local chain = Expeditions.Get(def.source.id)
+			titlesBack = titlesBack and chain ~= nil and chain.titleId == def.id
+		end
+	end
+	check("every Expedition title belongs to a chain", titlesBack)
+	check(
+		"the Grotto Expedition opens with the Ember Grotto (Tide 1), the starting waters at once",
+		Expeditions.IsOpen(Expeditions.Get("Grotto"), Prestige.BiomeLevel("Thermal"))
+			and not Expeditions.IsOpen(Expeditions.Get("Grotto"), Prestige.BiomeLevel("Thermal") - 1)
+			and Expeditions.IsOpen(Expeditions.Get("River"), 0)
+			and Expeditions.IsOpen(Expeditions.Get("Abyss"), 0)
+	)
+	local finalPhoenix = 0
+	for _, chain in Expeditions.Chains do
+		if chain.finalBait.id == "PhoenixEmber" then
+			finalPhoenix += chain.finalBait.amount
+		end
+	end
+	check("Expeditions pay at most 3 Phoenix Embers in a lifetime (one per water)", finalPhoenix <= 3)
+
+	-- The Compass: N against the guided sim's casts per hour in one water (a cast every 22 s, split
+	-- over the two starting waters). The tail it cuts is Secret Keeper's (longhorizon --hours 30:
+	-- p90 > 30 h without it); N should land the guarantee 6-18 h of play after the chain.
+	local pity = Creatures.SecretPity
+	local castsPerHourPerWater = 3600 / 22 / 2
+	local hoursAfter = pity.CastsPerWater / castsPerHourPerWater
+	print(
+		string.format(
+			"  Secret Compass: %d casts = %.1f h of guided play in one water (%.0f casts/h, split over 2 waters)",
+			pity.CastsPerWater,
+			hoursAfter,
+			castsPerHourPerWater
+		)
+	)
+	check("the Compass guarantee lands 6-18 h of guided play after the chain", hoursAfter >= 6 and hoursAfter <= 18)
+	local poolsOk = true
+	for _, biome in Biomes.Order do
+		poolsOk = poolsOk and #Creatures.GetPool(biome, "Secret") > 0
+	end
+	check("every water has a Secret, so a guaranteed cast always has a fish", poolsOk)
+	local function guaranteed(ready: boolean): { [string]: number }
+		return Creatures.GetRarityOdds(Creatures.ComposeRollContext({
+			rodLuck = 1,
+			pondLuckBonus = 0,
+			indexLuckBonus = 0,
+			baitLuck = 1,
+			rarityMultipliers = nil,
+			minRarity = nil,
+			floorTilt = nil,
+			socialLuck = 1,
+			liveLuck = 1,
+			pondRarePlusBonus = 0,
+			weatherRarePlusBonus = 0,
+			secretPityReady = ready,
+		}))
+	end
+	local on, off = guaranteed(true), guaranteed(false)
+	check(
+		"a ready Compass makes the roll 100% Secret; otherwise the odds are untouched",
+		math.abs(on.Secret - 1) < 1e-9 and off.Secret < 0.01 and off.Common > 0
+	)
+	local finished = { River = { step = Expeditions.StepCount + 1, progress = 0 } }
+	local n = pity.CastsPerWater
+	local statusOk = Expeditions.PityStatus(finished, { Freshwater = n - 1 }, "Freshwater").ready
+		and not Expeditions.PityStatus(finished, { Freshwater = n - 2 }, "Freshwater").ready
+		and Expeditions.PityStatus(finished, { Freshwater = n - 2 }, "Freshwater").left == 2
+		and not Expeditions.PityStatus(finished, { Saltwater = n }, "Saltwater").ready -- no Abyss Compass
+		and not Expeditions.PityStatus(nil, { Freshwater = n }, "Freshwater").ready
+		and Expeditions.PityStatus(finished, { Freshwater = 0 / 0 }, "Freshwater").casts == 0
+	check("PityStatus: cast N is guaranteed, only with that water's Compass, bad saves read as 0", statusOk)
+end
+
+-- 7f. F6 Challenge Tides (Group C) -------------------------------------------------------------
+do
+	print("\n== 7f. F6 Challenge Tides ==")
+	local Prestige = requireNode(shared.Config.Prestige)
+	local Titles = requireNode(shared.Config.Titles)
+	local config = Prestige.ChallengeTides
+	local highestBiome = 0
+	for _, level in Prestige.BiomeUnlocks do
+		highestBiome = math.max(highestBiome, level)
+	end
+	check("Challenge Tides open after every water is open (Tide 3)", config.UnlockTide > highestBiome)
+	check(
+		"challenge run-length band is 1.3-3x (measured in section 8, tools/sim/prestige.luau)",
+		config.TargetRunRatio.min >= 1.3 and config.TargetRunRatio.max <= 3
+	)
+	local rulesOk = true
+	local groups = {}
+	for _, rule in config.Rules :: { any } do
+		local title = Titles.Get(rule.titleId)
+		rulesOk = rulesOk
+			and title ~= nil
+			and title.source.kind == "Challenge"
+			and title.source.id == rule.group
+			and (rule.water == nil or Biomes.Defs[rule.water] ~= nil)
+			and (rule.allowRod == nil or Rods.Defs[rule.allowRod] ~= nil)
+		groups[rule.group] = true
+		for key in rule do
+			-- Titles and a cosmetic trim only: no Pearls, Gold, Luck or odds.
+			rulesOk = rulesOk
+				and table.find({
+						"id",
+						"group",
+						"name",
+						"description",
+						"forbids",
+						"allowRod",
+						"water",
+						"waterBaitOnly",
+						"maxBaitRarity",
+						"titleId",
+						"trimId",
+						"trimName",
+					}, key)
+					~= nil
+		end
+	end
+	for _, def in Titles.List do
+		if def.source.kind == "Challenge" then
+			rulesOk = rulesOk and groups[def.source.id] == true
+		end
+	end
+	check("every rule pays its group's Challenge title + trim and nothing else", rulesOk)
+	local allows = Prestige.ChallengeAllows
+	local bare = Prestige.GetChallenge("BareHook")
+	local starter = Prestige.GetChallenge("StarterRod")
+	local river = Prestige.GetChallenge("OneWaterFreshwater")
+	check("Starter Rod allows exactly Rods.Starter", starter ~= nil and starter.allowRod == Rods.Starter)
+	check(
+		"ChallengeAllows: no rule allows all; Bare Hook refuses bait only",
+		allows(nil, "Bait", "AmethystLure")
+			and not allows(bare, "Bait", "Earthworm")
+			and allows(bare, "Rod", "ChronosSovereignRod")
+			and allows(bare, "Biome", "Saltwater")
+	)
+	check(
+		"ChallengeAllows: Starter Rod refuses other rods; One Water refuses the other water, chase and Rare bait",
+		allows(starter, "Rod", Rods.Starter)
+			and not allows(starter, "Rod", "CoralCaster")
+			and allows(starter, "Bait", "PhoenixEmber")
+			and allows(river, "Biome", "Freshwater")
+			and not allows(river, "Biome", "Saltwater")
+			and allows(river, "Bait", "Earthworm")
+			and not allows(river, "Bait", "GlowingFirefly")
+			and not allows(river, "Bait", "AmethystLure")
+			and not allows(river, "Bait", "KrillPaste")
+	)
+	check(
+		"a run counts as fresh only before its first Gold slot and under the first slot's price",
+		Prestige.IsFreshRun(Prestige.Default(), PondConfig.FreeSlots, 0)
+			and not Prestige.IsFreshRun(Prestige.Default(), PondConfig.FreeSlots + 1, 0)
+			and not Prestige.IsFreshRun(Prestige.Default(), PondConfig.FreeSlots, config.FreshRunGold)
+	)
+	check(
+		"an armed rule is not active; an active one is",
+		Prestige.ActiveChallenge({ ruleId = "BareHook", startedAt = 0 }) == nil
+			and Prestige.ChallengePending({ ruleId = "BareHook", startedAt = 0 })
+			and Prestige.ActiveChallenge({ ruleId = "BareHook", startedAt = 1 }) == bare
+			and Prestige.ActiveChallenge({ ruleId = "", startedAt = 1 }) == nil
+	)
+end
 
 print(if failures == 0 then "\nAll config checks passed." else `\n{failures} config check(s) FAILED.`)
 if failures > 0 then

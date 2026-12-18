@@ -80,6 +80,16 @@ Monetization.Policy = {
 	RefreshFailedAfter = 60, -- seconds before a failed lookup is tried again
 }
 
+-- Game passes bought in this server: PromptGamePassPurchaseFinished's `wasPurchased` is not
+-- trusted on its own (a DevForum report says exploit clients can fire it; audit P0-2 /
+-- SEC-7). Ownership is re-checked with UserOwnsGamePassAsync before anything is granted,
+-- retried after each of these delays (seconds) because its cache can lag a fresh purchase.
+-- Not confirmed after the last try: nothing is granted this session, the player is told to
+-- rejoin, and the join-time ownership check grants it then.
+Monetization.PassVerify = {
+	RetryDelays = { 0, 1, 3, 6 },
+}
+
 -- Server-side price cache (GetProductInfoAsync). Refreshed so a price change or a
 -- Price Optimization test reaches new Store opens without a server restart.
 Monetization.PriceCacheSeconds = 600
@@ -189,7 +199,11 @@ Monetization.Items = {
 		key = "GuaranteedEpicPull",
 		kind = "Product",
 		category = "Shrine",
-		id = 3742762423,
+		-- Created in Creator Hub as 3742762423. Zeroed (audit P0-4 / SEC-15) so nothing in
+		-- the game can prompt or grant it while SellRandomItems is false; restore the id
+		-- when turning paid random items on. Deactivate the product in Creator Hub too: an
+		-- exploit client can still prompt a live product id directly.
+		id = 0,
 		subscriptionId = "",
 		name = "Shrine Blessing",
 		description = "1 Rod Shrine pull, guaranteed Epic or better. See Odds before buying.",
@@ -203,7 +217,9 @@ Monetization.Items = {
 		key = "LuckyMultiPull",
 		kind = "Product",
 		category = "Shrine",
-		id = 3742762883,
+		-- Created in Creator Hub as 3742762883; zeroed while SellRandomItems is false (see
+		-- GuaranteedEpicPull above).
+		id = 0,
 		subscriptionId = "",
 		name = "Shrine Blessing x10",
 		description = "10 Rod Shrine pulls; the first is guaranteed Epic or better. See Odds before buying.",

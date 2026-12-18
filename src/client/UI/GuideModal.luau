@@ -8,6 +8,9 @@
 --
 -- 2026-12-15 (owner): the six long reference chapters were too wordy and separate from the
 -- guide quest. Each page now teaches the one thing its step needs, in two or three lines.
+-- 2026-12-19 (retention plan F2): page 6 teaches bait-for-the-water on the way to the Abyss
+-- (was "Pull a rod", a 25M pull at minute ~4); page 3 introduces the Fish Index in its place; the
+-- last page ends on the free welcome rod pull.
 --
 -- Built on the shared pop-up shell (UI/Modal.luau): Abyss body with Brass trim, a Driftwood
 -- sign header, Coral close top-right; this module adds a Deep reading well. PREV / NEXT are
@@ -22,6 +25,7 @@ local Baits = require(Shared.Config.Baits)
 local Mutations = require(Shared.Config.Mutations)
 local Rods = require(Shared.Config.Rods)
 local Format = require(Shared.Util.Format)
+local Glossary = require(Shared.Config.Glossary)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
@@ -51,6 +55,9 @@ type GuidePage = {
 	accent: Color3,
 	preview: ModelPreview.Spec,
 	mutationRow: boolean?, -- show every mutation's icon and income multiplier under the body
+	-- Optional longer explanation behind a DETAILS button (Kit.DetailsSheet), so the page keeps
+	-- to two short lines (studio pass 2: the reel page ran to three lines and 144 characters).
+	more: { label: string, sections: { Kit.DetailsSection } }?,
 }
 
 type StepState = "Done" | "Now" | "Next"
@@ -71,23 +78,35 @@ local PAGES: { GuidePage } = {
 	{
 		questId = "FirstCatch",
 		title = "Catch your first fish",
-		body = "Go to the *River* and press *CAST*.\nOn a bite, *hold* to push the green zone right and *let go* to drift left. Keep the fish inside until the bar fills.",
+		body = "Go to the *River* and press *CAST*.\nOn a bite, keep the fish in the *green zone* until the bar fills.",
 		accent = C.Lagoon,
+		more = {
+			label = "HOW TO REEL",
+			sections = {
+				{
+					lines = {
+						"Hold to push the green zone right. Let go and it drifts left.",
+						"Keep the fish inside the zone until the bar fills.",
+						"Outside the zone the bar drains. Never leave it for a Perfect: a heavier fish.",
+					},
+				},
+			},
+		},
 		preview = { kind = "Creature", id = "SpottedKoi", mutation = "Normal" },
 	},
 	{
 		questId = "FirstPlace",
 		title = "Stock your pond",
-		body = "Fish in *My Pond* earn $Gold every second$, even while you're away.\nBackpack > *Place*, or tap *Equip Best*.",
+		body = "Fish in *My Pond* earn $Gold every second$, even offline.\nBackpack > *Place*, or tap *Equip Best*.",
 		accent = C.Sun,
 		preview = { kind = "Creature", id = "CrystalAxolotl", mutation = "Normal" },
 	},
 	{
 		questId = "CatchFive",
-		title = "Match your bait",
-		body = "Bait only works in its own water:\n*Earthworm* in the River, *Krill Paste* in The Abyss.\n*Chase baits* work anywhere.",
+		title = "Keep fishing",
+		body = `Heavier fish earn more $Gold$.\nNew species pay a *first-catch bonus* and fill your *{Glossary.FishIndex}*.`,
 		accent = C.Brass,
-		preview = { kind = "Bait", id = "GlowingFirefly" },
+		preview = { kind = "Creature", id = "SpottedKoi", mutation = "Golden" },
 	},
 	{
 		questId = "FillPond",
@@ -100,23 +119,35 @@ local PAGES: { GuidePage } = {
 	{
 		questId = "FirstSale",
 		title = "Sell the spares",
-		body = "The *Appraiser* buys any fish you don't need.\n*Epic+* and *Colossal* catches lock themselves, so they never sell by accident.",
+		body = "The *Appraiser* buys fish you don't need.\n*Epic+* and *Colossal* catches lock, so they never sell by accident.",
 		accent = C.Kelp,
 		preview = { kind = "Creature", id = "AbyssalAngler", mutation = "Golden" },
 	},
 	{
-		questId = "FirstWish",
-		title = "Pull a rod",
-		body = `Better rods at the *Shrine* bring more *Luck*, heavier fish and a wider catch zone.\n*Epic or better* is guaranteed within *{Rods.Gacha.PityThreshold} pulls*.`,
-		accent = Kit.RarityColor("Mythic"),
-		preview = { kind = "Rod", id = "ChronosSovereignRod" },
+		questId = "FirstAbyss",
+		title = "Fish the Abyss",
+		body = "Bait only works in its own water:\n*Earthworm* in the River, *Krill Paste* in *The Abyss*.",
+		accent = Kit.RarityColor("Rare"),
+		more = {
+			label = "BAIT & WATER",
+			sections = {
+				{
+					lines = {
+						"GO TO ABYSS puts Krill Paste on your hook and takes you there.",
+						"Each bait card names its water on a pill.",
+						"Chase baits (Amethyst Lure, Phoenix Ember, Starlight Roe) work in any water.",
+					},
+				},
+			},
+		},
+		preview = { kind = "Bait", id = "KrillPaste" },
 	},
 	{
 		questId = "ExpandPond",
 		title = "Grow your pond",
-		body = "Buy a slot in *My Pond*: more fish, more $Gold per second$.\nThen fill the *Fish Index* for permanent *Luck*.",
+		body = `Buy a slot in *My Pond*: more fish, more $Gold/s$.\nThen claim your free *{Glossary.WelcomePull}*: *{Rods.WelcomeMinRarity()} or better*.`,
 		accent = C.Sun,
-		preview = { kind = "Creature", id = "JadeRiverDragon", mutation = "Golden" },
+		preview = { kind = "Rod", id = "ChronosSovereignRod" },
 	},
 }
 
@@ -188,6 +219,9 @@ local function rewardText(page: number, state: StepState, snapshot: Types.Snapsh
 	if bait then
 		local baitDef = Baits.Get(bait.id)
 		table.insert(parts, `{bait.amount} {if baitDef then baitDef.name else bait.id}`)
+	end
+	if def.rewardWelcomePull then
+		table.insert(parts, `your free {Glossary.WelcomePull}`)
 	end
 	return `Reward: {table.concat(parts, " + ")}`
 end
@@ -361,7 +395,9 @@ function GuideModal.Create(parentGui: ScreenGui, opts: Options): Handle
 	Kit.List(textScroll, Enum.FillDirection.Vertical, 8)
 	Kit.Padding(textScroll, 2, 2)
 
-	-- "STEP 3 OF 7" with the step's state chip at the right end.
+	-- "STEP 3 OF 7" with the step's state chip at the right end, and the page's DETAILS button
+	-- left of the chip (studio pass 2: as a row of its own under the reward it fell below the fold
+	-- on a phone, half drawn and untappable).
 	local stepRow = Kit.Frame({
 		Name = "StepRow",
 		BackgroundTransparency = 1,
@@ -377,11 +413,24 @@ function GuideModal.Create(parentGui: ScreenGui, opts: Options): Handle
 		TextSize = T.Text.Caption,
 		TextColor3 = C.Mist,
 		TextWrapped = false,
-		Size = UDim2.new(1, -96, 1, 0),
+		Size = UDim2.fromScale(0.45, 1),
 		ZIndex = 49,
 		Parent = stepRow,
 	})
 	Kit.TextStroke(stepLabel, C.Ink, 1.1)
+	local rowEnd = Kit.Frame({
+		Name = "RowEnd",
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0),
+		Size = UDim2.fromScale(0, 1),
+		AutomaticSize = Enum.AutomaticSize.X,
+		ZIndex = 49,
+		Parent = stepRow,
+	})
+	local rowEndList = Kit.List(rowEnd, Enum.FillDirection.Horizontal, 6)
+	rowEndList.HorizontalAlignment = Enum.HorizontalAlignment.Right
+	rowEndList.VerticalAlignment = Enum.VerticalAlignment.Center
 	local stateChip = Kit.Label({
 		Name = "StateChip",
 		Text = "",
@@ -390,14 +439,13 @@ function GuideModal.Create(parentGui: ScreenGui, opts: Options): Handle
 		TextColor3 = C.Foam,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextWrapped = false,
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromScale(1, 0.5),
 		AutomaticSize = Enum.AutomaticSize.X,
 		Size = UDim2.fromOffset(0, 20),
 		BackgroundTransparency = 0,
 		BackgroundColor3 = C.Lagoon,
+		LayoutOrder = 2,
 		ZIndex = 50,
-		Parent = stepRow,
+		Parent = rowEnd,
 	})
 	local chipCorner = Instance.new("UICorner")
 	chipCorner.CornerRadius = UDim.new(0.5, 0)
@@ -436,6 +484,25 @@ function GuideModal.Create(parentGui: ScreenGui, opts: Options): Handle
 	})
 
 	local mutationRow = buildMutationRow(textScroll, compact, 4)
+
+	-- DETAILS (pages with `more`): the longer explanation in a sheet over the handbook.
+	local detailsSheet = Kit.DetailsSheet(modal.Window)
+	local detailsButton = Kit.DetailsButton({
+		LayoutOrder = 1,
+		Visible = false,
+		ZIndex = 50,
+		Parent = rowEnd,
+	})
+	local stepRowHeight = stepRow.Size.Y.Offset
+	local detailsRowHeight = math.max(stepRowHeight, detailsButton.Size.Y.Offset)
+	local detailsCaption = detailsButton:FindFirstChild("Label", true) :: TextLabel?
+	local detailsSpec: GuidePage? = nil
+	detailsButton.Activated:Connect(function()
+		local spec = detailsSpec
+		if spec and spec.more then
+			detailsSheet.Open(spec.title, spec.more.sections)
+		end
+	end)
 
 	-- Reward line: a quiet Shoal strip; the Gold figure is Sun (it is Gold).
 	local rewardBox = Kit.Frame({
@@ -563,6 +630,13 @@ function GuideModal.Create(parentGui: ScreenGui, opts: Options): Handle
 		pageTitle.Text = spec.title
 		bodyLabel.Text = highlight(spec.body)
 		mutationRow.Visible = spec.mutationRow == true
+		detailsSpec = spec
+		detailsButton.Visible = spec.more ~= nil
+		stepRow.Size = UDim2.new(1, 0, 0, if spec.more then detailsRowHeight else stepRowHeight)
+		if spec.more and detailsCaption then
+			detailsCaption.Text = spec.more.label
+		end
+		detailsSheet.Close()
 		rewardLabel.Text = rewardText(currentPage, state, snapshot)
 		rewardLabel.TextColor3 = if state == "Done" then C.Mist else C.Sun
 
