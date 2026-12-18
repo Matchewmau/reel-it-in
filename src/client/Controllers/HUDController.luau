@@ -224,6 +224,9 @@ local Fn = {}
 
 Const.ZONE_PADDING = 6 -- Mirrors FishingService.ZONE_PADDING
 Const.BUFF_LINE_HEIGHT = TextSize.Caption + Space.XS -- one buff line at Caption size
+-- Index milestone cards list at most this many reward items; the rest are behind WHAT YOU GET
+-- (studio pass 2: four-item rewards ran the card to three lines on phones, the capstone has seven).
+Const.MILESTONE_REWARD_PARTS = 2
 
 -- Smallest size a fitted label may shrink to: the Caption floor (14 authored, ~10 px at the
 -- 0.72 compact scale). Was 9, which put the compact dock labels at ~6.5 px. Layouts that
@@ -498,6 +501,12 @@ end
 -- mutation icon each, so the tag is the Colossal mark and, for a stack, the combined value
 -- ("Colossal · x3.75"); nil for a plain fish. The rarity goes in the row's `rarity` field (the
 -- panel draws its own rarity pill), so one pill never mixes rarity and mutation.
+-- The species' display name, nil for an unknown id.
+function Fn.speciesName(speciesId: string): string?
+	local species = Creatures.Get(speciesId)
+	return if species then species.name else nil
+end
+
 function Fn.creatureTitle(creature: CreatureInstance): (string, Color3, Rarity?, string?)
 	local species = Creatures.Get(creature.speciesId)
 	if not species then
@@ -826,6 +835,8 @@ function Fn.backpackRows(snapshot: Snapshot): ({ Row }, string)
 			contextNote = contextNote,
 			contextColor = contextColor,
 			title = title,
+			-- The species alone when the mutation prefix does not fit the featured card.
+			shortTitle = if #Mutations.ListOf(creature) > 0 then Fn.speciesName(creature.speciesId) else nil,
 			quality = quality,
 			rarity = rarity,
 			color = color,
@@ -1175,6 +1186,15 @@ function Fn.baitPerkDetails(def: Baits.BaitDef): ManagementPanel.RowDetails?
 	}
 end
 
+-- The card line for a bait: its description without the leading water phrase ("Any water.",
+-- "Saltwater only."), which the water pill on the same card already says (studio pass 2). The
+-- full sentence stays in the TIER PERKS sheet.
+function Fn.baitCardText(def: Baits.BaitDef): string
+	local text = string.gsub(def.description, "^Any water%.%s*", "")
+	text = string.gsub(text, "^%a+ only%.%s*", "")
+	return if text == "" then def.description else text
+end
+
 function Fn.baitRows(snapshot: Snapshot): ({ Row }, string)
 	local rows: { Row } = {
 		{
@@ -1211,7 +1231,7 @@ function Fn.baitRows(snapshot: Snapshot): ({ Row }, string)
 				color = Color.Sun, -- the Merchant deal wears a Sun ribbon (a Gold deal)
 				subtitle = `Now {goldText(stock.price)} (was {Format.Number(stock.originalPrice)}) · New deal in {Format.Duration(
 					remainingSecs
-				)}\n{dealDef.description}`,
+				)}\n{Fn.baitCardText(dealDef)}`,
 				buttons = {
 					{
 						text = if soldOut then "Sold Out" else `Buy Special ({goldText(stock.price)})`,
@@ -1299,7 +1319,7 @@ function Fn.baitRows(snapshot: Snapshot): ({ Row }, string)
 			countBadgeColor = if hasBait then Color.KelpDark else Color.CoralDark,
 			preview = { kind = "Bait", id = baitId },
 			color = Rarities.Get(def.rarity).color,
-			subtitle = def.description,
+			subtitle = Fn.baitCardText(def),
 			details = Fn.baitPerkDetails(def),
 			buttons = buttons,
 		})
@@ -1911,7 +1931,21 @@ function Fn.indexRows(snapshot: Snapshot): ({ Row }, string)
 					label = `{math.min(progress, goal)} / {goal}`,
 					color = if ready then Color.Sun else Color.Kelp,
 				},
-			subtitle = `{tostring(ms.description or "")}\nReward: {table.concat(parts, " · ")}{secretNote}`,
+			-- Long reward lists (the capstone has seven) show the first three and "+N more"; the
+			-- WHAT YOU GET sheet lists every item (studio pass 2: the card ran past two lines).
+			subtitle = `{tostring(ms.description or "")}\nReward: {if #parts > Const.MILESTONE_REWARD_PARTS
+				then `{table.concat(parts, " · ", 1, Const.MILESTONE_REWARD_PARTS)} · +{#parts - Const.MILESTONE_REWARD_PARTS} more`
+				else table.concat(parts, " · ")}{secretNote}`,
+			details = if #parts > Const.MILESTONE_REWARD_PARTS
+				then {
+					label = "WHAT YOU GET",
+					title = msTitle,
+					sections = {
+						{ lines = { tostring(ms.description or "") } },
+						{ heading = "Reward", lines = parts },
+					},
+				}
+				else nil,
 			buttons = buttons,
 		})
 	end
@@ -2172,6 +2206,11 @@ function Fn.maybeShowHandbook(tabName: string)
 	local page = HANDBOOK_PAGE_FOR_TAB[tabName]
 	local snapshot = ClientState.Snapshot
 	if not page or not snapshot or handbookShown[page] or not guideModal then
+		return
+	end
+	-- The handbook is the guide quest: once the chain is done there is no step to point at
+	-- (studio pass 2: "Tap ? for Step 7" still showed after the guide was finished).
+	if GoalTracker.GuideComplete(snapshot) then
 		return
 	end
 	if not Fn.handbookStillNew(tabName, snapshot) then

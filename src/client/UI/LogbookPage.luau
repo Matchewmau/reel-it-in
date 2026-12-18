@@ -41,6 +41,7 @@ local LogbookPage = {}
 
 local modal: Modal.Handle? = nil
 local tickRunning = false
+local detailsSheet: Kit.DetailsSheet? = nil -- HOW IT WORKS (stamp rules), over the Logbook window
 
 local function untilText(endsAt: number?): string
 	if not endsAt then
@@ -291,18 +292,38 @@ local function render()
 		end
 	end
 
-	label(
-		body,
-		`Free for everyone. Stamps: +{Logbook.StampsPerDaily} per daily quest, +{Logbook.StampsPerWeekly} per weekly goal. `
-			.. `No streaks: a missed day costs nothing, and stamps stay until the season ends. `
-			.. `Every season's pieces and title come back every {#Logbook.Themes} seasons.`,
-		{
-			TextColor3 = C.Mist,
-			LayoutOrder = nextOrder(),
-			Size = UDim2.new(1, -8, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-		}
-	)
+	-- One short line; the stamp rules are behind HOW IT WORKS (studio pass 2: the footer was a
+	-- 208-character, three-line paragraph on phones).
+	label(body, "Free for everyone. No streaks: a missed day costs nothing.", {
+		TextColor3 = C.Mist,
+		LayoutOrder = nextOrder(),
+		Size = UDim2.new(1, -8, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	})
+	local howButton = Kit.DetailsButton({ LayoutOrder = nextOrder(), ZIndex = Z + 3, Parent = body }, "HOW IT WORKS")
+	howButton.Activated:Connect(function()
+		local sheet = detailsSheet
+		if sheet then
+			sheet.Open("Angler's Logbook", {
+				{
+					heading = "Stamps",
+					lines = {
+						`+{Logbook.StampsPerDaily} for each daily quest.`,
+						`+{Logbook.StampsPerWeekly} for each weekly goal.`,
+						`Every {Logbook.StampsPerPage} stamps fill a page, and each page pays.`,
+					},
+				},
+				{
+					heading = "Seasons",
+					lines = {
+						`A season lasts {Logbook.WeeksPerSeason} weeks; stamps stay until it ends.`,
+						"No streaks: a missed day costs nothing.",
+						`Every season's pieces and title come back every {#Logbook.Themes} seasons.`,
+					},
+				},
+			})
+		end
+	end)
 end
 
 local function build(): Modal.Handle
@@ -322,6 +343,7 @@ local function build(): Modal.Handle
 		zIndex = Z,
 		body = "Scroll",
 	})
+	detailsSheet = Kit.DetailsSheet(handle.Window)
 	local body = handle.Body
 	if body:IsA("ScrollingFrame") then
 		body.AutomaticCanvasSize = Enum.AutomaticSize.Y

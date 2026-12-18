@@ -193,10 +193,16 @@ function MutationIcon.CreateStack(ids: { string }, size: number, zIndex: number?
 	local rest = #drawable - shown
 	local step = math.floor(size * STACK_STEP + 0.5)
 	local slots = shown + (if rest > 0 then 1 else 0)
+	-- The "+N" badge text never drops under the Caption floor (studio pass 2: it drew at 7 pt on
+	-- a phone's Backpack tile), so the badge grows into a pill when the coin is smaller than that.
+	local moreText = Kit.Tokens.Text.Caption
+	local moreHeight = math.max(size, moreText + 2)
+	local moreWidth = math.max(size, math.ceil(moreText * 1.3))
+	local width = if rest > 0 then shown * step + moreWidth else size + (slots - 1) * step
 	local holder = Kit.Frame({
 		Name = "MutationStack",
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(size + (slots - 1) * step, size),
+		Size = UDim2.fromOffset(width, if rest > 0 then moreHeight else size),
 		Active = false,
 		ZIndex = z,
 	})
@@ -215,7 +221,7 @@ function MutationIcon.CreateStack(ids: { string }, size: number, zIndex: number?
 			BackgroundColor3 = C.Ink,
 			BackgroundTransparency = COIN_TRANSPARENCY,
 			Position = UDim2.fromOffset(shown * step, 0),
-			Size = UDim2.fromOffset(size, size),
+			Size = UDim2.fromOffset(moreWidth, moreHeight),
 			Active = false,
 			ZIndex = z,
 			Parent = holder,
@@ -227,7 +233,7 @@ function MutationIcon.CreateStack(ids: { string }, size: number, zIndex: number?
 			Name = "Count",
 			Text = `+{rest}`,
 			Font = Kit.FontHeavy,
-			TextSize = math.max(8, math.floor(size * 0.5)),
+			TextSize = moreText,
 			TextColor3 = C.Foam,
 			TextXAlignment = Enum.TextXAlignment.Center,
 			Size = UDim2.fromScale(1, 1),

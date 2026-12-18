@@ -38,6 +38,7 @@ local SECRET_COLOR = Color3.fromRGB(30, 236, 190) -- Rarities Secret hue (spectr
 local ExpeditionPage = {}
 
 local modal: Modal.Handle? = nil
+local detailsSheet: Kit.DetailsSheet? = nil -- HOW IT WORKS, over the Expeditions window
 
 local function label(parent: Instance, text: string, props: { [string]: any }?): TextLabel
 	local lbl = Kit.Label({
@@ -131,7 +132,7 @@ local function renderChain(body: Instance, order: number, chain: Expeditions.Cha
 	end
 
 	if not open then
-		label(cardFrame, `Opens at Tide level {Prestige.BiomeLevel(chain.biome)} (a Tide Reset opens this water).`, {
+		label(cardFrame, `Opens at Tide level {Prestige.BiomeLevel(chain.biome)}.`, {
 			TextColor3 = C.Mist,
 			Position = UDim2.fromOffset(12, 60),
 			Size = UDim2.new(1, -24, 0, 40),
@@ -229,18 +230,35 @@ local function render()
 	for index, chain in Expeditions.Chains do
 		renderChain(body, index, chain, snapshot)
 	end
-	label(
-		body,
-		`Each water has an Expedition. Steps count in order; Mutation Index cells you already have count at once. `
-			.. `The Secret Compass counts every cast in that water after you finish: cast {Creatures.SecretPity.CastsPerWater} `
-			.. `without a landed Secret is a guaranteed Secret bite. A lost Secret keeps the count.`,
-		{
-			TextColor3 = C.Mist,
-			LayoutOrder = #Expeditions.Chains + 1,
-			Size = UDim2.new(1, -8, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-		}
-	)
+	-- The rules sit behind HOW IT WORKS (studio pass 2: a 267-character footer on phones).
+	local howButton = Kit.DetailsButton({
+		LayoutOrder = #Expeditions.Chains + 1,
+		ZIndex = Z + 3,
+		Parent = body,
+	}, "HOW IT WORKS")
+	howButton.Activated:Connect(function()
+		local sheet = detailsSheet
+		if sheet then
+			sheet.Open("Expeditions", {
+				{
+					heading = "Steps",
+					lines = {
+						"Each water has one Expedition of five steps.",
+						"Steps count in order, one at a time.",
+						"Mutation Index cells you already have count at once.",
+					},
+				},
+				{
+					heading = "Secret Compass",
+					lines = {
+						"Finish an Expedition to get it for that water.",
+						`Cast {Creatures.SecretPity.CastsPerWater} there without a landed Secret is a guaranteed Secret bite.`,
+						"A lost Secret keeps the count.",
+					},
+				},
+			})
+		end
+	end)
 end
 
 local function build(): Modal.Handle
@@ -251,7 +269,7 @@ local function build(): Modal.Handle
 	local handle = Modal.Create(gui, {
 		name = "Expeditions",
 		title = "EXPEDITIONS",
-		subtitle = "Long journeys, one per water. Finish one for a title, a pond piece and the Secret Compass.",
+		subtitle = "One long journey per water: a title, a pond piece and the Secret Compass.",
 		size = {
 			desktop = UDim2.fromScale(0.62, 0.8),
 			compact = UDim2.fromScale(0.86, 0.88),
@@ -260,6 +278,7 @@ local function build(): Modal.Handle
 		zIndex = Z,
 		body = "Scroll",
 	})
+	detailsSheet = Kit.DetailsSheet(handle.Window)
 	local layout = Kit.List(handle.Body, Enum.FillDirection.Vertical, T.Space.S)
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
 	ClientState.OnState(function()

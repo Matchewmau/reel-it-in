@@ -557,19 +557,48 @@ local function showCatch(response: { [string]: any })
 
 	-- A first catch lands as "???" and the name is revealed once the card is up.
 	local revealName = response.isNew == true
-	cardName.Text = if revealName then "???" else fullName
-	local details = { `[{species.rarity}]`, Format.Weight(creature.weight) }
-	if #mutations == 1 then
-		local mutation = Mutations.Get(mutations[1])
-		table.insert(details, `{mutation.name} ×{Format.Multiplier(mutation.multiplier)}`)
-	elseif #mutations > 1 then
-		-- The name lists them; the detail gives the combined value (Mutations.CombinedMultiplier).
-		table.insert(details, `{#mutations} mutations ×{Format.Multiplier(Mutations.CombinedMultiplier(mutations))}`)
+	-- A stacked prefix that cannot fit at the Caption floor gives way to the species name (the
+	-- detail line carries the mutation count and value): studio pass 2 saw "Void-Touched
+	-- Storm-Charged Golden" with the species cut off. Checked once the label has laid out.
+	local function showFullName()
+		cardName.Text = fullName
+		if fullName ~= species.name then
+			task.delay(0.1, function()
+				if catchUid == creature.uid and cardName.Text == fullName and not cardName.TextFits then
+					cardName.Text = species.name
+				end
+			end)
+		end
 	end
-	if perfect then
+	if revealName then
+		cardName.Text = "???"
+	else
+		showFullName()
+	end
+	-- The rarity is on the pill over the name, so the line starts at the weight (studio pass 2:
+	-- "[Mythic] • 1,234.5kg • 5 mutations ×46.25" ran out of the card on phones).
+	local details = { Format.Weight(creature.weight) }
+	-- The bonus figure only; "PERFECT" is already the banner unless a Colossal or new-species
+	-- banner took its place. With a Perfect on the line the mutation part is just its value, so
+	-- the line still fits a phone card (about 30 characters at the Caption floor).
+	local perfectOnLine = perfect and (creature.colossal or response.isNew)
+	if #mutations > 0 then
+		local multiplier = Format.Multiplier(Mutations.CombinedMultiplier(mutations))
+		if perfectOnLine then
+			table.insert(details, `×{multiplier}`)
+		elseif #mutations == 1 then
+			table.insert(details, `{Mutations.Get(mutations[1]).name} ×{multiplier}`)
+		else
+			-- The name lists them; the detail gives the combined value (Mutations.CombinedMultiplier).
+			table.insert(details, `{#mutations} mutations ×{multiplier}`)
+		end
+	end
+	if perfectOnLine then
 		table.insert(details, `Perfect +{string.format("%.3g", perfectBonus * 100)}%`)
+	elseif perfect then
+		table.insert(details, `+{string.format("%.3g", perfectBonus * 100)}% weight`)
 	end
-	cardDetail.Text = table.concat(details, "  •  ")
+	cardDetail.Text = table.concat(details, " • ")
 	cardIncome.Text = `{Format.Rate(response.goldPerSec :: number)} in your pond`
 
 	-- A full backpack sold this very fish (everything else was worth more or locked):
@@ -599,7 +628,9 @@ local function showCatch(response: { [string]: any })
 		ColorSequenceKeypoint.new(1, C.Abyss:Lerp(C.Ink, 0.5)),
 	})
 	if catchAutoSold then
-		saleLabel.Text = `AUTO-SOLD +{Format.Number(autoSold.gold :: number)}g`
+		-- Compact figures: the half-width button holds about nine characters on a phone (studio
+		-- pass 2: "SELL FOR 999,999g" lost its first letters). The exact sum is in the sell toast.
+		saleLabel.Text = `SOLD +{Format.Compact(autoSold.gold :: number)}`
 		cardIncome.Text = "Backpack full: sold for space"
 	elseif catchAutoLocked then
 		saleLabel.Text = "LOCKED"
@@ -607,7 +638,7 @@ local function showCatch(response: { [string]: any })
 		local snapshot = ClientState.Snapshot
 		local prestige = if snapshot then snapshot.prestige else nil
 		-- With the live Gold event, as the server pays it (display only).
-		saleLabel.Text = `SELL FOR {Format.Number(ClientState.SellPrice(prestige, creature))}g`
+		saleLabel.Text = `SELL {Format.Compact(ClientState.SellPrice(prestige, creature))}`
 	end
 
 	-- Spinning 3D model of the catch, in its mutation colours.
@@ -688,7 +719,7 @@ local function showCatch(response: { [string]: any })
 				if catchRevealSeq ~= mySeq then
 					return
 				end
-				cardName.Text = fullName
+				showFullName()
 				local pop = cardName:FindFirstChild("RevealScale") :: UIScale?
 				if not pop then
 					local created = Instance.new("UIScale")
@@ -2064,7 +2095,9 @@ local function build()
 	cardName.TextScaled = true
 	local nameSize = Instance.new("UITextSizeConstraint")
 	nameSize.MaxTextSize = if compact then 20 else 26
-	nameSize.MinTextSize = if compact then 11 else 13
+	-- Never under the Caption floor (11 drew ~8 pt at the phone scale); a name that cannot fit
+	-- falls back to the species alone (showCatch).
+	nameSize.MinTextSize = if compact then T.Text.Caption else 13
 	nameSize.Parent = cardName
 
 	cardDetail = centeredText(
@@ -2259,7 +2292,8 @@ local function build()
 	castHelpText = Kit.Label({
 		Name = "Message",
 		Text = "",
-		TextSize = if compact then 14 else 16,
+		-- Caption on phones: 14 drew 10 pt at the compact scale (studio pass 2).
+		TextSize = if compact then T.Text.Caption else 16,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextColor3 = C.Foam,
 		Size = UDim2.fromScale(1, 0),

@@ -94,6 +94,10 @@ export type Row = {
 	-- Optional: long explanations behind a DETAILS button (Kit.DetailsButton) under the
 	-- subtitle, opened in the panel's Kit.DetailsSheet. Keeps the card to its short lines.
 	details: RowDetails?,
+	-- Optional: a shorter name for the Backpack's featured card when `title` does not fit at the
+	-- Caption floor (a stacked "Void-Touched Golden Albino Abyssal Angler" lost the species to the
+	-- ellipsis on phones, studio pass 2). The mutation coins and the multiplier pill stay beside it.
+	shortTitle: string?,
 }
 export type RowDetails = { label: string?, title: string, sections: { Kit.DetailsSection } }
 type Rarity = Types.Rarity
@@ -2182,6 +2186,15 @@ local function renderFeaturedCard(view: View, selectedRow: Row?)
 	})
 	fitText(nameLabel, if compact then 18 else 21)
 	Kit.TextStroke(nameLabel, dark, 1.6)
+	local shortTitle = selectedRow.shortTitle
+	if shortTitle and shortTitle ~= selectedRow.title then
+		-- TextFits is known once the label has been laid out at its final width.
+		task.delay(0, function()
+			if nameLabel.Parent and not nameLabel.TextFits then
+				nameLabel.Text = shortTitle
+			end
+		end)
+	end
 
 	if rarity or selectedRow.quality or (selectedRow.pills and #selectedRow.pills > 0) then
 		pillsStrip(details, selectedRow.quality, ink, selectedRow.pills, 2, rarity, rowMutations(selectedRow))

@@ -57,6 +57,7 @@ local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
 local SpectacleBanner = require(script.Parent.Parent.UI.SpectacleBanner)
+local Modal = require(script.Parent.Parent.UI.Modal) -- the opt-in card waits out open pop-ups
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local Lod = require(script.Parent.Parent.Visual.Lod)
 local LiveEventController = require(script.Parent.LiveEventController)
@@ -539,7 +540,8 @@ local function showOptInCard(reason: string)
 	showCard({
 		name = "NotifyOptInCard",
 		title = if reason == "OfflineEarnings" then "Your pond kept earning!" else "Nice catch!",
-		body = "Want a heads-up when your pond's 2-hour vault is full? At most one notification a day, and you can turn them off any time.",
+		-- Two lines on a phone (studio pass 2: three lines, 122 characters).
+		body = "Get a heads-up when your pond's 2-hour vault is full? One a day at most; turn it off any time.",
 		primaryText = "Turn on",
 		primaryRole = "Kelp",
 		secondaryText = "Not now",
@@ -563,8 +565,9 @@ local function onOptInMoment(data: { [string]: any })
 		task.wait(delay)
 		-- Never interrupt a cast or a reel (wait for the line to come in), and never show over a
 		-- pre-roll ad (the server already waited for Presence; this covers a late replication).
+		-- Nor under a pop-up (studio pass 2: the card timed out unseen behind the welcome-back card).
 		local waited = 0
-		while isFishing() or not Onboarding.IsPresent(player) do
+		while isFishing() or not Onboarding.IsPresent(player) or Modal.IsAnyOpen() do
 			if waited >= OPT_IN_MAX_WAIT then
 				return
 			end

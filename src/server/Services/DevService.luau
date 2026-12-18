@@ -30,6 +30,7 @@
 --   Net.Invoke("DevCommand", "ResetPrompts")                             -- F1: profile.prompts back to new
 --   Net.Invoke("DevCommand", "SetWeekOffset", { weeks = 1 })             -- F3: DevService.GetWeekOffset (Studio only)
 --   Net.Invoke("DevCommand", "SetAway", { seconds = 5 * 3600, gold = 12345 })  -- F2 welcome-back card (Studio only)
+--   Net.Invoke("DevCommand", "GrantStyle", { styleId = "OneWaterTrim" })  -- gear style ownership (Studio only)
 
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -46,6 +47,7 @@ local Mutations = require(Shared.Config.Mutations)
 local Biomes = require(Shared.Config.Biomes) -- retention QA: SetSecretPity
 local Quests = require(Shared.Config.Quests) -- retention QA: CompleteGuide
 local Onboarding = require(Shared.Config.Onboarding) -- retention QA: SetAway
+local GearStyles = require(Shared.Config.GearStyles) -- retention QA: GrantStyle
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -176,6 +178,25 @@ local function runRetention(
 		player:SetAttribute(Onboarding.Attributes.OfflineGold, if gold then math.floor(gold) else nil)
 		player:SetAttribute(Onboarding.Attributes.AwaySeconds, seconds)
 		return { ok = true, seconds = seconds, gold = if gold then math.floor(gold) else nil }
+	elseif command == "GrantStyle" then
+		-- Gear style ownership for QA (studio pass 2): a Logbook piece goes into the Logbook's
+		-- cosmetics, a Challenge trim grants the title that owns it (GearStyles.Owns). Studio only
+		-- (not in Admin.LiveCommands): it skips the Logbook page or the Challenge Tide that pays it.
+		local def = if type(options.styleId) == "string" then GearStyles.Get(options.styleId) else nil
+		if not def then
+			return fail("Unknown styleId.")
+		end
+		if def.source == "Logbook" then
+			local cosmetics = profile.logbook.cosmetics or {}
+			cosmetics[def.id] = true
+			profile.logbook.cosmetics = cosmetics
+		elseif def.titleId then
+			profile.titles.owned[def.titleId] = true
+		else
+			return fail("That style has no owner path.")
+		end
+		DataService.MarkDirty(player)
+		return { ok = true, styleId = def.id, kind = def.kind }
 	end
 	return nil
 end

@@ -61,6 +61,8 @@ type NpcEntry = {
 	speechLabel: TextLabel,
 	speechStroke: UIStroke,
 	speechAlpha: number,
+	titleHidden: boolean, -- the name card is hidden under a top chip (hysteresis state)
+	titleChangedAt: number, -- os.clock() of the last show/hide of the name card
 	promptAnchor: BasePart,
 	isOwned: boolean, -- true for Captain Reed (destroyed on clear), false for Map.Decor NPCs
 }
@@ -635,6 +637,8 @@ local function buildNpcEntry(
 		speechLabel = speechLabel,
 		speechStroke = speechStroke,
 		speechAlpha = 0,
+		titleHidden = false,
+		titleChangedAt = -math.huge,
 		promptAnchor = promptAnchor,
 		isOwned = isOwned,
 	}
@@ -1022,6 +1026,11 @@ local CHIP_REFRESH_SECONDS = 0.25
 local CHIP_MARGIN = 10 -- px of clear space kept around the chips
 local SPEECH_SIZE_STUDS = Vector2.new(7.4, 2.2 * 0.86) -- the visible bubble (createSpeechBillboard)
 local TITLE_SIZE_STUDS = Vector2.new(6.4, 2.05) -- the name card (createTitleBillboard)
+-- Hysteresis for the name card (studio pass 2): a hidden card must clear the chips by this many
+-- extra px before it shows again, and it never flips twice within CHIP_MIN_HOLD seconds, so a card
+-- sitting on a chip's edge while the camera drifts does not blink.
+local CHIP_HYSTERESIS_PX = 14
+local CHIP_MIN_HOLD = 0.4
 
 local chipRects: { Rect } = {}
 local chipCache: { [string]: GuiObject? } = {}
@@ -1055,7 +1064,7 @@ local function refreshChipRects(now: number)
 end
 
 -- Would this billboard (bubble or name card) land on a top-centre chip from where the camera is?
-local function billboardHitsChips(gui: BillboardGui, sizeStuds: Vector2, camera: Camera): boolean
+local function billboardHitsChips(gui: BillboardGui, sizeStuds: Vector2, camera: Camera, extraPx: number?): boolean
 	if #chipRects == 0 then
 		return false
 	end
@@ -1069,7 +1078,7 @@ local function billboardHitsChips(gui: BillboardGui, sizeStuds: Vector2, camera:
 		return false
 	end
 	local pixelsPerStud = camera.ViewportSize.Y / (2 * point.Z * math.tan(math.rad(camera.FieldOfView) / 2))
-	local half = sizeStuds * pixelsPerStud / 2
+	local half = sizeStuds * pixelsPerStud / 2 + Vector2.new(extraPx or 0, extraPx or 0)
 	local minX, maxX = point.X - half.X, point.X + half.X
 	local minY, maxY = point.Y - half.Y, point.Y + half.Y
 	for _, rect in chipRects do
@@ -1135,7 +1144,14 @@ local function updateNpc(entry: NpcEntry, dt: number, now: number, playerPos: Ve
 	if camera and entry.titleGui.Parent ~= nil then
 		-- The name card shows whenever it is in range; hide it while it sits under a chip.
 		refreshChipRects(now)
-		entry.titleGui.Enabled = not billboardHitsChips(entry.titleGui, TITLE_SIZE_STUDS, camera)
+		-- Hidden cards test with a wider box, so the show and hide edges are CHIP_HYSTERESIS_PX apart.
+		local extra = if entry.titleHidden then CHIP_HYSTERESIS_PX else 0
+		local hits = billboardHitsChips(entry.titleGui, TITLE_SIZE_STUDS, camera, extra)
+		if hits ~= entry.titleHidden and now - entry.titleChangedAt >= CHIP_MIN_HOLD then
+			entry.titleHidden = hits
+			entry.titleChangedAt = now
+		end
+		entry.titleGui.Enabled = not entry.titleHidden
 	end
 	if nearPlayer and bubbleAllowed and camera then
 		refreshChipRects(now)
