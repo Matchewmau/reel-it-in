@@ -368,13 +368,16 @@ end
 
 -- Next goal for the HUD (Group B's GoalTracker) ----------------------------------------------
 
+-- The shape Group B's GoalTracker reads (title, detail?, progress 0..1), plus the raw fields.
 export type NextStepView = {
+	title: string,
+	detail: string, -- "3 / 12 · River Expedition, step 2 of 5"
+	progress: number, -- 0..1
 	chainId: string,
 	chainName: string,
 	biome: Biome,
 	step: number, -- 1-based
-	title: string,
-	progress: number,
+	count: number,
 	goal: number,
 }
 
@@ -397,13 +400,16 @@ function Expeditions.NextStep(snapshot: { [string]: any }?): NextStepView?
 				local share = math.clamp(progress.progress / step.goal, 0, 1)
 				if share > bestShare then
 					bestShare = share
+					local count = math.min(progress.progress, step.goal)
 					best = {
+						title = step.title,
+						detail = `{count} / {step.goal} · {chain.name}, step {progress.step} of {Expeditions.StepCount}`,
+						progress = count / step.goal,
 						chainId = chain.id,
 						chainName = chain.name,
 						biome = chain.biome,
 						step = progress.step,
-						title = step.title,
-						progress = math.min(progress.progress, step.goal),
+						count = count,
 						goal = step.goal,
 					}
 				end
