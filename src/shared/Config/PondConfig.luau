@@ -71,25 +71,30 @@ local GDD_SLOT_COSTS: { [number]: number } = {
 -- prices, while the GDD's own target is ~5-10 minutes for slot 4 alone. Rather
 -- than shrink the gold/sec numbers players see on every fish, all slot prices
 -- are multiplied by one factor, which preserves the GDD's price ratios.
-PondConfig.PriceScale = 150
+PondConfig.PriceScale = 300 -- was 150 (GDD: 1)
 -- Phase 1.4: slots past LateGrowthFrom also grow by LateGrowth per slot, on top of
--- the GDD's own ~5x steps (Pecorella: costs must outgrow income to make a wall).
--- At 150x alone slot 8 cost 37.5M and was bought at ~1.2 h, while pond income grows
--- ~5x per slot plus every rod upgrade. Slots 4-5 are untouched, so the first session
--- is as fast as before (slot 4 ~4 min, slot 5 ~8 min).
+-- the GDD's own ~5x steps (Pecorella: costs must outgrow income to make a wall), and the
+-- last Gold slot carries one more step, WallGrowth: it is the wall before the rod ladder.
 --   cost(slot) = GDD(slot) x PriceScale x LateGrowth ^ max(0, slot - LateGrowthFrom + 1)
--- Slots 6 / 7 / 8 cost 3.42M / 32.5M / 257M (were 1.8M / 9M / 37.5M). Sim, 85% reel:
--- slot 6 ~19 min, 7 ~52 min, 8 ~2.3-2.6 h (was ~16 min / ~34 min / ~1.2 h); starter
--- rod only (economy.luau): slot 8 ~3 h. Re-run
--- tools/sim/economy.luau and tools/sim/longhorizon.luau after changing this or any
--- income value.
+--                (x WallGrowth for slot MaxGoldSlots)
+-- 2026-12-18 audit (P1-1): the old prices (150x, 1.9, no wall: 75k / 375k / 3.42M / 32.5M /
+-- 257M) were tuned on a sim player who used no bait, took the welcome pull after slot 8 and
+-- earned no quest, ladder, Index or offline Gold. The guided player in tools/sim/model.luau
+-- does all of that and earned ~5x as fast: slot 8 at ~49 min, slot 7 at ~18 min. Now
+-- 150k / 750k / 7.92M / 87.1M / 2.08B (longhorizon.luau --strict, guided, seeds 1-3:
+-- slot 6 ~13 min, 7 ~35-37 min, 8 2.13-2.19 h; longest gap, slot 6 -> 7, 21-23 min). Re-run
+-- tools/sim/economy.luau and tools/sim/longhorizon.luau after changing this or any income value.
 PondConfig.LateGrowthFrom = 6
-PondConfig.LateGrowth = 1.9 -- GDD/first pass: 1 (no extra growth)
+PondConfig.LateGrowth = 2.2 -- was 1.9 (GDD/first pass: 1, no extra growth)
+PondConfig.WallGrowth = 2.8 -- was 1 (none); the last Gold slot only
 
 local slotCosts: { [number]: number } = {}
 for slot, cost in GDD_SLOT_COSTS do
 	local lateSteps = math.max(0, slot - PondConfig.LateGrowthFrom + 1)
 	local raw = cost * PondConfig.PriceScale * PondConfig.LateGrowth ^ lateSteps
+	if slot == PondConfig.MaxGoldSlots then
+		raw *= PondConfig.WallGrowth
+	end
 	-- Three significant figures, so prices read cleanly in the UI.
 	local magnitude = 10 ^ math.max(0, math.floor(math.log10(raw)) - 2)
 	slotCosts[slot] = math.floor(raw / magnitude + 0.5) * magnitude
@@ -269,6 +274,10 @@ PondConfig.Offline = {
 	MaxSeconds = 2 * 3600,
 	Rate = 0.25,
 	MinSeconds = 120,
+	-- Offline pay waits for the Robux pass check (MonetizationService.OnEntitlementsChanged), so
+	-- pass slots are counted; if the check has not answered after this many seconds it pays on the
+	-- slots known then (2026-12-18 audit, P1-3: it used to pay at load, before the passes landed).
+	EntitlementWaitSeconds = 15,
 }
 
 -- Passive income is paid every second but reported to GameEvents (and from there to

@@ -146,15 +146,15 @@ Rods.Stars = {
 	LuckPerStar = 0.08, -- +8% luck per star above 1
 	WeightPerStar = 0.04,
 	-- Gold returned for each duplicate pulled after a rod is already at max stars. Scaled with the
-	-- flat 25M pull (was 2.5k / 5k / 10k / 25k / 100k / 500k against a 25k first pull): a maxed Common
-	-- duplicate still returns 5% of the pull, as it did then.
+	-- flat pull (was 2.5k / 5k / 10k / 25k / 100k / 500k against a 25k first pull, then x500 for the
+	-- 25M pull): a maxed Common duplicate still returns 5% of the pull, as it did then.
 	OverflowRefund = {
-		Common = 1_250_000,
-		Uncommon = 2_500_000,
-		Rare = 5_000_000,
-		Epic = 12_500_000,
-		Legendary = 50_000_000,
-		Mythic = 250_000_000,
+		Common = 6_250_000, -- was 1_250_000 (25M pull)
+		Uncommon = 12_500_000, -- was 2_500_000
+		Rare = 25_000_000, -- was 5_000_000
+		Epic = 62_500_000, -- was 12_500_000
+		Legendary = 250_000_000, -- was 50_000_000
+		Mythic = 1_250_000_000, -- was 250_000_000
 	} :: { [Rarity]: number },
 }
 
@@ -205,10 +205,13 @@ local GACHA_WEIGHTS: { [Rarity]: number } = {
 --   Common  shard  20k / 80k / 320k / 1.28M   (all stars ~23M, was ~0.98M)
 --   Mythic  shard 10.5M / 42M / 168M / 672M   (all stars ~12.3B, was ~5.88M)
 --   all six rods to max stars ~17.2B Gold, ~11 h of hour-10 income (was ~20.6M).
--- The Common ★1 shard stays near its old price (10k -> 20k), so early fusion is still
--- an option; the cost lands on high stars of high-rarity rods, the long tail.
+-- The Common ★1 shard stays cheap, so early fusion is still an option; the cost lands on
+-- high stars of high-rarity rods, the long tail.
+-- 2026-12-18 audit (P1-1): x5 with the pull and the slots (BaseCost 20k -> 100k, all six rods to
+-- max stars ~86B): the guided sim player earns ~5x the old model's Gold (tools/sim/model.luau)
+-- and finished the whole Gold ladder at ~5 h; now it lasts past hour 10.
 Rods.Fusion = {
-	BaseCost = 20_000, -- was 10_000 (first pass, linear in stars and rarity)
+	BaseCost = 100_000, -- was 20_000 (10_000 in the first pass, linear in stars and rarity)
 	RarityGrowth = 3.5, -- x per rarity tier above Common (was x rarity order, linear)
 	StarGrowth = 4, -- x per star above 1 (was x stars, linear); shards per star double too
 }
@@ -236,10 +239,16 @@ Rods.Gacha = {
 	-- slot 7's price, ~15 min of income at hour 1 (29k Gold/s), ~2.5 min at hour 4 and ~45 s at
 	-- hour 10 (longhorizon medians). A 5M trial put the Mythic at 8.1 h but ~1,200 pulls a run, each
 	-- ~15 s of hour-6 income: not "expensive". Every Gold pull costs the same.
-	PullCost = 25_000_000,
+	-- 2026-12-18 audit (P1-1): 125M, was 25M. The 25M price was tuned on a sim player who used no
+	-- bait, took the welcome pull after slot 8 and earned no quest, ladder, Index or offline Gold.
+	-- The guided player (tools/sim/model.luau) earns ~5x that, so 25M was ~11 s of hour-6 income and
+	-- the Mythic rod fell at ~2.7 h (~615 pulls a run). Still flat, every pull the same price (the
+	-- owner's "no incrementations"); 125M keeps the owner's "expensive": ~100 s of hour-6 income.
+	-- longhorizon.luau --strict (guided, seeds 1-3): see CLAUDE.md "Gacha / bait prices".
+	PullCost = 125_000_000,
 	MultiCount = 10,
 	MultiDiscount = 0.10, -- a 10-pull is 10 pulls less 10%, the same every time (unchanged)
-	-- The guide's "Pull a rod" step comes at minute ~4, long before 25M: a player's first Gold pull
+	-- The guide's "Pull a rod" step comes at minute ~4, long before a paid pull: a player's first Gold pull
 	-- (rodPullsBought == 0, single pull) is free and at least WelcomeMinRarity, so it is always a
 	-- new rod (the only Common rod is the starter). One per player, ever; it counts as a Gold pull.
 	WelcomePull = true,

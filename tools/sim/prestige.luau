@@ -28,30 +28,31 @@
 -- This file is tooling only: it is not under src/, so Rojo never syncs it.
 
 local Loader = require("./loader")
+local Model = require("./model")
 local requireNode = Loader.Require
 local shared = Loader.Shared
 
 local Rarities = requireNode(shared.Config.Rarities)
 local Creatures = requireNode(shared.Config.Creatures)
-local Mutations = requireNode(shared.Config.Mutations)
 local Rods = requireNode(shared.Config.Rods)
 local PondConfig = requireNode(shared.Config.PondConfig)
-local Weather = requireNode(shared.Config.Weather)
-local IndexRewards = requireNode(shared.Config.IndexRewards)
-local MutationIndex = requireNode(shared.Config.MutationIndex)
-local ReelMastery = requireNode(shared.Config.ReelMastery)
 local Prestige = requireNode(shared.Config.Prestige)
 local GameEvents = requireNode(Loader.Server.Util.GameEvents)
 
 -- Targets (Phase 3.1 of reports/Reel It In improvement plan.md, plus this file's judgement):
 local TARGETS = {
 	FirstResetMinHours = 2, -- the reset is behind the slot-8 wall (longhorizon: >= 2 h)
-	-- Run 2 reaches slot 8 "clearly" faster than run 1 (plan), but not trivially: a run
-	-- that takes under about a third of the first would make slots 4-8 a formality. Kept
-	-- rods and Index Luck alone give ~0.52 (the no-Pearl column), so Pearls can only add
-	-- a little on top; 0.35 leaves room for seed noise at 40 players (economy.luau).
-	Run2RatioMax = 0.85,
-	Run2RatioMin = 0.35,
+	-- Run 2 reaches slot 8 "clearly" faster than run 1 (plan), but not trivially.
+	-- 2026-12-18 audit (P1-5): judged on the guided player (tools/sim/model.luau). The old target
+	-- text said "under 0.5" while the code accepted 0.85 and measured ~0.61. With the guide, first-
+	-- catch Gold and Index milestones paid only once (in run 1), kept rods alone barely speed run 2
+	-- (no-Pearl ratio 0.80-0.97), so Pearls carry the speed-up. Measured (40 players, seeds 1-3):
+	-- 0.67-0.84. At one session a day the slot-8 purchase often lands on a new day's offline pay
+	-- and login reward, so run times bunch at whole play hours and the ratio moves in steps.
+	-- Target: run 2 at 0.45-0.85 of run 1 (at least 15% faster, at most about twice as fast).
+	-- The "under 0.5" in CLAUDE.md's Prestige row was the old model's number, not a target.
+	Run2RatioMax = 0.85, -- unchanged
+	Run2RatioMin = 0.45, -- was 0.35
 	-- Later runs keep getting faster, but stay at least this long (a run should still be
 	-- a play session or two, not a click-through).
 	RunMinMinutes = 30,
@@ -93,15 +94,6 @@ local function formatNumber(n: number): string
 	return string.format("%.0f", n)
 end
 
--- Rod roster ordered by rarity.
-local rodIds: { string } = {}
-for id in Rods.Defs do
-	table.insert(rodIds, id)
-end
-table.sort(rodIds, function(a, b)
-	return Rarities.Info[Rods.Defs[a].rarity].order < Rarities.Info[Rods.Defs[b].rarity].order
-end)
-
 type RunStats = {
 	slot8: number, -- seconds from the run's start (math.huge = not within the cap)
 	resetAt: number, -- seconds from the run's start
@@ -111,55 +103,34 @@ type RunStats = {
 	bestRod: string, -- luckiest rod owned when the run started
 }
 
--- One simulated player doing `resets` runs. spendPearls = false is the control.
-local function simulatePlayer(rng: any, resets: number, waitSeconds: number, spendPearls: boolean): { RunStats }
-	-- Carried over between runs (PrestigeService keeps these).
-	local owned: { [string]: { stars: number, shards: number } } = { [Rods.Starter] = { stars = 1, shards = 0 } }
-	local pity, pullsBought = 0, 0
-	local discovered, discoveredCount = {}, 0
-	local indexStats: { [string]: any } = {}
-	local indexLuck = 0
-	local prestige = Prestige.Default()
-	-- Server weather and clock keep running across resets (it is the same server day).
-	local weather = Weather.Calm
-	local weatherEnds = Weather.OpeningCalmSeconds
-	local clock = Weather.StartClockTime
-	local clockStep = 24 / Weather.DayLengthSeconds
-	local globalTime = 0
+local function bestRodId(owned: { [string]: { stars: number, shards: number } }): string
+	local bestId, bestLuck = Rods.Starter, -1
+	for id, state in owned do
+		local luck = Rods.GetStats(id, state.stars).luck
+		if luck > bestLuck then
+			bestId, bestLuck = id, luck
+		end
+	end
+	return bestId
+end
+
+-- One simulated player doing `resets` runs of the shared model (tools/sim/model.luau, guided
+-- archetype unless `archetype` says otherwise). spendPearls = false is the control.
+local function simulatePlayer(
+	rng: any,
+	resets: number,
+	waitSeconds: number,
+	spendPearls: boolean,
+	archetype: string
+): { RunStats }
+	local settings = Model.DefaultSettings()
+	settings.archetype = archetype
+	-- Carried over between runs (PrestigeService keeps these): rods, stars, pity, pulls bought,
+	-- discovered species, both Indexes and claimed milestones, baits, the guide, the login
+	-- ladder, the calendar and the server's weather.
+	local carry = Model.NewCarry(rng, settings)
+	local prestige = carry.prestige
 	local stats: { RunStats } = {}
-
-	local function bestRodId(): string
-		local bestId, bestLuck = Rods.Starter, -1
-		for id, state in owned do
-			local luck = Rods.GetStats(id, state.stars).luck
-			if luck > bestLuck then
-				bestId, bestLuck = id, luck
-			end
-		end
-		return bestId
-	end
-
-	local function allRodsOwned(): boolean
-		for _, id in rodIds do
-			if not owned[id] then
-				return false
-			end
-		end
-		return true
-	end
-
-	local function cheapestFusion(): (string?, number)
-		local bestId, bestCost = nil, math.huge
-		for id, state in owned do
-			if state.stars < Rods.Stars.Max then
-				local cost = Rods.FuseCost(Rods.Defs[id], state.stars)
-				if cost < bestCost then
-					bestId, bestCost = id, cost
-				end
-			end
-		end
-		return bestId, bestCost
-	end
 
 	local function buyUpgrades()
 		if not spendPearls then
@@ -197,176 +168,34 @@ local function simulatePlayer(rng: any, resets: number, waitSeconds: number, spe
 	end
 
 	for _ = 1, resets + 1 do
-		-- Seed Purse Gold is not earned (no Pearls back); kept slots and keepsakes as the server.
-		local gold, slots = Prestige.StartingGold(prestige), PondConfig.FreeSlots + Prestige.KeptSlots(prestige)
-		local pond: { any } = {}
-		local income = 0
-		local combo = 0
-		local bestRod = bestRodId()
-		local incomeMult = Prestige.GetMultiplier(prestige, "PondIncome")
-		local run: RunStats = {
+		local runStats: RunStats = {
 			slot8 = math.huge,
 			resetAt = RUN_CAP_SECONDS,
 			lifetime = 0,
 			pearls = 0,
-			incomeMult = incomeMult,
-			bestRod = bestRod,
+			incomeMult = Prestige.GetMultiplier(prestige, "PondIncome"),
+			bestRod = bestRodId(carry.owned),
 		}
-		local function earn(amount: number)
-			gold += amount
-			prestige.lifetimeSinceReset += amount
-		end
-
-		local nextCast = 22
-		for time = 1, RUN_CAP_SECONDS do
-			globalTime += 1
-			earn(income)
-			if globalTime >= weatherEnds then
-				weather = Weather.RollNext(rng, weather)
-				weatherEnds = globalTime + Weather.RollDuration(rng, weather)
-			end
-			clock = (clock + clockStep) % 24
-
-			if time >= nextCast then
-				nextCast += 22
-				if rng:NextNumber() >= 0.85 then
-					combo = 0
-				else
-					local rodStats = Rods.GetStats(bestRod, owned[bestRod].stars)
-					local rodDef = Rods.Defs[bestRod]
-					local weatherDef = Weather.Get(weather)
-					local biome = if rng:NextNumber() < 0.5 then "Freshwater" else "Saltwater"
-					local rarity = Creatures.RollRarity(
-						rng,
-						{ luck = rodStats.luck * (1 + indexLuck), rarePlusBonus = weatherDef.rarePlusBonus }
-					)
-					-- The server's pick: uncaught species weigh Creatures.Discovery.UndiscoveredWeight.
-					local species = Creatures.RollSpecies(rng, biome, rarity, nil, discovered)
-					local ratio, colossal = Creatures.RollWeightRatio(rng, rodStats.weight)
-					if rng:NextNumber() < 0.3 then
-						combo = ReelMastery.NextCombo(combo)
-						ratio = ReelMastery.ApplyPerfectRatio(ratio, colossal, ReelMastery.PerfectBonus(combo))
-					else
-						combo = 0
-					end
-					-- Stacking (2026-12-18): the server's RollAll, valued by CombinedMultiplier.
-					local mutations = Mutations.RollAll(rng, {
-						mutationBonus = rodStats.mutationBonus,
-						isNight = Weather.IsNight(clock),
-						weather = weather,
-						affinity = rodDef.mutationAffinity,
-						unlocked = rodDef.unlocksMutations,
-					})
-					local caught = {
-						uid = "sim",
-						speciesId = species.id,
-						weight = species.baseWeight * ratio,
-						mutation = Mutations.Primary(mutations),
-						mutations = mutations,
-						colossal = colossal,
-						caughtAt = 0,
-					}
-					if not discovered[species.id] then
-						discovered[species.id] = true
-						discoveredCount += 1
-					end
-					local stat = indexStats[species.id]
-					if not stat then
-						stat = { count = 0, bestWeight = 0, mutations = {} }
-						indexStats[species.id] = stat
-					end
-					if #mutations == 0 then
-						stat.mutations.Normal = true
-					end
-					for _, id in mutations do
-						stat.mutations[id] = true
-					end
-					if colossal then
-						stat.colossal = true
-					end
-					local fromMilestones = 0
-					for _, def in IndexRewards.Milestones do
-						local _, _, done = IndexRewards.GetProgress(def, discovered)
-						if done then
-							fromMilestones += def.reward.luckBonus
-						end
-					end
-					indexLuck = MutationIndex.TotalLuck(fromMilestones, MutationIndex.Summarize(indexStats).luck)
-
-					table.insert(pond, caught)
-					table.sort(pond, function(a, b)
-						return Creatures.BaseIncome(a) > Creatures.BaseIncome(b)
-					end)
-					while #pond > slots do
-						earn(Prestige.SellValue(prestige, table.remove(pond)))
-					end
-					income = PondConfig.ComputeIncome(pond, { incomeMultiplier = incomeMult }).total
-				end
-			end
-
-			-- Spend Gold: next slot, then pulls, then fusion (longhorizon's slots-first player).
-			while true do
-				local slotCost = PondConfig.SlotCosts[slots + 1]
-				if slotCost then
-					if gold < slotCost then
-						break
-					end
-					gold -= slotCost
-					slots += 1
-					if slots == PondConfig.MaxGoldSlots then
-						run.slot8 = time
-					end
-				elseif not allRodsOwned() then
-					local single = Rods.GetPullCost(pullsBought)
-					if gold < single then
-						break
-					end
-					local multi = Rods.GetMultiCost(pullsBought)
-					local count = if gold >= multi then Rods.Gacha.MultiCount else 1
-					gold -= if count == 1 then single else multi
-					pullsBought += count
-					for _ = 1, count do
-						local rodId, newPity = Rods.RollPull(rng, pity)
-						pity = newPity
-						local state = owned[rodId]
-						if state then
-							earn(Rods.ApplyDuplicate(state, Rods.Defs[rodId]).refundGold)
-						else
-							owned[rodId] = { stars = 1, shards = 0 }
-						end
-					end
-					bestRod = bestRodId()
-				else
-					local fuseId, fuseCost = cheapestFusion()
-					if not fuseId or gold < fuseCost then
-						break
-					end
-					gold -= fuseCost
-					Rods.ApplyDuplicate(owned[fuseId], Rods.Defs[fuseId])
-					bestRod = bestRodId()
-				end
-			end
-
-			if run.slot8 ~= math.huge and time >= run.slot8 + waitSeconds then
-				run.resetAt = time
-				break
-			end
-		end
+		-- Seed Purse Gold, kept slots and the run's earned Gold are handled inside Model.Run.
+		local result = Model.Run(rng, settings, carry, { horizon = RUN_CAP_SECONDS, stopAfterSlot8 = waitSeconds })
+		runStats.slot8 = result.slots[PondConfig.MaxGoldSlots] or math.huge
+		runStats.resetAt = result.endTime
 
 		-- The reset, as PrestigeService does it.
-		run.lifetime = prestige.lifetimeSinceReset
-		run.pearls = Prestige.PearlsFor(prestige.lifetimeSinceReset)
-		prestige.currency += run.pearls
-		prestige.totalCurrencyEarned += run.pearls
+		runStats.lifetime = prestige.lifetimeSinceReset
+		runStats.pearls = Prestige.PearlsFor(prestige.lifetimeSinceReset)
+		prestige.currency += runStats.pearls
+		prestige.totalCurrencyEarned += runStats.pearls
 		prestige.level += 1
 		prestige.lifetimeSinceReset = 0
 		buyUpgrades()
-		table.insert(stats, run)
+		table.insert(stats, runStats)
 	end
 	return stats
 end
 
-local function run(options: { players: number, resets: number, wait: number }?): number
+local function run(options: { players: number, resets: number, wait: number, archetype: string? }?): number
+	local archetype = if options and options.archetype then options.archetype else "guided"
 	local players = if options then options.players else 40
 	local resets = if options then options.resets else 5
 	local waitSeconds = (if options then options.wait else 30) * 60
@@ -569,9 +398,10 @@ local function run(options: { players: number, resets: number, wait: number }?):
 			tostring(appraiserTier)
 		)
 		check(
-			"kept slots never reach the requirement (a run still buys the expensive slots)",
+			-- Deep Foundations keeps up to slot 6 (2026-12-18); slots 7 and 8 are the wall.
+			"kept slots never reach the requirement (a run still buys slots 7 and 8)",
 			PondConfig.FreeSlots + Prestige.KeptSlots({ shop = { DeepFoundations = 99 } })
-				< Prestige.Requirement.GoldSlots - 2
+				< Prestige.Requirement.GoldSlots - 1
 		)
 		-- Keepsake pick: best income first, deterministic on ties.
 		local creatures = {
@@ -632,7 +462,8 @@ local function run(options: { players: number, resets: number, wait: number }?):
 	-- 2. Multi-run simulation ---------------------------------------------------------------------
 	print(
 		string.format(
-			"\n== Tide Reset simulation: %d players x %d resets, reset %d min after owning slot 8 ==",
+			"\n== Tide Reset simulation (%s player): %d players x %d resets, reset %d min after owning slot 8 ==",
+			archetype,
 			players,
 			resets,
 			waitSeconds / 60
@@ -641,8 +472,8 @@ local function run(options: { players: number, resets: number, wait: number }?):
 	local spent: { { RunStats } } = {}
 	local control: { { RunStats } } = {}
 	for _ = 1, players do
-		table.insert(spent, simulatePlayer(rng, resets, waitSeconds, true))
-		table.insert(control, simulatePlayer(rng, resets, waitSeconds, false))
+		table.insert(spent, simulatePlayer(rng, resets, waitSeconds, true, archetype))
+		table.insert(control, simulatePlayer(rng, resets, waitSeconds, false, archetype))
 	end
 
 	local function column(set: { { RunStats } }, index: number, pick: (RunStats) -> number): number
@@ -744,12 +575,14 @@ for _, arg in process.args do
 	end
 end
 if isMain then
-	local options = { players = 40, resets = 5, wait = 30, seed = 1 }
+	local options: any = { players = 40, resets = 5, wait = 30, seed = 1, archetype = "guided" }
 	local args = process.args
 	local index = 1
 	while index <= #args do
 		local name = string.match(args[index], "^%-%-(%a+)$")
-		if name and name ~= "standalone" and options[name] ~= nil then
+		if name == "baseline" or name == "payer" then
+			options.archetype = name
+		elseif name and name ~= "standalone" and options[name] ~= nil then
 			options[name] = assert(tonumber(args[index + 1]), `--{name} needs a number`)
 			index += 1
 		end
