@@ -72,6 +72,11 @@ local MAX_PURCHASE_HISTORY = 100
 local MAX_PROMPT_RESULT_LENGTH = 32 -- profile.prompts.favoriteResult
 local MAX_RULE_ID_LENGTH = 32 -- profile.challenge.ruleId
 local STUDIO_SAVES_ATTRIBUTE = "StudioSavesEnabled" -- opt-in switch for saving during Studio playtests
+-- Mixed-version guard (2026-12-19): a copy of slotsUnlocked written with every save. An old build
+-- (3-to-8 ladder) clamps slotsUnlocked to PondConfig.LegacyMaxGoldSlots but keeps unknown keys,
+-- so this copy survives a visit to an old server (reconcile restores it). Not in Types.Profile on
+-- purpose: only DataService reads or writes it.
+local SLOTS_MIRROR_KEY = "slotsUnlockedV2"
 
 -- Fish Index milestone ids renamed with the roster growth (Config/IndexRewards). A claim
 -- of the old id counts as a claim of the new one, so its permanent Luck stays and it can
@@ -298,6 +303,20 @@ local function reconcile(profile: Profile)
 	if target.slotLadder ~= PondConfig.SlotLadderVersion then
 		target.slotsUnlocked = PondConfig.MigrateLegacySlots(target.slotsUnlocked)
 		target.slotLadder = PondConfig.SlotLadderVersion
+	else
+		-- Already on this ladder. Exactly the old cap with a larger saved copy means an old server
+		-- loaded this save and clamped it (it cannot buy past its cap, and its Tide Reset drops the
+		-- count below the cap): give the slots back. Without this, a player who hops to an old
+		-- server during a rollout loses every slot past 8 for good.
+		local mirror = target[SLOTS_MIRROR_KEY]
+		if
+			type(mirror) == "number"
+			and mirror == mirror
+			and target.slotsUnlocked == PondConfig.LegacyMaxGoldSlots
+			and mirror > PondConfig.LegacyMaxGoldSlots
+		then
+			target.slotsUnlocked = math.min(math.floor(mirror), PondConfig.MaxGoldSlots)
+		end
 	end
 	-- 2026-12-19 three-tier rod pity (Rods.PityTiers): saves have only the Epic+ counter (`rod`). Pulls
 	-- since the last Epic+ is a lower bound on pulls since the last Legendary+ and the last Mythic,
@@ -607,6 +626,7 @@ local function reconcile(profile: Profile)
 		profile.equippedBait = Baits.DefaultEquipped
 	end
 	profile.slotsUnlocked = math.clamp(profile.slotsUnlocked, PondConfig.FreeSlots, PondConfig.MaxGoldSlots)
+	target[SLOTS_MIRROR_KEY] = profile.slotsUnlocked
 	for slotKey, uid in profile.pond do
 		if not profile.creatures[uid] then
 			profile.pond[slotKey] = nil
@@ -628,11 +648,18 @@ local function capturePurchases(data: any): { [string]: boolean }
 	return set
 end
 
+-- Writes the slot count into the mixed-version mirror (SLOTS_MIRROR_KEY) before a save.
+local function stampSlotsMirror(profile: Profile)
+	local raw: any = profile
+	raw[SLOTS_MIRROR_KEY] = profile.slotsUnlocked
+end
+
 local function saveSession(player: Player, session: Session, release: boolean): boolean
 	if session.core.released and not release then
 		return false
 	end
 	session.profile.lastSeen = os.time()
+	stampSlotsMirror(session.profile)
 	local ok = core.Save(session.core, release)
 	if not ok and not session.core.mock then
 		warn(`[DataService] Save for {player.Name} did not complete.`)
@@ -760,6 +787,7 @@ local function onPlayerRemoving(player: Player)
 				warn(`[DataService] ProfileReleasing callback failed: {err}`)
 			end
 		end
+		stampSlotsMirror(session.profile) -- after the callbacks, which may still change the profile
 	end)
 	if sessions[player] == session then
 		sessions[player] = nil

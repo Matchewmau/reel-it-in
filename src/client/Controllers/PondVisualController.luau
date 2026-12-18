@@ -26,6 +26,12 @@
 -- slot, and keeps every fish inside the tier. On a v5 map (no WaterBody) the whole Water
 -- part is the pond, as before.
 --
+-- Pond trim (Config/GearStyles Trim / TrimLayout): every client draws each owner's worn trim (the
+-- owner's PondTrimStyle attribute) as a band, caps and accents on the bank top round the shown tier.
+-- Local parts in PondVisuals (never streamed), hidden while the pond's Water part is out of the
+-- world, re-laid with the growth tween, rebuilt when Low VFX changes (it drops the inlay and studs),
+-- and removed when the owner takes it off, leaves or the pond changes hands.
+--
 -- Swimming (PondConfig.Swim): targets lean to the edges of each fish's roam box and must
 -- be a real distance away, depth follows the species' habit (bed / mid-water / surface),
 -- fish avoid each other's next targets, pause now and then, and turn smoothly. Every
@@ -49,6 +55,7 @@ local Mutations = require(Shared.Config.Mutations)
 local Monetization = require(Shared.Config.Monetization)
 local Performance = require(Shared.Config.Performance)
 local PondConfig = require(Shared.Config.PondConfig)
+local GearStyles = require(Shared.Config.GearStyles)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Parent.UI.Kit)
@@ -149,6 +156,13 @@ type PondView = {
 	depth: number, -- studs below the surface
 	surfaceY: number, -- water space y of the surface (top of Water)
 	growthTweens: { Tween },
+	-- Pond trim (GearStyles): drawn from the owner's PondTrimStyle attribute.
+	trim: Model?,
+	trimParts: { [string]: BasePart }, -- piece name -> part (GearStyles.TrimLayout names)
+	trimStyle: string?, -- style id drawn now (nil = none)
+	trimLowVfx: boolean, -- the piece set drawn (Low VFX drops the inlay and studs)
+	trimOwner: Player?, -- whose attribute is watched
+	trimConnection: RBXScriptConnection?,
 }
 
 local CARD_DISTANCE = 55
@@ -1035,6 +1049,118 @@ local function growthEffects(view: PondView)
 	end
 end
 
+-- Pond trim ------------------------------------------------------------------------------
+
+-- The bank top in water space (the trim sits on it); nil without the v6 basin parts.
+local function bankTopY(view: PondView): number?
+	local basin = view.basin
+	return if basin then basin.bankY + basin.bankHeight / 2 else nil
+end
+
+local function destroyTrim(view: PondView)
+	if view.trim then
+		view.trim:Destroy()
+	end
+	view.trim = nil
+	view.trimStyle = nil
+	table.clear(view.trimParts)
+end
+
+-- Places every trim piece for the shown tier (tweened with the basin when `tweenInfo` is given).
+local function layoutTrim(view: PondView, tweenInfo: TweenInfo?)
+	local top = bankTopY(view)
+	if not view.trim or not top then
+		return
+	end
+	for _, piece in GearStyles.TrimLayout(view.footprint, view.trimLowVfx) do
+		local part = view.trimParts[piece.name]
+		if part then
+			local goal = view.water.CFrame * CFrame.new(piece.offset + Vector3.new(0, top, 0))
+			if tweenInfo then
+				local tween = TweenService:Create(part, tweenInfo, { Size = piece.size, CFrame = goal })
+				table.insert(view.growthTweens, tween)
+				tween:Play()
+			else
+				part.Size = piece.size
+				part.CFrame = goal
+			end
+		end
+	end
+end
+
+local function buildTrim(view: PondView, def: GearStyles.StyleDef, lowVfx: boolean)
+	destroyTrim(view)
+	local look = GearStyles.TrimLook(def.id)
+	local main = def.colors[1]
+	local accent = def.colors[2] or main
+	local model = Instance.new("Model")
+	model.Name = "PondTrim" .. view.plot
+	for _, piece in GearStyles.TrimLayout(view.footprint, lowVfx) do
+		local part = Instance.new("Part")
+		part.Name = piece.name
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanQuery = false
+		part.CanTouch = false
+		part.CastShadow = false
+		part.TopSurface = Enum.SurfaceType.Smooth
+		part.BottomSurface = Enum.SurfaceType.Smooth
+		if piece.role == "Band" then
+			part.Color = main
+			part.Material = look.material
+		elseif piece.role == "Inlay" then
+			part.Color = accent
+			part.Material = if look.glow then Enum.Material.Neon else Enum.Material.SmoothPlastic
+		else -- caps and studs: the accent colour in the style's material, so they read from afar
+			part.Color = accent
+			part.Material = look.material
+		end
+		part.Parent = model
+		view.trimParts[piece.name] = part
+	end
+	view.trim = model
+	view.trimStyle = def.id
+	view.trimLowVfx = lowVfx
+	layoutTrim(view, nil)
+	model.Parent = if view.inWorld then container else nil
+end
+
+-- Draws (or removes) the trim the pond's owner wears. Cheap when nothing changed: called on every
+-- PondSync, attribute change, Low VFX change and streaming change.
+local function refreshTrim(view: PondView)
+	local owner = if view.ownerUserId ~= 0 then Players:GetPlayerByUserId(view.ownerUserId) else nil
+	if owner ~= view.trimOwner then
+		local previous = view.trimConnection
+		if previous then
+			previous:Disconnect()
+		end
+		view.trimConnection = nil
+		view.trimOwner = owner
+		if owner then
+			view.trimConnection = owner:GetAttributeChangedSignal(GearStyles.Attributes.PondTrim):Connect(function()
+				refreshTrim(view)
+			end)
+		end
+	end
+	local def = if owner then GearStyles.FromAttribute(owner, "PondTrim") else nil
+	if not def or not view.basin or view.footprint <= 0 then
+		destroyTrim(view)
+		return
+	end
+	local lowVfx = Lod.LowVfx()
+	if def.id ~= view.trimStyle or lowVfx ~= view.trimLowVfx or not view.trim then
+		buildTrim(view, def, lowVfx)
+		return
+	end
+	local trim = view.trim
+	if trim then
+		local wanted: Instance? = if Lod.InWorld(view.water) then container else nil
+		if trim.Parent ~= wanted then
+			trim.Parent = wanted
+		end
+	end
+end
+
 -- Shows the tier for `maxSlots` (PondConfig.GrowthTier). True when the tier changed after
 -- the first layout, so the caller refits the fish. Growth tweens over Growth.TweenSeconds
 -- (snaps under Reduced Motion) with a splash; a shrink (Tide Reset) just tweens.
@@ -1055,10 +1181,11 @@ local function applyTier(view: PondView, maxSlots: number): boolean
 	end
 	updateBounds(view)
 	local animate = not first and not Kit.ReducedMotion()
-	layoutBasin(
-		view,
-		if animate then TweenInfo.new(Growth.TweenSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out) else nil
-	)
+	local tweenInfo = if animate
+		then TweenInfo.new(Growth.TweenSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		else nil
+	layoutBasin(view, tweenInfo)
+	layoutTrim(view, tweenInfo) -- after layoutBasin, which cancels the previous tweens
 	if grew and view.basin and view.inWorld then
 		growthEffects(view)
 	end
@@ -1090,6 +1217,7 @@ local function bindWater(view: PondView, model: Instance, water: BasePart)
 				setFishHidden(visual, true)
 			end
 		end
+		refreshTrim(view) -- hides it with the water, shows it again when the water is back
 	end)
 	local marker = view.marker
 	if marker then
@@ -1136,6 +1264,12 @@ local function applyPond(pond: PondSnapshot)
 			depth = 0,
 			surfaceY = 0,
 			growthTweens = {},
+			trim = nil,
+			trimParts = {},
+			trimStyle = nil,
+			trimLowVfx = false,
+			trimOwner = nil,
+			trimConnection = nil,
 		}
 		bindWater(created, model, water)
 		views[pond.plot] = created
@@ -1210,6 +1344,7 @@ local function applyPond(pond: PondSnapshot)
 		setGoldAura(view, false) -- rebuilt at the new size just below
 	end
 	setGoldAura(view, pond.ownerUserId ~= 0 and pond.goldAura)
+	refreshTrim(view)
 end
 
 -- Animation -----------------------------------------------------------------------------
@@ -1575,6 +1710,29 @@ function PondVisualController.Start()
 		for _, view in views do
 			if view.auraSparkles then
 				view.auraSparkles.Rate = rate
+			end
+			refreshTrim(view) -- Low VFX changes the trim's piece set
+		end
+	end)
+	-- Pond trims follow their owners: an owner whose Player arrives after the PondSync gets their
+	-- trim drawn, and a leaver's trim goes with them (before the server's next PondSync).
+	Players.PlayerAdded:Connect(function(player: Player)
+		for _, view in views do
+			if view.ownerUserId == player.UserId then
+				refreshTrim(view)
+			end
+		end
+	end)
+	Players.PlayerRemoving:Connect(function(player: Player)
+		for _, view in views do
+			if view.trimOwner == player then
+				local connection = view.trimConnection
+				if connection then
+					connection:Disconnect()
+				end
+				view.trimConnection = nil
+				view.trimOwner = nil
+				destroyTrim(view)
 			end
 		end
 	end)

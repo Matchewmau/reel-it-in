@@ -143,11 +143,20 @@ local function clearRunningAttributes()
 	Workspace:SetAttribute("ShoalGoal", nil)
 end
 
+-- "" outside a party. PartyId is a hidden property, so it is read under pcall (as
+-- SocialBonusService does): an error here used to kill the haul thread after `hauled` was set,
+-- so the player lost the whole haul (tools/test/social.luau).
+local function partyIdOf(player: Player): string
+	local ok, partyId = pcall(function(): any
+		return (player :: any).PartyId
+	end)
+	return if ok and type(partyId) == "string" then partyId else ""
+end
+
 -- Friend or same-Party check for the haul's bonus bait. IsFriendsWithAsync is a web call (pcall'd).
 local function isFriendOrParty(a: Player, b: Player): boolean
-	local partyA = a.PartyId
-	local partyB = b.PartyId
-	if partyA ~= "" and partyA == partyB then
+	local partyA = partyIdOf(a)
+	if partyA ~= "" and partyA == partyIdOf(b) then
 		return true
 	end
 	local ok, friends = pcall(function(): boolean
