@@ -29,6 +29,7 @@
 --   Net.Invoke("DevCommand", "CompleteGuide")                            -- guide done, no rewards paid
 --   Net.Invoke("DevCommand", "ResetPrompts")                             -- F1: profile.prompts back to new
 --   Net.Invoke("DevCommand", "SetWeekOffset", { weeks = 1 })             -- F3: DevService.GetWeekOffset (Studio only)
+--   Net.Invoke("DevCommand", "SetAway", { seconds = 5 * 3600, gold = 12345 })  -- F2 welcome-back card (Studio only)
 
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -44,6 +45,7 @@ local PondConfig = require(Shared.Config.PondConfig)
 local Mutations = require(Shared.Config.Mutations)
 local Biomes = require(Shared.Config.Biomes) -- retention QA: SetSecretPity
 local Quests = require(Shared.Config.Quests) -- retention QA: CompleteGuide
+local Onboarding = require(Shared.Config.Onboarding) -- retention QA: SetAway
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -143,6 +145,25 @@ local function runRetention(
 		end
 		weekOffset = weeks
 		return { ok = true, weeks = weekOffset }
+	elseif command == "SetAway" then
+		-- The welcome-back card's data path (TravelService sets these on join): time away, then
+		-- the offline Gold banked on this join (nil = none). Display only: no Gold is paid.
+		local seconds = options.seconds
+		if
+			type(seconds) ~= "number"
+			or seconds ~= math.floor(seconds)
+			or seconds < 0
+			or seconds > Admin.MaxAwaySeconds
+		then
+			return fail(`seconds must be a whole number from 0 to {Admin.MaxAwaySeconds}.`)
+		end
+		local gold = options.gold
+		if gold ~= nil and (type(gold) ~= "number" or gold ~= gold or gold < 0 or gold > Admin.MaxAwayGold) then
+			return fail("gold must be a non-negative number.")
+		end
+		player:SetAttribute(Onboarding.Attributes.OfflineGold, if gold then math.floor(gold) else nil)
+		player:SetAttribute(Onboarding.Attributes.AwaySeconds, seconds)
+		return { ok = true, seconds = seconds, gold = if gold then math.floor(gold) else nil }
 	end
 	return nil
 end

@@ -22,6 +22,10 @@
 -- Events: WeeklyGoal { goalId, stamps }, LogbookPage { season, page, gold, baitId?, cosmeticId?,
 -- titleId? } (page reached per season = the D8-28 proxy in analytics).
 -- Replicates: snapshot.logbook (Types.LogbookView), replacing DataService's state-only view.
+--
+-- Gear styles (integration 2026-12-19, Config/GearStyles): EquipStyle(kind, styleId) wears an
+-- owned Logbook piece or Challenge Tide trim, saved in profile.logbook.equipped and replicated as
+-- the Player attributes GearStyles.Attributes (FishingVisualController draws bobber and line).
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -33,6 +37,7 @@ local Format = require(Shared.Util.Format)
 local Baits = require(Shared.Config.Baits)
 local Logbook = require(Shared.Config.Logbook)
 local Titles = require(Shared.Config.Titles)
+local GearStyles = require(Shared.Config.GearStyles)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -41,6 +46,7 @@ local LiveConfigService = require(script.Parent.LiveConfigService)
 local IndexService = require(script.Parent.IndexService)
 local DevService = require(script.Parent.DevService)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
+local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 
 type Profile = Types.Profile
 type LogbookState = Types.LogbookState
@@ -86,6 +92,75 @@ local function sanitizeCosmetics(state: LogbookState)
 		end
 	end
 	state.cosmetics = clean
+end
+
+-- Worn gear styles (kind -> style id). Created on first use, like the cosmetics map.
+local function equippedOf(state: LogbookState): { [string]: string }
+	local worn = state.equipped
+	if type(worn) ~= "table" then
+		worn = {}
+		state.equipped = worn
+	end
+	return worn :: { [string]: string }
+end
+
+-- Keeps only known styles of the right kind that the player still owns (a hand-edited save, or
+-- a style renamed in a later update, falls back to the default look).
+local function sanitizeEquipped(profile: Profile)
+	local state = profile.logbook
+	local clean: { [string]: string } = {}
+	local raw: any = state.equipped
+	if type(raw) == "table" then
+		for kind, id in raw do
+			local def = if type(id) == "string" then GearStyles.Get(id) else nil
+			if def and def.kind == kind and GearStyles.Owns(id, cosmeticsOf(state), profile.titles.owned) then
+				clean[def.kind] = id
+			end
+		end
+	end
+	state.equipped = clean
+end
+
+local function syncStyleAttributes(player: Player, profile: Profile)
+	local worn = equippedOf(profile.logbook)
+	for _, kind in GearStyles.Kinds do
+		player:SetAttribute(GearStyles.Attributes[kind], worn[kind])
+	end
+end
+
+local function fail(message: string): { [string]: any }
+	return { ok = false, error = message }
+end
+
+-- EquipStyle(kind, styleId): "" takes the kind's style off.
+local function handleEquipStyle(player: Player, rawKind: any, styleId: any): { [string]: any }
+	if not RateLimiter.Check(player, "EquipStyle", GearStyles.EquipRateSeconds) then
+		return fail("Slow down!")
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return fail("Still loading your data...")
+	end
+	local kind = GearStyles.KindFromValue(rawKind)
+	if not kind or type(styleId) ~= "string" or #styleId > 64 then
+		return fail("Invalid request.")
+	end
+	local worn = equippedOf(profile.logbook)
+	if styleId == "" then
+		worn[kind] = nil
+	else
+		local def = GearStyles.Get(styleId)
+		if not def or def.kind ~= kind then
+			return fail("Unknown style.")
+		end
+		if not GearStyles.Owns(styleId, cosmeticsOf(profile.logbook), profile.titles.owned) then
+			return fail("You haven't earned that style yet.")
+		end
+		worn[kind] = styleId
+	end
+	syncStyleAttributes(player, profile)
+	DataService.MarkDirty(player)
+	return { ok = true, kind = kind, equipped = worn[kind] or "" }
 end
 
 local function rollWeek(state: LogbookState, week: number)
@@ -252,13 +327,17 @@ local function buildView(profile: Profile): Types.LogbookView
 		pagesClaimed = state.pagesClaimed,
 		weekly = weekly,
 		cosmetics = owned,
+		equipped = table.clone(equippedOf(state)),
 	}
 end
 
 function LogbookService.Init()
+	Net.Handle("EquipStyle", handleEquipStyle)
 	GameEvents.On(onEvent)
 	DataService.OnProfileLoaded(function(player: Player, profile: Profile)
 		sanitizeCosmetics(profile.logbook)
+		sanitizeEquipped(profile)
+		syncStyleAttributes(player, profile)
 		if ensureCurrent(profile) then
 			DataService.MarkDirty(player)
 		end

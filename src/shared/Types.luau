@@ -281,6 +281,9 @@ export type LogbookState = {
 	-- Season cosmetic pieces earned on Logbook pages (Config/Logbook Cosmetics ids), kept across
 	-- seasons. Group C, optional so Step 0 saves load; LogbookService repairs it on load.
 	cosmetics: { [string]: boolean }?,
+	-- Worn gear style per kind (Config/GearStyles: "Bobber" | "Line" | "PondTrim" -> style id);
+	-- missing = the default look. Optional (integration 2026-12-19); LogbookService repairs it.
+	equipped: { [string]: string }?,
 }
 
 -- What the owning client receives as `snapshot.logbook`. DataService sends the state with an
@@ -294,6 +297,7 @@ export type LogbookView = {
 	pagesClaimed: number,
 	weekly: { QuestView },
 	cosmetics: { string }?, -- owned season cosmetic ids, sorted (Group C)
+	equipped: { [string]: string }?, -- worn gear style per kind (Config/GearStyles)
 }
 
 -- F5 (Group C): one Expedition chain's progress.
