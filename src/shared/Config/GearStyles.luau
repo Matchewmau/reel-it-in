@@ -11,8 +11,8 @@
 -- missing = the default look) and replicated as the Player attributes in `Attributes`, so every
 -- client can draw it on that player's gear. Cosmetic only: no stat, odds or Gold effect.
 --
--- Renderers: FishingVisualController tints the bobber and the line. The pond trim is saved and
--- replicated but not drawn yet (it belongs on PondVisualController's banks; handoff).
+-- Renderers: FishingVisualController tints the bobber and the line; PondVisualController draws the
+-- pond trim on the owner's pond banks (`Trim` and `TrimLayout` below).
 
 local Logbook = require(script.Parent.Logbook)
 local Prestige = require(script.Parent.Prestige)
@@ -112,6 +112,102 @@ for _, rule in Prestige.ChallengeTides.Rules do
 end
 
 GearStyles.List = list
+
+-- Pond trim rendering (PondVisualController, client only) ------------------------------------------
+-- A coping band on the bank top round the shown tier's water (colors[1], the style's material), a
+-- thin inlay stripe along it, a raised cap on each corner and studs along each side (colors[2]).
+-- Built from plain anchored parts (no lights, no particles, no collision or queries), one Model per
+-- pond. Low VFX keeps the band and the caps (8 parts), the full look is 16. Sizes in studs.
+--   Map facts (tools/studio/BuildGreybox, GreyboxVersion 6): the bank top is 0.6 under the walkable
+--   lid (y = 0) and the hole is dug 3 studs past the 70-stud top tier, so the band (1.4 wide) always
+--   lies on the bank and nothing rises above the lid (players walk over the hole on the lid).
+GearStyles.Trim = {
+	BandWidth = 1.4, -- out from the water's edge; <= 2 so it fits the 3-stud lip at the top tier
+	BandHeight = 0.3, -- above the bank top
+	InlayWidth = 0.3, -- a stripe down the middle of the band
+	InlayHeight = 0.06, -- above the band
+	CapHeight = 0.55, -- corner caps (BandWidth square); their tops sit just under the lid
+	StudSize = 0.7, -- square
+	StudHeight = 0.25, -- tops at 0.55 over the bank, under the lid
+	StudsPerSide = 1, -- evenly spaced along each side
+	MaxRise = 0.6, -- nothing may rise more than this over the bank top (the lid is 0.6 above it)
+	MaxParts = 16, -- the full look's part count (6 ponds: <= 96 parts in a full server)
+	LowVfxRoles = { Band = true, Cap = true } :: { [string]: boolean }, -- what Low VFX keeps
+	DefaultMaterial = Enum.Material.Slate,
+}
+
+export type TrimLook = {
+	material: Enum.Material, -- the band and the caps
+	glow: boolean, -- the inlay is Neon (a glint, not a light); SmoothPlastic otherwise
+}
+
+-- Per-style material. Kept off Neon for the big pieces so a trim reads as stone / wood from across
+-- the map without competing with the Gold Aura (a Neon rim at the waterline, Monetization.GoldAura).
+local TRIM_LOOKS: { [string]: TrimLook } = {
+	MistTrim = { material = Enum.Material.Slate, glow = false },
+	SunTrim = { material = Enum.Material.WoodPlanks, glow = false },
+	FrostTrim = { material = Enum.Material.Ice, glow = true },
+	BareHookTrim = { material = Enum.Material.CorrodedMetal, glow = false },
+	DriftwoodTrim = { material = Enum.Material.Wood, glow = false },
+	OneWaterTrim = { material = Enum.Material.Cobblestone, glow = false },
+}
+
+function GearStyles.TrimLook(id: string): TrimLook
+	return TRIM_LOOKS[id] or { material = GearStyles.Trim.DefaultMaterial, glow = false }
+end
+
+export type TrimRole = "Band" | "Inlay" | "Cap" | "Stud"
+export type TrimPiece = {
+	name: string,
+	role: TrimRole,
+	size: Vector3,
+	-- Centre in the pond's Water space, relative to (0, bank top, 0): x / z from the pond's centre,
+	-- y up from the bank top. The renderer adds the bank top and multiplies by Water.CFrame.
+	offset: Vector3,
+}
+
+-- Every trim piece for a pond showing `footprint` (studs, square: PondConfig.GrowthTier). Pure, so
+-- tools/test/gearstyles.luau checks the part budget and that nothing leaves the bank or rises
+-- above the lid at any tier.
+function GearStyles.TrimLayout(footprint: number, lowVfx: boolean): { TrimPiece }
+	local cfg = GearStyles.Trim
+	local half = footprint / 2
+	local w = cfg.BandWidth
+	local mid = half + w / 2 -- the band's centre line
+	local h = cfg.BandHeight
+	local pieces: { TrimPiece } = {}
+	local function piece(name: string, role: TrimRole, size: Vector3, offset: Vector3)
+		if lowVfx and not cfg.LowVfxRoles[role] then
+			return
+		end
+		table.insert(pieces, { name = name, role = role, size = size, offset = offset })
+	end
+	-- North / south bands run the full outer length; east / west fit between them.
+	local outer = footprint + w * 2
+	piece("BandN", "Band", Vector3.new(outer, h, w), Vector3.new(0, h / 2, -mid))
+	piece("BandS", "Band", Vector3.new(outer, h, w), Vector3.new(0, h / 2, mid))
+	piece("BandE", "Band", Vector3.new(w, h, footprint), Vector3.new(mid, h / 2, 0))
+	piece("BandW", "Band", Vector3.new(w, h, footprint), Vector3.new(-mid, h / 2, 0))
+	local iy = h + cfg.InlayHeight / 2
+	piece("InlayN", "Inlay", Vector3.new(footprint, cfg.InlayHeight, cfg.InlayWidth), Vector3.new(0, iy, -mid))
+	piece("InlayS", "Inlay", Vector3.new(footprint, cfg.InlayHeight, cfg.InlayWidth), Vector3.new(0, iy, mid))
+	piece("InlayE", "Inlay", Vector3.new(cfg.InlayWidth, cfg.InlayHeight, footprint), Vector3.new(mid, iy, 0))
+	piece("InlayW", "Inlay", Vector3.new(cfg.InlayWidth, cfg.InlayHeight, footprint), Vector3.new(-mid, iy, 0))
+	local capSize = Vector3.new(w, cfg.CapHeight, w)
+	for index, corner in { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } } do
+		piece(`Cap{index}`, "Cap", capSize, Vector3.new(corner[1] * mid, cfg.CapHeight / 2, corner[2] * mid))
+	end
+	local studSize = Vector3.new(cfg.StudSize, cfg.StudHeight, cfg.StudSize)
+	local sy = h + cfg.StudHeight / 2
+	for k = 1, cfg.StudsPerSide do
+		local along = -half + footprint * k / (cfg.StudsPerSide + 1)
+		piece(`StudN{k}`, "Stud", studSize, Vector3.new(along, sy, -mid))
+		piece(`StudS{k}`, "Stud", studSize, Vector3.new(-along, sy, mid))
+		piece(`StudE{k}`, "Stud", studSize, Vector3.new(mid, sy, along))
+		piece(`StudW{k}`, "Stud", studSize, Vector3.new(-mid, sy, -along))
+	end
+	return pieces
+end
 
 function GearStyles.Get(id: string): StyleDef?
 	return byId[id]

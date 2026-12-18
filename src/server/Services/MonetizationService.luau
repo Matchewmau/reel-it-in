@@ -330,6 +330,35 @@ local function refreshClub(player: Player)
 	end
 end
 
+-- A join-time ownership lookup that failed (web error, not "not owned") is tried again on the
+-- PassVerify schedule, so a pass owner is not left without their slots for the whole session
+-- by one bad request. Granted silently: the pass was bought before this session.
+local function recheckFailedPass(player: Player, item: ItemDef)
+	for _, delay in Monetization.PassVerify.RetryDelays do
+		if delay > 0 then
+			task.wait(delay)
+		end
+		local ent = entitlements[player]
+		if not ent or not player:IsDescendantOf(Players) then
+			return
+		end
+		if ent.passes[item.key] then
+			return -- granted meanwhile (bought here, or a DevCommand)
+		end
+		local owns = ownsPass(player, item.id)
+		if owns == true then
+			if entitlements[player] == ent then
+				ent.passes[item.key] = true
+				notifyChanged(player)
+			end
+			return
+		elseif owns == false then
+			return
+		end
+	end
+	warn(`[Monetization] Pass {item.key} for {player.Name}: ownership could not be checked this session`)
+end
+
 local function loadEntitlements(player: Player)
 	local ent = entitlements[player]
 	if not ent then
@@ -337,8 +366,11 @@ local function loadEntitlements(player: Player)
 	end
 	for _, item in Monetization.Items do
 		if item.kind == "GamePass" and Monetization.IsConfigured(item) and not ent.passes[item.key] then
-			if ownsPass(player, item.id) == true then
+			local owns = ownsPass(player, item.id)
+			if owns == true then
 				ent.passes[item.key] = true
+			elseif owns == nil then
+				task.spawn(recheckFailedPass, player, item)
 			end
 		end
 	end

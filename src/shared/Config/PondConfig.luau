@@ -107,6 +107,11 @@ PondConfig.MaxSlots = PondConfig.MaxGoldSlots + 4
 -- from FreeSlots, read the same number as before.
 PondConfig.SlotLadderVersion = 2
 PondConfig.LegacyFreeSlots = 3
+-- The 3-to-8 ladder's cap. An old server build clamps any save to it on load (it keeps unknown
+-- fields), so DataService also saves the count under `slotsUnlockedV2` and restores it when a
+-- save comes back at exactly this cap with a larger mirror (tools/test/migration.luau runs the
+-- old build against a migrated save).
+PondConfig.LegacyMaxGoldSlots = 8
 
 -- slotsUnlocked for a save written on the 3-to-8 ladder (pure, so economy.luau tests the rule
 -- DataService runs). A missing or broken value counts as the old free 3.
