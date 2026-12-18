@@ -9,7 +9,11 @@
 --   4. "Deckhand Wren", Reed's deckhand, standing beside the local player's OWN
 --      pond Spawn while the guide chain is unfinished. Players spawn at their
 --      pond, so this is the first face they see: the bubble says the current
---      guide step's hint and the prompt runs its one-tap action ("Go Fish").
+--      guide step's hint and the prompt runs its one-tap action ("Go Fish"). She
+--      appears once the player is present (Player.Presence, Config/Onboarding), so a
+--      phone's pre-roll ad never plays over her first line (retention plan F2).
+--
+-- Vendor titles come from Config/Glossary: one name per place (audit UX-11).
 --
 -- Purely local and cosmetic: never mutates server state or Workspace.Map.Decor
 -- hierarchy (all added prompts, billboards and Captain Reed live in
@@ -25,6 +29,8 @@ local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStor
 local Types = require(Shared.Types)
 local Weather = require(Shared.Config.Weather)
 local Performance = require(Shared.Config.Performance)
+local Glossary = require(Shared.Config.Glossary)
+local Onboarding = require(Shared.Config.Onboarding)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
@@ -133,9 +139,9 @@ local SPEECH_TEXT = Color3.fromRGB(26, 36, 54)
 
 local VENDOR_SPECS: { [string]: VendorSpec } = {
 	ShrineKeeper = {
-		title = "Shrine Keeper",
-		subtitle = "[Rod Gacha & Fusion]",
-		actionText = "Visit Shrine",
+		title = Glossary.RodShrineKeeper,
+		subtitle = `[{Glossary.RodShrine}: Rods & Fusion]`, -- was "[Rod Gacha & Fusion]"
+		actionText = `Visit {Glossary.RodShrine}`,
 		panel = "Shop",
 		accent = Color3.fromRGB(120, 230, 255),
 		tips = {
@@ -145,8 +151,8 @@ local VENDOR_SPECS: { [string]: VendorSpec } = {
 		},
 	},
 	BaitMerchantNpc = {
-		title = "Bait Merchant",
-		subtitle = "[Fresh & Deep Baits]",
+		title = Glossary.BaitShop, -- was "Bait Merchant"
+		subtitle = "[River, Abyss & Grotto Baits]",
 		actionText = "Browse Baits",
 		panel = "Baits",
 		accent = Color3.fromRGB(110, 232, 142),
@@ -158,7 +164,7 @@ local VENDOR_SPECS: { [string]: VendorSpec } = {
 		},
 	},
 	AppraiserNpc = {
-		title = "Fish Appraiser",
+		title = Glossary.Appraiser,
 		subtitle = "[Appraise & Sell]",
 		actionText = "Sell Catches",
 		panel = "Backpack",
@@ -878,6 +884,10 @@ end
 local function refreshPondGuide()
 	local step = GoalTracker.GuideStep(ClientState.Snapshot)
 	local plot = localPlot()
+	-- Not before the player can see her (pre-roll ad); Start re-runs this on Presence.
+	if not Onboarding.IsPresent(Players.LocalPlayer) then
+		return
+	end
 	if not step or not plot then
 		destroyPondGuide()
 		pondGuideAction = if step then step.action else nil
@@ -1105,6 +1115,11 @@ function HubNpcController.Start()
 		refreshPondGuide()
 	end)
 	Players.LocalPlayer:GetAttributeChangedSignal("Plot"):Connect(refreshPondGuide)
+	task.spawn(function()
+		if Onboarding.WaitForPresence(Players.LocalPlayer) then
+			refreshPondGuide()
+		end
+	end)
 
 	-- The per-frame NPC pass, tagged RII.HubNpc in the MicroProfiler.
 	local function stepNpcs(dt: number)

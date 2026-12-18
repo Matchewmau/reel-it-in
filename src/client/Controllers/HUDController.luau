@@ -9,6 +9,15 @@
 --
 -- Everything shown here comes from ClientState; every button sends a request
 -- and waits for the server's answer. Nothing is predicted locally.
+--
+-- First session and every return (retention plan F2, Config/Onboarding):
+--   * the dock grows with the player: a tile shows once server state makes its system useful
+--     (Onboarding.DockUnlocked), a tile revealed mid-session wears a static NEW badge (no pulse)
+--     until opened, and a tile never hides again once shown; the 1-7 hotkeys follow the shown tiles;
+--   * toasts wait for Player.Presence (a phone's pre-roll ad) and then play in order;
+--   * the welcome-back card (UI/WelcomeBack) after a long break, and the free welcome rod pull as
+--     the finale of Learn the Ropes;
+--   * every place name comes from Config/Glossary.
 
 local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
@@ -37,6 +46,8 @@ local Titles = require(Shared.Config.Titles)
 local Seasons = require(Shared.Config.Seasons)
 local Travel = require(Shared.Config.Travel)
 local WeatherConfig = require(Shared.Config.Weather)
+local Onboarding = require(Shared.Config.Onboarding)
+local Glossary = require(Shared.Config.Glossary)
 
 local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local ClientState = require(script.Parent.Parent.ClientState)
@@ -52,6 +63,7 @@ local SpectacleBanner = require(script.Parent.Parent.UI.SpectacleBanner)
 local TidePage = require(script.Parent.Parent.UI.TidePage)
 local StorePage = require(script.Parent.Parent.UI.StorePage)
 local PondFullModal = require(script.Parent.Parent.UI.PondFullModal)
+local WelcomeBack = require(script.Parent.Parent.UI.WelcomeBack)
 local Modal = require(script.Parent.Parent.UI.Modal)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
 local Effects = require(script.Parent.Parent.Visual.Effects)
@@ -168,6 +180,19 @@ local settingsModal: SettingsModal.Handle
 local menuLabels: { [string]: TextLabel } = {}
 
 local currentTab: string? = nil
+-- F2 state in one table (this module is near Luau's 200-local limit).
+local onboard = {
+	present = false, -- Player.Presence seen Connected (or not supported)
+	queued = {} :: { { text: string, kind: string? } }, -- toasts raised before that
+	tiles = {} :: { [string]: GuiObject }, -- dock tiles by tab
+	shown = {} :: { [string]: boolean }, -- tiles shown this session (never hidden again)
+	newBadges = {} :: { [string]: GuiObject }, -- static NEW badge per revealed tile
+	baselined = false, -- the first snapshot sets what was already shown (no NEW for those)
+	relayoutTray = nil :: (() -> ())?,
+	welcome = nil :: WelcomeBack.Handle?,
+	welcomeDone = false, -- the card was shown (or is not due) this session
+	guideIndex = nil :: number?, -- guide position at the last snapshot
+}
 local backpackSort: SortMode = "Income"
 local backpackFilter: FilterMode = "All"
 local backpackSearch = ""
@@ -272,13 +297,14 @@ local WEATHER_ICONS: { [WeatherId]: string } = {
 -- handbook is set to that page. It never opens by itself: popping it over the panel the
 -- player just asked for read as a dock button opening the wrong window (2026-12-15).
 -- Pages are the Learn the Ropes steps (Quests.Guide order): 1 Catch, 2 Stock your pond,
--- 3 Match your bait, 4 Big earners, 5 Sell, 6 Pull a rod, 7 Grow your pond (+ Fish Index).
+-- 3 Keep fishing (+ Fish Index), 4 Big earners, 5 Sell, 6 Fish the Abyss (bait per water),
+-- 7 Grow your pond (+ the welcome rod pull). F2 moved Baits 3 -> 6, Index 7 -> 3, Shop / Rods 6 -> 7.
 local HANDBOOK_PAGE_FOR_TAB: { [string]: number } = {
 	Pond = 2,
-	Baits = 3,
-	Shop = 6,
-	Rods = 6,
-	Index = 7,
+	Baits = 6,
+	Shop = 7,
+	Rods = 7,
+	Index = 3,
 }
 local handbookShown: { [number]: boolean } = {}
 
@@ -335,9 +361,31 @@ local function toastRim(kind: string?): Color3
 	return Color.Lagoon
 end
 
+-- The welcome-back card is due this session (it carries the offline payout itself).
+-- (Fields of `onboard`, not locals: this module is near Luau's 200-local limit.)
+function onboard.welcomeBackDue(): boolean
+	local away = player:GetAttribute(Onboarding.Attributes.AwaySeconds)
+	return not onboard.welcomeDone and type(away) == "number" and away >= Onboarding.WelcomeBack.MinAwaySeconds
+end
+
 function HUDController.Toast(text: string, kind: string?)
 	if not toastHolder then
 		return
+	end
+	-- PondService's offline toast is replaced by the welcome-back card when that card is due.
+	local prefix = Onboarding.WelcomeBack.OfflineToastPrefix
+	if string.sub(text, 1, #prefix) == prefix and onboard.welcomeBackDue() then
+		return
+	end
+	-- Not before the player can read it: a pre-roll ad may still be playing (Player.Presence).
+	if not onboard.present then
+		onboard.present = Onboarding.IsPresent(player)
+		if not onboard.present then
+			if #onboard.queued < 8 then
+				table.insert(onboard.queued, { text = text, kind = kind })
+			end
+			return
+		end
 	end
 	local toast = Kit.Label({
 		Text = text,
@@ -839,8 +887,8 @@ local function backpackRows(snapshot: Snapshot): ({ Row }, string)
 	})
 
 	local footerPrefix = if #list == unslottedTotal
-		then `{unslottedTotal}/{snapshot.backpackCap} creatures`
-		else `Showing {#list} of {unslottedTotal} creatures`
+		then `{unslottedTotal}/{snapshot.backpackCap} fish`
+		else `Showing {#list} of {unslottedTotal} fish`
 	return rows, `{footerPrefix} · Fish Appraiser pays {PondConfig.SellSeconds}s of income`
 end
 
@@ -1093,7 +1141,7 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 			local remainingSecs = math.max(0, math.floor(stock.resetsAt - Workspace:GetServerTimeNow()))
 			local soldOut = stock.remaining <= 0
 			table.insert(rows, {
-				title = `Merchant Special: {dealDef.name} x{stock.bundle}`,
+				title = `{Glossary.BaitDeal}: {dealDef.name} x{stock.bundle}`,
 				rarity = dealDef.rarity,
 				pills = {
 					biomePillFor(dealDef.biome),
@@ -1139,7 +1187,7 @@ local function baitRows(snapshot: Snapshot): ({ Row }, string)
 									end
 								end
 								HUDController.Toast(
-									`Bought Merchant Special: {dealDef.name} x{response.amount}!`,
+									`Bought {Glossary.BaitDeal}: {dealDef.name} x{response.amount}!`,
 									"good"
 								)
 								if currentTab == "Baits" then
@@ -1220,13 +1268,13 @@ end
 local function travelRows(_snapshot: Snapshot): ({ Row }, string)
 	local rows: { Row } = {
 		{
-			title = "My Pond",
+			title = Glossary.MyPond,
 			landmark = "Pond",
 			color = Color.Brass, -- the card frame (Brass is frame trim; the button stays Lagoon)
 			subtitle = "Your own pond plot. Look for your face floating above it.",
 			buttons = {
 				{
-					text = "Teleport",
+					text = "Go",
 					color = Color.Lagoon,
 					onClick = function()
 						travelTo("MyPond")
@@ -1250,7 +1298,7 @@ local function travelRows(_snapshot: Snapshot): ({ Row }, string)
 				else `{destination.description}\nOpens at Tide {Prestige.BiomeLevel(id)}.`,
 			buttons = {
 				{
-					text = if unlocked then "Teleport" else `Locked {LOCK_GLYPH}`,
+					text = if unlocked then "Go" else `Locked {LOCK_GLYPH}`,
 					color = if unlocked then Color.Lagoon else Color.Disabled,
 					role = travelRole,
 					onClick = function()
@@ -1321,7 +1369,7 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 					onClick = equipBestPond,
 				},
 				{
-					text = "Teleport to My Pond",
+					text = `{Glossary.Travel} to {Glossary.MyPond}`,
 					color = Color.Lagoon,
 					onClick = function()
 						travelTo("MyPond")
@@ -1387,10 +1435,10 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 				title = `Slot {slot} • Empty`,
 				quality = "Open slot",
 				color = Color.Mist,
-				subtitle = "Empty water slot — place a creature from your Backpack to earn passive Gold/s.",
+				subtitle = "Empty water slot — place a fish from your Backpack to earn passive Gold/s.",
 				buttons = {
 					{
-						text = "+ Equip Creature",
+						text = "+ Place a Fish",
 						color = Color.Kelp,
 						onClick = function()
 							HUDController.OpenTab("Backpack")
@@ -1441,7 +1489,7 @@ local function pondRows(snapshot: Snapshot): ({ Row }, string)
 	})
 
 	return rows,
-		`Total Income: {Format.Rate(snapshot.incomeTotal)} • {uniqueCount} unique species • Epic+ creatures project pond auras`
+		`Total Income: {Format.Rate(snapshot.incomeTotal)} • {uniqueCount} unique species • Epic+ fish project pond auras`
 end
 
 local function shopRows(snapshot: Snapshot): ({ Row }, string)
@@ -1455,9 +1503,12 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 		GachaRevealController.PlayRods(response.results)
 	end
 
+	local welcomeFree = Rods.IsWelcomePull(snapshot.rodPullsBought or 0, 1)
+	local welcomeWaiting = welcomeFree and not Onboarding.GuideFinished(snapshot)
+
 	local rows: { Row } = {
 		{
-			title = "Rod Gacha Shrine",
+			title = Glossary.RodShrine, -- was "Rod Gacha Shrine" (Glossary: never "gacha")
 			landmark = "Shrine",
 			-- A destination card: Lagoon, never a rarity colour (it was Epic violet, so the
 			-- shrine itself read as an Epic item).
@@ -1481,11 +1532,21 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 				},
 				{
 					-- One flat price (Rods.Gacha); the first Gold pull ever is the free welcome pull.
-					text = if Rods.IsWelcomePull(snapshot.rodPullsBought or 0, 1)
-						then "1 Pull (FREE)"
+					-- F2: that pull is Learn the Ropes' finale, so it reads as waiting until the guide
+					-- ends (display only: the server would grant it either way).
+					text = if welcomeWaiting
+						then "1 Pull (FREE after Learn the Ropes)"
+						elseif welcomeFree then "1 Pull (FREE)"
 						else `1 Pull ({shortGoldText(Rods.GetPullCost(snapshot.rodPullsBought or 0))})`,
-					color = Color.Sun,
+					color = if welcomeWaiting then Color.Disabled else Color.Sun,
 					onClick = function()
+						if welcomeWaiting then
+							HUDController.Toast(
+								`Finish Learn the Ropes and your free {Glossary.WelcomePull} is waiting!`,
+								"info"
+							)
+							return
+						end
 						request("RodPull", showPulls, 1)
 					end,
 				},
@@ -1558,7 +1619,7 @@ local function shopRows(snapshot: Snapshot): ({ Row }, string)
 			}
 		end)(),
 		{
-			title = "Bait Merchant",
+			title = Glossary.BaitShop, -- was "Bait Merchant"
 			landmark = "Merchant",
 			color = Color.Lagoon,
 			subtitle = "Buy everyday bait by the bundle.",
@@ -1684,7 +1745,7 @@ local function indexRows(snapshot: Snapshot): ({ Row }, string)
 
 	local rows: { Row } = {
 		{
-			title = "Angler's Fish Index",
+			title = Glossary.FishIndex, -- was "Angler's Fish Index"
 			quality = `{discoveredCount}/{totalSpecies} DISCOVERED`,
 			pills = if luckPct > 0
 				then { { text = `+{luckPct}% PERMANENT LUCK`, color = Color.Kelp } }
@@ -1984,6 +2045,23 @@ local TABS: { [string]: { title: string, build: (Snapshot) -> ({ Row }, string) 
 -- 52 px tiles still fit between the thumbstick and the jump button on the smallest phone.
 local TAB_ORDER = { "Backpack", "Rods", "Baits", "Pond", "Index", "Shop", "Tide" }
 
+-- F2 progressive dock: is this tab's tile shown? Server state decides (Onboarding.DockUnlocked);
+-- a tile shown once this session stays (nothing the player used disappears).
+function onboard.tileShown(tabName: string): boolean
+	return onboard.shown[tabName] == true or Onboarding.DockUnlocked(tabName, ClientState.Snapshot)
+end
+
+-- The dock tabs in tray order that are shown right now (the 1-7 hotkeys follow this list).
+function onboard.shownTabs(): { string }
+	local list: { string } = {}
+	for _, tabName in TAB_ORDER do
+		if onboard.tileShown(tabName) then
+			table.insert(list, tabName)
+		end
+	end
+	return list
+end
+
 -- Panel rendering -----------------------------------------------------------------------
 
 refreshPanel = function()
@@ -2098,6 +2176,18 @@ function HUDController.OpenTab(tabName: string)
 	end
 	currentTab = tabName
 	gui:SetAttribute("ActiveTab", tabName)
+	-- F2: a tab opened from anywhere (a vendor prompt, an NPC) joins the dock and loses its NEW.
+	local newBadge = onboard.newBadges[tabName]
+	if newBadge then
+		newBadge:Destroy()
+		onboard.newBadges[tabName] = nil
+	end
+	if onboard.tiles[tabName] and not onboard.shown[tabName] then
+		onboard.shown[tabName] = true
+		if onboard.relayoutTray then
+			onboard.relayoutTray()
+		end
+	end
 	for _, callback in panelOpenCallbacks do
 		task.spawn(callback, tabName)
 	end
@@ -2161,18 +2251,45 @@ local function castHint(): string
 	return "Walk to the water's edge and press E (or click CAST)."
 end
 
--- Runs a one-tap guide / goal action (sidebar buttons, Deckhand Wren).
+-- The free welcome rod pull (Rods.IsWelcomePull) with its reveal: Learn the Ropes' finale and
+-- the "Your free welcome rod pull" goal. The server decides whether it is still free.
+function HUDController.WelcomePull()
+	request("RodPull", function(response: { [string]: any })
+		HUDController.ClosePanel()
+		GachaRevealController.PlayRods(response.results)
+	end, 1)
+end
+
+-- Runs a one-tap guide / goal action (sidebar buttons, Deckhand Wren). The Quests / Logbook /
+-- Expedition kinds open sidebar pop-ups, so SidebarController handles them before calling this.
 function HUDController.RunAction(action: GoalTracker.Action)
 	if action.kind == "Travel" then
 		local target = GoalTracker.ResolveTravelTarget(ClientState.Snapshot, action.target)
-		request("Teleport", function(response: { [string]: any })
-			HUDController.ClosePanel()
-			HUDController.Toast(`Arrived at {tostring(response.name)}.`, "good")
-			if Biomes.FromValue(target) ~= nil then
-				HUDController.Toast(castHint(), "info")
-			end
-		end, target)
-	else
+		local function travel()
+			request("Teleport", function(response: { [string]: any })
+				HUDController.ClosePanel()
+				HUDController.Toast(`Arrived at {tostring(response.name)}.`, "good")
+				if Biomes.FromValue(target) ~= nil then
+					HUDController.Toast(castHint(), "info")
+				end
+			end, target)
+		end
+		-- F2 "Catch a fish in the Abyss": hook on the water's bait first (when owned), so the first
+		-- saltwater cast is never refused for the wrong bait.
+		local bait = action.bait
+		local snapshot = ClientState.Snapshot
+		if bait and snapshot and (snapshot.baits[bait] or 0) > 0 and snapshot.equippedBait ~= bait then
+			request("Equip", function()
+				local baitDef = Baits.Get(bait)
+				HUDController.Toast(`Hooked on {if baitDef then baitDef.name else bait}.`, "good")
+				travel()
+			end, "Bait", bait)
+		else
+			travel()
+		end
+	elseif action.kind == "WelcomePull" then
+		HUDController.WelcomePull()
+	elseif action.kind == "Tab" then
 		HUDController.OpenTab(action.target)
 	end
 end
@@ -2785,9 +2902,58 @@ local function refreshFromState(snapshot: Snapshot)
 
 	refreshDailyButton(snapshot)
 	refreshBuffs()
+	if onboard.relayoutTray then
+		onboard.relayoutTray()
+	end
+	-- F2 finale: the last guide step just completed in this session and the welcome pull is
+	-- unused, so it opens as the celebration (after the quest toast has had a beat).
+	local guideIndex = Onboarding.GuideIndex(snapshot)
+	local previous = onboard.guideIndex
+	onboard.guideIndex = guideIndex
+	if
+		previous
+		and guideIndex
+		and previous <= Onboarding.GuideLength
+		and guideIndex > Onboarding.GuideLength
+		and Rods.IsWelcomePull(snapshot.rodPullsBought or 0, 1)
+	then
+		task.delay(Onboarding.FinaleDelaySeconds, function()
+			local welcome = onboard.welcome
+			if welcome and not Modal.IsAnyOpen() and player:GetAttribute("FishingState") ~= "Biting" then
+				HUDController.ClosePanel()
+				welcome.OpenFinale()
+				AudioController.Play("QuestComplete")
+				spawnUiConfetti(welcome.Window, 24)
+			end
+		end)
+	end
 	if currentTab then
 		refreshPanel()
 	end
+end
+
+-- The welcome-back card, once per session, when the player is present, the server reported a
+-- long enough break (TravelService attributes) and they have played before.
+function onboard.maybeShowWelcomeBack()
+	local snapshot = ClientState.Snapshot
+	local welcome = onboard.welcome
+	if not welcome or not snapshot or not onboard.welcomeBackDue() or not onboard.present then
+		return
+	end
+	if (snapshot.stats.catches or 0) < Onboarding.WelcomeBack.MinCatches then
+		onboard.welcomeDone = true
+		return
+	end
+	if Modal.IsAnyOpen() or player:GetAttribute("FishingState") == "Biting" then
+		return -- try again on the next snapshot / attribute change
+	end
+	onboard.welcomeDone = true
+	local offline = player:GetAttribute(Onboarding.Attributes.OfflineGold)
+	welcome.OpenWelcome({
+		awaySeconds = player:GetAttribute(Onboarding.Attributes.AwaySeconds) :: number,
+		offlineGold = if type(offline) == "number" then offline else nil,
+	}, snapshot)
+	AudioController.Play("QuestComplete")
 end
 
 -- Construction --------------------------------------------------------------------------
@@ -3081,7 +3247,7 @@ local function build()
 		headerBtn = toggleButton
 		teleportHeaderLabel = Kit.Label({
 			Name = "Label",
-			Text = "TELEPORT +",
+			Text = `{string.upper(Glossary.Travel)} +`,
 			Font = Kit.FontHeavy,
 			TextColor3 = Tokens.Role("Lagoon").text,
 			TextSize = TextSize.Caption,
@@ -3094,7 +3260,7 @@ local function build()
 	else
 		teleportHeaderLabel = Kit.Label({
 			Name = "Title",
-			Text = "TELEPORT",
+			Text = string.upper(Glossary.Travel),
 			Font = Kit.FontHeavy,
 			TextColor3 = Color.Foam,
 			TextSize = TextSize.Caption,
@@ -3174,7 +3340,7 @@ local function build()
 	local function setTeleportExpanded(expanded: boolean)
 		teleportExpanded = expanded
 		if teleportFlyout then
-			teleportHeaderLabel.Text = if expanded then "TELEPORT -" else "TELEPORT +"
+			teleportHeaderLabel.Text = `{string.upper(Glossary.Travel)} {if expanded then "-" else "+"}`
 			layoutTeleportFlyout()
 			teleportFlyout.Visible = expanded
 		end
@@ -3700,7 +3866,8 @@ local function build()
 	local menuPadY = if compact then 6 else 9
 	-- Phones: Settings is the tray's last tile, so nothing sits in the bottom corners (thumbstick
 	-- left, jump right). Desktop: its own dock at the bottom right.
-	local trayTileCount = #TAB_ORDER + (if compact then 1 else 0)
+	-- F2: only the shown tiles count (onboard.relayoutTray recomputes it as tiles appear).
+	local trayTileCount = #onboard.shownTabs() + (if compact then 1 else 0)
 	local function trayWidthFor(tileWidth: number): number
 		return trayTileCount * tileWidth + (trayTileCount - 1) * menuGap + menuPadX * 2
 	end
@@ -3826,9 +3993,11 @@ local function build()
 			BackgroundColor3 = WHITE,
 			Size = UDim2.new(0, menuButtonWidth, 1, 0),
 			LayoutOrder = index,
+			Visible = onboard.tileShown(tabName),
 			Parent = trayButtons,
 		})
 		table.insert(trayTiles, button)
+		onboard.tiles[tabName] = button
 		setCorner(button, Radius.M)
 		local color = tileHues[tabName] or Color.Shoal
 		Kit.Gradient(button, color, color:Lerp(Color.Ink, 0.72))
@@ -3951,10 +4120,43 @@ local function build()
 	})
 	if compact then
 		table.insert(trayTiles, settingsDockButton)
-		-- Re-fit the tray when the viewport or the HUD scale changes (a resize, a rotation).
-		local function relayoutCompactTray()
-			local width = compactTileWidth()
-			menu.Size = UDim2.fromOffset(trayWidthFor(width), menuHeight)
+	end
+	-- Shows the tiles the player's state has earned (F2) and re-fits the tray: on a phone the
+	-- tiles widen again as the count drops (compactTileWidth), on desktop the tray just narrows.
+	-- A tile that appears after the first snapshot wears a static NEW badge until it is opened
+	-- (no pulse: a fact, not a nag) and a one-line toast names it.
+	local function relayoutTray()
+		local snapshot = ClientState.Snapshot
+		local shownCount = 0
+		for _, tabName in TAB_ORDER do
+			local dockTile = onboard.tiles[tabName]
+			if dockTile then
+				local show = onboard.tileShown(tabName)
+				if show and snapshot and not onboard.shown[tabName] then
+					onboard.shown[tabName] = true
+					if onboard.baselined and not dockTile.Visible and not onboard.newBadges[tabName] then
+						local badge = Kit.Badge(dockTile, "NEW")
+						badge.Name = "NewBadge"
+						-- Desktop: the free top-left corner (the count chip is top-right). Phones: over
+						-- the art, since the count chip spans the top edge there.
+						badge.Position = if compact then UDim2.fromScale(0.5, 0.5) else UDim2.fromOffset(6, 4)
+						onboard.newBadges[tabName] = badge
+						HUDController.Toast(`New in your dock: {TABS[tabName].title}`, "info")
+					end
+				end
+				dockTile.Visible = show
+				if show then
+					shownCount += 1
+				end
+			end
+		end
+		if snapshot then
+			onboard.baselined = true
+		end
+		trayTileCount = shownCount + (if compact then 1 else 0)
+		local width = if compact then compactTileWidth() else menuButtonWidth
+		menu.Size = UDim2.fromOffset(trayWidthFor(width), menuHeight)
+		if compact then
 			for _, trayTile in trayTiles do
 				trayTile.Size = UDim2.new(0, width, 1, 0)
 			end
@@ -3962,11 +4164,15 @@ local function build()
 				badge.Size = UDim2.fromOffset(math.min(badgeWidth, width - Space.XS), TRAY_BADGE_HEIGHT)
 			end
 		end
-		relayoutCompactTray()
-		hudScale:GetPropertyChangedSignal("Scale"):Connect(relayoutCompactTray)
+	end
+	onboard.relayoutTray = relayoutTray
+	relayoutTray()
+	if compact then
+		-- Re-fit the tray when the viewport or the HUD scale changes (a resize, a rotation).
+		hudScale:GetPropertyChangedSignal("Scale"):Connect(relayoutTray)
 		local camera = Workspace.CurrentCamera
 		if camera then
-			camera:GetPropertyChangedSignal("ViewportSize"):Connect(relayoutCompactTray)
+			camera:GetPropertyChangedSignal("ViewportSize"):Connect(relayoutTray)
 		end
 	end
 	setCorner(settingsDockButton, Radius.M)
@@ -4034,6 +4240,13 @@ local function build()
 	})
 	guideModal = GuideModal.Create(gui, { onAction = HUDController.RunAction })
 	oddsModal = OddsModal.Create(gui)
+	onboard.welcome = WelcomeBack.Create(gui, {
+		claimDaily = claimDailyReward,
+		goFish = function()
+			HUDController.RunAction({ kind = "Travel", target = "Fishing", label = "" })
+		end,
+		welcomePull = HUDController.WelcomePull,
+	})
 	pondFullModal = PondFullModal.Create(gui, {
 		unlockSlot = function()
 			request("BuySlot", function()
@@ -4167,6 +4380,28 @@ function HUDController.Start()
 	Net.Event("Notify").OnClientEvent:Connect(function(text: string, kind: string?)
 		HUDController.Toast(text, kind)
 	end)
+
+	-- F2: once the player can play (Player.Presence; a pre-roll ad may run first), play the
+	-- toasts raised meanwhile in order and check for the welcome-back card.
+	task.spawn(function()
+		Onboarding.WaitForPresence(player, math.huge)
+		onboard.present = true
+		local queued = onboard.queued
+		onboard.queued = {}
+		for index, entry in queued do
+			task.delay((index - 1) * 0.6, HUDController.Toast, entry.text, entry.kind)
+		end
+		onboard.maybeShowWelcomeBack()
+	end)
+	ClientState.OnState(function()
+		onboard.maybeShowWelcomeBack()
+	end)
+	for _, attribute in { Onboarding.Attributes.AwaySeconds, Onboarding.Attributes.OfflineGold } do
+		player:GetAttributeChangedSignal(attribute):Connect(function()
+			-- A beat, so the offline Gold (set right after the time away) lands on the same card.
+			task.delay(1, onboard.maybeShowWelcomeBack)
+		end)
+	end
 	Net.Event("Announce").OnClientEvent:Connect(announce)
 	ProximityPromptService.PromptTriggered:Connect(onPromptTriggered)
 
@@ -4210,7 +4445,7 @@ function HUDController.Start()
 			tabIndex = 7
 		end
 		if tabIndex then
-			local targetTab = TAB_ORDER[tabIndex]
+			local targetTab = onboard.shownTabs()[tabIndex] -- F2: the n-th tile the player can see
 			if targetTab and targetTab ~= currentTab then
 				HUDController.OpenTab(targetTab)
 			end
@@ -4266,7 +4501,7 @@ function HUDController.PlaceCreature(uid: string): boolean
 	end
 	local response = Net.Invoke("PondPlace", uid, slot)
 	if not response.ok then
-		HUDController.Toast(tostring(response.error or "Couldn't place that creature."), "bad")
+		HUDController.Toast(tostring(response.error or "Couldn't place that fish."), "bad")
 		return false
 	end
 	HUDController.Toast("Placed in your pond!", "good")

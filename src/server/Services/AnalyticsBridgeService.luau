@@ -2,10 +2,14 @@
 -- Roblox AnalyticsService bridge listening to GameEvents.
 --
 -- Instruments:
---   * Onboarding funnel (one-time, in the order the guide teaches): Joined, First
---     Cast, First Catch, First Pond Slot, First Pond Income, First Sell, First Rod
---     Pull, First Slot Expansion. "Joined" is logged as the profile loads, so
---     players who leave before their first cast show up as drop-off.
+--   * Onboarding funnel (one-time, in the order the guide teaches): Joined, Playing, First
+--     Cast, First Catch, First Pond Slot, First Pond Income, First Sell, First Abyss Catch,
+--     First Slot Expansion, Welcome Pull. "Joined" is logged as the profile loads, so
+--     players who leave before their first cast show up as drop-off; "Playing" waits for
+--     Player.Presence (Config/Onboarding), so a pre-roll ad that ends the visit shows up as
+--     Joined without Playing (retention plan F2). The F2 guide moved the rod pull to the end
+--     (FirstAbyss replaced FirstWish), so the steps were renumbered on 2026-12-19: dashboards
+--     must compare funnels from before and after that date separately.
 --     Every funnel step carries CustomField01 = "HudQuests - Popup" | "HudQuests - Sidebar",
 --     the player's arm of the HUD quests A/B flag (LiveConfigService.WaitHudQuestsMode), so
 --     the funnel can be split by variant. The funnel dashboard segments on the first step's
@@ -45,6 +49,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Shared
 local Types = require(Shared.Types)
 local Rarities = require(Shared.Config.Rarities)
+local Onboarding = require(Shared.Config.Onboarding)
 
 local DataService = require(script.Parent.DataService)
 local LiveConfigService = require(script.Parent.LiveConfigService)
@@ -58,17 +63,22 @@ type FunnelStep = {
 	event: string?, -- GameEvent that completes the step; nil = logged directly (Joined)
 }
 
--- Order matches Quests.Guide (catch -> place -> sell -> rod pull -> expand), with
--- Joined, FirstCast and FirstPondIncome added where the guide has no step.
+-- Order matches Quests.Guide (catch -> place -> sell -> Abyss -> expand -> welcome pull), with
+-- Joined, Playing, FirstCast and FirstPondIncome added where the guide has no step.
+-- Before 2026-12-19 (F2): 1 Joined, 2 FirstCast, 3 FirstCatch, 4 FirstPondSlot,
+-- 5 FirstPondIncome, 6 FirstSell, 7 FirstRodPull, 8 FirstSlotExpansion.
+local PLAYING_STEP = 2 -- logged directly once Player.Presence is Connected
 local ONBOARDING_STEPS: { FunnelStep } = {
 	{ step = 1, name = "Joined" },
-	{ step = 2, name = "FirstCast", event = "Cast" },
-	{ step = 3, name = "FirstCatch", event = "Catch" },
-	{ step = 4, name = "FirstPondSlot", event = "PondSlotted" },
-	{ step = 5, name = "FirstPondIncome", event = "PondIncome" },
-	{ step = 6, name = "FirstSell", event = "Sell" },
-	{ step = 7, name = "FirstRodPull", event = "RodPull" },
-	{ step = 8, name = "FirstSlotExpansion", event = "BuySlot" },
+	{ step = PLAYING_STEP, name = "Playing" },
+	{ step = 3, name = "FirstCast", event = "Cast" },
+	{ step = 4, name = "FirstCatch", event = "Catch" },
+	{ step = 5, name = "FirstPondSlot", event = "PondSlotted" },
+	{ step = 6, name = "FirstPondIncome", event = "PondIncome" },
+	{ step = 7, name = "FirstSell", event = "Sell" },
+	{ step = 8, name = "FirstAbyssCatch", event = "SaltwaterCatch" }, -- guide step 6, FirstAbyss
+	{ step = 9, name = "FirstSlotExpansion", event = "BuySlot" }, -- guide step 7, ExpandPond
+	{ step = 10, name = "WelcomePull", event = "RodPull" }, -- the guide's finale (moment of joy)
 }
 
 local SINK_EVENTS: { [string]: boolean } = {
@@ -399,6 +409,13 @@ function AnalyticsBridgeService.Init()
 		loggedSteps[player] = steps
 		local first = ONBOARDING_STEPS[1]
 		logOnboardingStep(player, first.step, first.name)
+		-- "Playing": the device has loaded and any pre-roll ad is over (Player.Presence).
+		local playing = ONBOARDING_STEPS[PLAYING_STEP]
+		task.spawn(function()
+			if Onboarding.WaitForPresence(player) then
+				logOnboardingStep(player, playing.step, playing.name)
+			end
+		end)
 	end)
 
 	GameEvents.On(onEvent)

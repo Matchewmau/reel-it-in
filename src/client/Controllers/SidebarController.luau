@@ -11,7 +11,10 @@
 --   3. the pinned next-step card: the guide step with its one-tap action while the chain runs,
 --      then the top NEXT GOAL (D4). The beginner step never hides behind a button (Andersen et
 --      al., CHI 2012: context-sensitive guidance beats on-demand help);
---   4. the ROBUX STORE button (Robux role), right under the card so the store is easy to find.
+--   4. a row with the ROBUX STORE button (Robux role), right under the card so the store is easy
+--      to find, and INVITE (Kelp: social play, F2). Progressive (Config/Onboarding): the store
+--      waits for the end of Learn the Ropes (or anything already bought), INVITE for the first
+--      catch, so a new player's first minute shows one thing to do.
 -- On phones the column ends Kit.Compact.ThumbstickClearance above the bottom; if the card
 -- would cross that line, its detail text is dropped (the action button always stays). QUESTS,
 -- the trophy and the card's action are COMPACT_ROW_HEIGHT tall on phones (Kit.HudRow).
@@ -37,6 +40,8 @@ local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStor
 local Types = require(Shared.Types)
 local Format = require(Shared.Util.Format)
 local Quests = require(Shared.Config.Quests)
+local Onboarding = require(Shared.Config.Onboarding)
+local Glossary = require(Shared.Config.Glossary)
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local AudioController = require(script.Parent.AudioController)
@@ -68,6 +73,7 @@ local WIDTH = 282
 local GOAL_REFRESH_SECONDS = 1 -- goal text follows Gold / GoldPerSec once a second
 local DESKTOP_ACTION_HEIGHT = 30 -- action buttons inside the pop-up rows
 local INLINE_ACTION_WIDTH = 92
+local INVITE_WIDTH = 96 -- INVITE beside ROBUX STORE (fills the row alone while the store waits)
 local PROGRESS_HEIGHT = 10 -- quest / goal bar track height (design px)
 local GUIDE_COUNT = #Quests.Guide -- chain dots in the pop-up's GUIDE section
 
@@ -139,7 +145,9 @@ local nextCardPadding: UIPadding
 local nextCardTitle: TextLabel
 local nextCardDetail: TextLabel
 local nextCardButton: TextButton
+local storeRow: Frame -- ROBUX STORE + INVITE
 local storeButton: TextButton
+local inviteButton: TextButton
 local nextCardAction: Action? = nil
 local nextCardKey = "" -- the card's title; the detail is re-tried when it changes
 local detailSuppressed = false -- the detail did not fit above the thumbstick zone
@@ -184,10 +192,49 @@ local previousGuideDone: number? = nil
 
 local handlers: Handlers? = nil
 
+-- Group C's pages (UI/LogbookPage, UI/ExpeditionPage) land on another branch: looked up by name
+-- and opened through a guarded require; a missing page opens the Quests pop-up instead.
+local function openOptionalPage(moduleName: string): boolean
+	local module = script.Parent.Parent.UI:FindFirstChild(moduleName)
+	if not module or not module:IsA("ModuleScript") then
+		return false
+	end
+	local ok, page = pcall(require, module)
+	local open = if ok and type(page) == "table" then (page :: any).Open else nil
+	return type(open) == "function" and (pcall(open))
+end
+
 local function runAction(action: Action?)
+	if not action then
+		return
+	end
+	if action.kind == "Quests" then
+		SidebarController.Open()
+		return
+	elseif action.kind == "Logbook" or action.kind == "Expedition" then
+		local page = if action.kind == "Logbook" then "LogbookPage" else "ExpeditionPage"
+		if not openOptionalPage(page) then
+			SidebarController.Open()
+		end
+		return
+	end
 	local current = handlers
-	if action and current then
+	if current then
 		current.runAction(action)
+	end
+end
+
+-- INVITE: Roblox's invite prompt through SocialController.PromptInvite (F2). Required lazily and
+-- guarded: SocialController requires the HUD, and its signature belongs to another group.
+local function promptInvite()
+	local module = script.Parent:FindFirstChild("SocialController")
+	if not module or not module:IsA("ModuleScript") then
+		return
+	end
+	local ok, social = pcall(require, module)
+	local prompt = if ok and type(social) == "table" then (social :: any).PromptInvite else nil
+	if type(prompt) == "function" then
+		pcall(prompt, "hud")
 	end
 end
 
@@ -359,7 +406,7 @@ end
 local function fixedHeight(scale: number): number
 	local used = 0
 	local count = 0
-	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeButton } :: { GuiObject } do
+	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeRow } :: { GuiObject } do
 		if item.Visible then
 			used += item.AbsoluteSize.Y / scale
 			count += 1
@@ -876,6 +923,26 @@ local function refreshReset()
 	end
 end
 
+-- ROBUX STORE after Learn the Ropes (or once anything was bought), INVITE after the first catch
+-- (Config/Onboarding). Display only; both open Roblox's own prompts.
+local function refreshStoreRow(snapshot: Types.Snapshot?)
+	if not storeRow then
+		return
+	end
+	local store = if snapshot then snapshot.store else nil
+	local ownsSomething = store ~= nil and next(store.ownedKeys) ~= nil
+	local showStore = not Onboarding.StoreButtonAfterGuide or Onboarding.GuideFinished(snapshot) or ownsSomething
+	local catches = if snapshot then snapshot.stats.catches or 0 else 0
+	local showInvite = catches >= Onboarding.InviteAfterCatches
+	storeButton.Visible = showStore
+	inviteButton.Visible = showInvite
+	storeButton.Size = if showInvite
+		then UDim2.new(1, -(INVITE_WIDTH + DESKTOP_COLUMN_GAP), 1, 0)
+		else UDim2.fromScale(1, 1)
+	inviteButton.Size = if showStore then UDim2.new(0, INVITE_WIDTH, 1, 0) else UDim2.fromScale(1, 1)
+	storeRow.Visible = showStore or showInvite
+end
+
 -- Construction ------------------------------------------------------------------------
 
 local function buildColumn()
@@ -1007,13 +1074,23 @@ local function buildColumn()
 	-- (d) The Robux Store, straight under the pinned card where players already look (owner,
 	-- 2026-12-18: it used to be the last row of the Shop list and was hard to find). Robux role:
 	-- paid items only, never Sun.
-	storeButton = Kit.RoleButton({
-		Name = "RobuxStoreButton",
-		Text = "ROBUX STORE",
-		TextSize = CAPTION,
+	storeRow = Kit.Frame({
+		Name = "StoreRow",
+		BackgroundTransparency = 1,
 		Size = UDim2.new(1, -8, 0, DESKTOP_ROW_HEIGHT),
 		LayoutOrder = 4,
+		Visible = false,
 		Parent = column,
+	})
+	Kit.List(storeRow, Enum.FillDirection.Horizontal, DESKTOP_COLUMN_GAP)
+	storeButton = Kit.RoleButton({
+		Name = "RobuxStoreButton",
+		Text = string.upper(Glossary.RobuxStore),
+		TextSize = CAPTION,
+		Size = UDim2.fromScale(1, 1),
+		LayoutOrder = 1,
+		Visible = false,
+		Parent = storeRow,
 	}, "Robux", COMPACT_ROW_HEIGHT)
 	storeButton.Activated:Connect(function()
 		local current = handlers
@@ -1021,6 +1098,17 @@ local function buildColumn()
 			current.openStore()
 		end
 	end)
+	-- Kelp ("go"): it starts something with a friend; never Robux or Sun.
+	inviteButton = Kit.RoleButton({
+		Name = "InviteButton",
+		Text = string.upper(Glossary.Invite),
+		TextSize = CAPTION,
+		Size = UDim2.new(0, INVITE_WIDTH, 1, 0),
+		LayoutOrder = 2,
+		Visible = false,
+		Parent = storeRow,
+	}, "Kelp", COMPACT_ROW_HEIGHT)
+	inviteButton.Activated:Connect(promptInvite)
 
 	-- (e) "Sidebar" variant: the quest sections docked open under the store (non-modal).
 	dockBody = Instance.new("ScrollingFrame")
@@ -1055,11 +1143,13 @@ local function buildColumn()
 			outline.Thickness = ROW_LABEL_STROKE
 		end
 		trophyButton.Size = UDim2.fromOffset(rowHeight, rowHeight)
-		storeButton.Size = UDim2.new(1, -8, 0, rowHeight)
-		storeButton.TextSize = if compact then T.Text.Body else CAPTION
-		local storeOutline = storeButton:FindFirstChild("TextOutline")
-		if storeOutline and storeOutline:IsA("UIStroke") then
-			storeOutline.Thickness = ROW_LABEL_STROKE
+		storeRow.Size = UDim2.new(1, -8, 0, rowHeight)
+		for _, rowButton in { storeButton, inviteButton } do
+			rowButton.TextSize = if compact then T.Text.Body else CAPTION
+			local rowOutline = rowButton:FindFirstChild("TextOutline")
+			if rowOutline and rowOutline:IsA("UIStroke") then
+				rowOutline.Thickness = ROW_LABEL_STROKE
+			end
 		end
 		trophyButton.TextSize = if compact then T.Text.Title else T.Text.Button
 		nextCardButton.Size = UDim2.new(1, 0, 0, if compact then COMPACT_ROW_HEIGHT else DESKTOP_CARD_ACTION)
@@ -1080,7 +1170,7 @@ local function buildColumn()
 	if camera then
 		camera:GetPropertyChangedSignal("ViewportSize"):Connect(layoutColumn)
 	end
-	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeButton } :: { GuiObject } do
+	for _, item: GuiObject in { topRow, utilitySlot, nextCard, storeRow } :: { GuiObject } do
 		item:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
 		item:GetPropertyChangedSignal("Visible"):Connect(relayout)
 	end
@@ -1385,6 +1475,7 @@ function SidebarController.Start()
 		renderQuests(snapshot)
 		renderGoals(snapshot)
 		renderNextCard(snapshot)
+		refreshStoreRow(snapshot)
 		refreshReset()
 	end)
 	task.spawn(function()
