@@ -10,9 +10,30 @@
 --     ExperienceNotificationService:CanPromptOptInAsync() is true (Roblox's 13+, already-
 --     opted-in and 30-day checks). "Turn on" opens Roblox's own prompt; nothing is gated.
 --
--- Read-only: every value shown comes from the server; the only requests are the opt-in
--- card report (NotifyOptIn) and the Teleport a notification route asks for.
+--
+-- F1 social hooks (retention build plan, Group A, 2026-12-19). Every Roblox prompt opens on the
+-- player's own tap or is asked once per account; nothing here is ever rewarded:
+--   * PromptInvite(context?): Roblox's invite prompt with ExperienceInviteOptions ("Come fish at my
+--     pond!", launchData rii1:visit:<me>), so a friend who accepts is walked to this pond
+--     (NotificationService -> "Route" { destination = "Pond", plot }). Callers: the HUD INVITE
+--     button (Group B, PromptInvite("hud")), the Friends leaderboard, the context cards below.
+--   * Context invite cards (Social.Invite): 1-2 anglers in a zone while a storm summon is possible,
+--     or fishing a running shoal alone. A card with an Invite button; never in the first 5 min,
+--     one per 20 min, three a session.
+--   * One favorite card per account after the guide and 10 min of play (Social.Favorite).
+--   * CanShare / ShareCapture: the catch card's SHARE (Mythic, Secret, Colossal) through
+--     CaptureService; a failing capture hides the button for the session (Social.Share).
+--   * Every card shown and every Roblox answer is reported through the SocialAction remote
+--     (spaced by Social.Actions.RateLimitSeconds, in order) for analytics only.
+--
+-- This module does not require HUDController at load (toasts look it up lazily), so the HUD and
+-- the sidebar can require SocialController for their INVITE button without a require cycle.
+--
+-- Read-only: every value shown comes from the server; the requests are the opt-in card report
+-- (NotifyOptIn), the SocialAction reports and the Teleport a launchData route asks for.
 
+local AvatarEditorService = game:GetService("AvatarEditorService")
+local CaptureService = game:GetService("CaptureService")
 local ExperienceNotificationService = game:GetService("ExperienceNotificationService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -30,11 +51,15 @@ local Baits = require(Shared.Config.Baits)
 local Social = require(Shared.Config.Social)
 
 local ClientSettings = require(script.Parent.Parent.ClientSettings)
+local ClientState = require(script.Parent.Parent.ClientState)
+local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local Kit = require(script.Parent.Parent.UI.Kit)
+local Tokens = require(script.Parent.Parent.UI.Tokens)
 local SpectacleBanner = require(script.Parent.Parent.UI.SpectacleBanner)
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local Lod = require(script.Parent.Parent.Visual.Lod)
-local HUDController = require(script.Parent.HUDController)
+local LiveEventController = require(script.Parent.LiveEventController)
+local ShoalController = require(script.Parent.ShoalController)
 
 -- Lagoon tokens. Pills are info (Kelp for the Luck buff the player has, Lagoon for the co-op
 -- storm count); Gold rewards announce in Sun; Coral is never used here (nothing is an alert).
@@ -53,6 +78,25 @@ local ROUTE_DELAY = 2.5 -- seconds after the character spawns before a launchDat
 local OPT_IN_MAX_WAIT = 30 -- seconds the card waits for the line to come in
 local STORM_COLOR = C.Lagoon
 local RIDE_COLOR = C.Kelp
+local PILL_GAP = 4 -- design px between the live-event / shoal chip and the pills under it
+local CONTEXT_CHECK_SECONDS = 2
+local FAVORITE_CHECK_SECONDS = 5
+local CARD_TOP_SHARE = 0.3 -- context cards: top of the card at 30% of the screen height
+local REPORT_SPACING = 0.05 -- seconds of slack on top of Social.Actions.RateLimitSeconds
+
+type Report = { kind: string, result: string, context: string? }
+type CardSpec = {
+	name: string,
+	title: string,
+	body: string,
+	primaryText: string,
+	primaryRole: Tokens.Role,
+	secondaryText: string,
+	seconds: number,
+	topShare: number?, -- nil = centred on screen
+	onPrimary: () -> (),
+	onSecondary: () -> (), -- also the timeout
+}
 
 local SocialController = {}
 
@@ -60,8 +104,21 @@ local gui: ScreenGui
 local pillHolder: Frame
 local ridePill: TextLabel
 local coopPill: TextLabel
-local optInCard: Frame? = nil
+local activeCard: Frame? = nil -- the one card on screen (opt-in, favorite or invite)
 local fxFolder: Folder? = nil
+
+local sessionStart = os.clock()
+local reportQueue: { Report } = {}
+local reporting = false
+local inviteContext = "hud" -- where the open invite prompt came from (for InviteClosed)
+local inviteUnavailable = false -- CanSendGameInviteAsync said no: no more context cards this session
+local contextShown = 0
+local lastContextAt = -math.huge
+local aloneInShoalSince: number? = nil
+local favoriteAsked = false -- this session (the snapshot confirms it across sessions)
+local sharesThisSession = 0
+local captureUnavailable = false
+local sharing = false
 
 -- Helpers ---------------------------------------------------------------------------------
 
@@ -114,6 +171,48 @@ local function rootOf(target: Player?): BasePart?
 	return if target then Lod.CharacterRoot(target) else nil
 end
 
+-- HUD toast, looked up at call time (no load-time require of HUDController; see the header).
+local function toast(text: string, kind: string)
+	local module = script.Parent:FindFirstChild("HUDController")
+	if not module or not module:IsA("ModuleScript") then
+		return
+	end
+	local ok, hud = pcall(require, module)
+	if ok and type(hud) == "table" and type(hud.Toast) == "function" then
+		hud.Toast(text, kind)
+	end
+end
+
+-- `context` as the SocialAction remote accepts it ([%w_], Social.Actions.MaxContextLength).
+local function cleanContext(context: string?): string
+	local raw = if type(context) == "string" then context else "hud"
+	local cleaned = string.sub((string.gsub(raw, "[^%w_]", "")), 1, Social.Actions.MaxContextLength)
+	return if cleaned == "" then "hud" else cleaned
+end
+
+-- Reports go out one at a time, in order, spaced by the remote's rate limit, so a card's "Shown"
+-- and the tap that follows it are never refused as "Slow down!".
+local function report(kind: string, result: string, context: string?)
+	table.insert(reportQueue, { kind = kind, result = result, context = context })
+	if reporting then
+		return
+	end
+	reporting = true
+	task.spawn(function()
+		while #reportQueue > 0 do
+			local item = table.remove(reportQueue, 1) :: Report
+			Net.Invoke("SocialAction", item.kind, item.result, item.context)
+			task.wait(Social.Actions.RateLimitSeconds + REPORT_SPACING)
+		end
+		reporting = false
+	end)
+end
+
+local function isFishing(): boolean
+	local state = player:GetAttribute("FishingState")
+	return type(state) == "string" and state ~= "Idle"
+end
+
 -- Status pills ----------------------------------------------------------------------------
 
 local function refreshPills()
@@ -151,6 +250,12 @@ local function refreshPills()
 	coopPill.Text = text or ""
 	coopPill.Visible = text ~= nil
 	pillHolder.Visible = ridePill.Visible or coopPill.Visible
+	-- Under the live-event / shoal chip while it shows, so the two never overlap.
+	local chipBottom = LiveEventController.ChipBottom()
+	local top = if chipBottom then math.max(PILL_TOP, chipBottom + PILL_GAP) else PILL_TOP
+	if pillHolder.Position.Y.Offset ~= top then
+		pillHolder.Position = UDim2.new(0.5, 0, 0, top)
+	end
 end
 
 local function layoutPills()
@@ -240,21 +345,25 @@ local function onReferral(data: { [string]: any })
 	local gold = if type(data.gold) == "number" then Format.Number(data.gold) else "?"
 	-- Banners can be switched off in Settings; a reward should still be visible.
 	if not ClientSettings.Get().rareBanners and data.role ~= "Welcome" then
-		HUDController.Toast(`Friend referral reward: +{gold} Gold{baitText(data)} ({name})`, "good")
+		toast(`Friend referral reward: +{gold} Gold{baitText(data)} ({name})`, "good")
 		return
 	end
 	if data.role == "Welcome" then
-		SpectacleBanner.Show(
-			`INVITED BY {string.upper(name)}`,
-			"Land your first catch and you both get a reward!",
-			C.Brass,
-			5.5
-		)
+		-- The invitee's gift comes with their first catch; the inviter's thank-you only once the
+		-- invitee has landed ServerGuards.Referral.InviterCreditCatches fish (anti alt-farming).
+		local catches = if type(data.inviterCatches) == "number" then data.inviterCatches else nil
+		local subtitle = if catches
+			then `Land your first catch for a welcome gift. {name} gets a thank-you once you have landed {catches} fish.`
+			else "Land your first catch for a welcome gift!"
+		SpectacleBanner.Show(`INVITED BY {string.upper(name)}`, subtitle, C.Brass, 5.5)
 	elseif data.role == "Invitee" then
 		SpectacleBanner.Show("FRIEND REFERRAL REWARD!", `+{gold} Gold{baitText(data)}, thanks to {name}`, C.Sun, 5.5)
 	elseif data.role == "Inviter" then
+		local catches = if type(data.inviteeCatches) == "number" then data.inviteeCatches else nil
 		SpectacleBanner.Show(
-			`{string.upper(name)} LANDED THEIR FIRST CATCH!`,
+			if catches
+				then `{string.upper(name)} HAS LANDED {catches} FISH!`
+				else `{string.upper(name)} IS HOOKED ON FISHING!`,
 			`Thanks for the invite: +{gold} Gold{baitText(data)}`,
 			C.Sun,
 			5.5
@@ -269,47 +378,52 @@ local function onRoute(data: { [string]: any })
 	if type(destination) ~= "string" or destination == "MyPond" then
 		return -- players already arrive at their own pond
 	end
+	-- F1 invite / shared capture: the host's pond ("Pond", plot), still checked by TravelService.
+	local plot = if destination == "Pond" and type(data.plot) == "number" then data.plot else nil
+	if destination == "Pond" and not plot then
+		return
+	end
 	task.spawn(function()
 		local character = player.Character or player.CharacterAdded:Wait()
 		character:WaitForChild("HumanoidRootPart", 10)
 		task.wait(ROUTE_DELAY)
-		local response = Net.Invoke("Teleport", destination)
+		local response = Net.Invoke("Teleport", destination, plot)
 		if response.ok then
-			HUDController.Toast(`Welcome back! Taking you to {response.name or destination}.`, "good")
+			if plot then
+				toast(`Welcome! Taking you to {response.name or "your friend's pond"}.`, "good")
+			else
+				toast(`Welcome back! Taking you to {response.name or destination}.`, "good")
+			end
 		end
 	end)
 end
 
--- Notification opt-in card --------------------------------------------------------------------
-
-local function canPromptOptIn(): boolean
-	local ok, canPrompt = pcall(function(): boolean
-		return ExperienceNotificationService:CanPromptOptInAsync()
-	end)
-	if ok and canPrompt == true then
-		return true
-	end
-	-- Studio cannot show Roblox's prompt; still show the card so its layout can be checked.
-	return RunService:IsStudio()
-end
+-- Cards ---------------------------------------------------------------------------------------
+-- One card at a time (opt-in, favorite, context invite). Each has a primary and a neutral
+-- secondary answer; declining is never greyed out. A card that times out calls onSecondary.
 
 local function closeCard(card: Frame)
-	if optInCard == card then
-		optInCard = nil
+	if activeCard == card then
+		activeCard = nil
 	end
 	card:Destroy()
 end
 
-local function showOptInCard(reason: string)
-	if optInCard then
-		return
+local function showCard(spec: CardSpec): Frame?
+	if activeCard then
+		return nil
 	end
 	local compact = Kit.IsCompact()
 	local width = if compact then 340 else 380
+	-- Pop-up controls render at 44 pt on the smallest phone (Kit.Compact.TouchFloor, decision D6).
+	local buttonHeight = if compact then Kit.Compact.TouchFloor else 38
+	local position = if spec.topShare
+		then UDim2.fromScale(0.5, spec.topShare)
+		else UDim2.new(0.5, 0, 0.5, if compact then 10 else 40)
 	local card = Kit.Panel({
-		Name = "NotifyOptInCard",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, if compact then 10 else 40),
+		Name = spec.name,
+		AnchorPoint = Vector2.new(0.5, if spec.topShare then 0 else 0.5),
+		Position = position,
 		Size = UDim2.fromOffset(width, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundColor3 = C.Abyss,
@@ -327,12 +441,11 @@ local function showOptInCard(reason: string)
 	})
 	Kit.Padding(content, 14, 12)
 	Kit.List(content, Enum.FillDirection.Vertical, 8)
-	optInCard = card
+	activeCard = card
 
-	local headline = if reason == "OfflineEarnings" then "Your pond kept earning!" else "Nice catch!"
 	local title = Kit.Label({
 		Name = "Title",
-		Text = headline,
+		Text = spec.title,
 		Font = Kit.FontHeavy,
 		TextSize = T.Text.Button,
 		TextColor3 = C.Foam,
@@ -344,7 +457,7 @@ local function showOptInCard(reason: string)
 	Kit.TextStroke(title, C.Ink, T.Stroke.Hairline)
 	Kit.Label({
 		Name = "Body",
-		Text = "Want a heads-up when your pond's 2-hour vault is full? At most one notification a day, and you can turn them off any time.",
+		Text = spec.body,
 		Font = Kit.FontBody,
 		TextSize = T.Text.Body,
 		TextColor3 = C.Mist,
@@ -358,7 +471,7 @@ local function showOptInCard(reason: string)
 	local row = Kit.Frame({
 		Name = "Buttons",
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, if compact then Kit.Compact.ButtonHeight else 38),
+		Size = UDim2.new(1, 0, 0, buttonHeight),
 		LayoutOrder = 3,
 		Parent = content,
 	})
@@ -366,48 +479,80 @@ local function showOptInCard(reason: string)
 	rowLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 
 	local answered = false
-	local function answer(action: "Accepted" | "Declined")
+	local function answer(primary: boolean)
 		if answered then
 			return
 		end
 		answered = true
 		closeCard(card)
-		task.spawn(Net.Invoke, "NotifyOptIn", action)
-		if action == "Accepted" then
-			pcall(function()
-				ExperienceNotificationService:PromptOptIn()
-			end)
+		if primary then
+			spec.onPrimary()
+		else
+			spec.onSecondary()
 		end
 	end
 
-	-- "Turn on" is the go action (Kelp); "Not now" is the neutral secondary (Lagoon), never
-	-- greyed out: declining is a first-class answer, not a disabled one.
 	local accept = Kit.RoleButton({
-		Name = "TurnOn",
-		Text = "Turn on",
+		Name = "Primary",
+		Text = spec.primaryText,
 		TextSize = T.Text.Button,
-		Size = UDim2.fromOffset(140, 38),
+		Size = UDim2.fromOffset(150, buttonHeight),
 		LayoutOrder = 1,
 		Parent = row,
-	}, "Kelp")
+	}, spec.primaryRole, buttonHeight)
 	local decline = Kit.RoleButton({
-		Name = "NotNow",
-		Text = "Not now",
+		Name = "Secondary",
+		Text = spec.secondaryText,
 		TextSize = T.Text.Button,
-		Size = UDim2.fromOffset(140, 38),
+		Size = UDim2.fromOffset(150, buttonHeight),
 		LayoutOrder = 2,
 		Parent = row,
-	}, "Lagoon")
+	}, "Lagoon", buttonHeight)
 	accept.Activated:Connect(function()
-		answer("Accepted")
+		answer(true)
 	end)
 	decline.Activated:Connect(function()
-		answer("Declined")
+		answer(false)
 	end)
+	task.delay(spec.seconds, function()
+		answer(false)
+	end)
+	return card
+end
 
-	task.delay(Social.Notifications.PromptCardSeconds, function()
-		answer("Declined")
+-- Notification opt-in card --------------------------------------------------------------------
+
+local function canPromptOptIn(): boolean
+	local ok, canPrompt = pcall(function(): boolean
+		return ExperienceNotificationService:CanPromptOptInAsync()
 	end)
+	if ok and canPrompt == true then
+		return true
+	end
+	-- Studio cannot show Roblox's prompt; still show the card so its layout can be checked.
+	return RunService:IsStudio()
+end
+
+local function showOptInCard(reason: string)
+	-- "Turn on" is the go action (Kelp); "Not now" is the neutral secondary (Lagoon).
+	showCard({
+		name = "NotifyOptInCard",
+		title = if reason == "OfflineEarnings" then "Your pond kept earning!" else "Nice catch!",
+		body = "Want a heads-up when your pond's 2-hour vault is full? At most one notification a day, and you can turn them off any time.",
+		primaryText = "Turn on",
+		primaryRole = "Kelp",
+		secondaryText = "Not now",
+		seconds = Social.Notifications.PromptCardSeconds,
+		onPrimary = function()
+			task.spawn(Net.Invoke, "NotifyOptIn", "Accepted")
+			pcall(function()
+				ExperienceNotificationService:PromptOptIn()
+			end)
+		end,
+		onSecondary = function()
+			task.spawn(Net.Invoke, "NotifyOptIn", "Declined")
+		end,
+	})
 end
 
 local function onOptInMoment(data: { [string]: any })
@@ -417,11 +562,14 @@ local function onOptInMoment(data: { [string]: any })
 		task.wait(delay)
 		-- Never interrupt a cast or a reel: wait for the line to come in.
 		local waited = 0
-		while player:GetAttribute("FishingState") ~= nil and player:GetAttribute("FishingState") ~= "Idle" do
+		while isFishing() do
 			if waited >= OPT_IN_MAX_WAIT then
 				return
 			end
 			waited += task.wait(1)
+		end
+		if activeCard then
+			return -- another card is up; the server offers the opt-in again in a later session
 		end
 		if canPromptOptIn() then
 			-- Report first (it starts the persisted cooldown), so the answer that follows
@@ -432,21 +580,274 @@ local function onOptInMoment(data: { [string]: any })
 	end)
 end
 
--- Public --------------------------------------------------------------------------------------
+-- Invites (F1) -------------------------------------------------------------------------------
 
--- Opens Roblox's invite prompt (where referral links come from). For a HUD "Invite" button.
-function SocialController.PromptInvite()
+local function canInvite(): boolean
+	local ok, allowed = pcall(function(): boolean
+		return SocialService:CanSendGameInviteAsync(player)
+	end)
+	return ok and allowed == true
+end
+
+-- Opens Roblox's invite prompt: "Come fish at my pond!", and a friend who accepts is walked to
+-- this player's pond (launchData rii1:visit:<userId>). `context` names the button or card that
+-- opened it ("hud", "friends", "storm", "shoal"; [%w_] only) for the SocialAction report.
+-- Opens only on a tap; nothing is rewarded. Never yields.
+function SocialController.PromptInvite(context: string?)
+	local ctx = cleanContext(context)
 	task.spawn(function()
-		local ok, canInvite = pcall(function(): boolean
-			return SocialService:CanSendGameInviteAsync(player)
-		end)
-		if ok and canInvite then
-			pcall(function()
-				SocialService:PromptGameInvite(player)
-			end)
+		if not Social.Invite.Enabled or not canInvite() then
+			inviteUnavailable = true
+			report("InvitePrompt", "Unavailable", ctx)
+			toast("Invites aren't available right now.", "info")
+			return
 		end
+		local options = Instance.new("ExperienceInviteOptions")
+		options.PromptMessage = Social.Invite.PromptMessage
+		if Social.Invite.InviteMessageId ~= "" then
+			options.InviteMessageId = Social.Invite.InviteMessageId
+		end
+		options.LaunchData = Social.BuildVisitLaunchData(player.UserId)
+		inviteContext = ctx
+		local ok = pcall(function()
+			SocialService:PromptGameInvite(player, options)
+		end)
+		report("InvitePrompt", if ok then "Opened" else "Unavailable", ctx)
 	end)
 end
+
+local function onInviteClosed(closer: Instance, recipientIds: { any })
+	if closer ~= player then
+		return
+	end
+	report("InviteClosed", if #recipientIds > 0 then "Sent" else "Closed", inviteContext)
+end
+
+local function showInviteCard(context: string, title: string, body: string)
+	local card = showCard({
+		name = "InviteCard",
+		title = title,
+		body = body,
+		primaryText = "Invite",
+		primaryRole = "Kelp",
+		secondaryText = "Not now",
+		seconds = Social.Invite.ContextCardSeconds,
+		topShare = CARD_TOP_SHARE,
+		onPrimary = function()
+			SocialController.PromptInvite(context)
+		end,
+		onSecondary = function() end,
+	})
+	if card then
+		contextShown += 1
+		lastContextAt = os.clock()
+		report("InvitePrompt", "Shown", context)
+	end
+end
+
+-- The co-play moment right now, if any: ("shoal" | "storm", title, body).
+local function contextMoment(): (string?, string, string)
+	local anglers = player:GetAttribute("CoopAnglers")
+	if type(anglers) ~= "number" or not isFishing() then
+		aloneInShoalSince = nil
+		return nil, "", ""
+	end
+	local root = Lod.LocalRoot()
+	local shoalName = ShoalController.RunningZoneName()
+	if anglers == 1 and shoalName and root and ShoalController.IsInRunningZone(root.Position) then
+		local since = aloneInShoalSince or os.clock()
+		aloneInShoalSince = since
+		if os.clock() - since >= Social.Invite.ShoalAloneSeconds then
+			return "shoal",
+				"A shoal, all to yourself!",
+				`Fish {shoalName} with a friend to fill the haul bar with fewer catches each.`
+		end
+		return nil, "", ""
+	end
+	aloneInShoalSince = nil
+	local summon = Social.StormSummon
+	if player:GetAttribute("FishingState") ~= "Waiting" or anglers >= summon.MinAnglers then
+		return nil, "", ""
+	end
+	local readyAt = Workspace:GetAttribute("StormSummonReadyAt")
+	local cooling = type(readyAt) == "number" and readyAt > serverNow()
+	if cooling or Workspace:GetAttribute("Weather") == Social.GetSummonWeather() then
+		return nil, "", ""
+	end
+	local missing = summon.MinAnglers - anglers
+	local here = if anglers == 1 then "1 angler here" else `{anglers} anglers here`
+	local more = if missing == 1 then "1 more calls" else `{missing} more call`
+	return "storm", `{here}: {more} a Storm`, "Invite a friend to fish this spot with you."
+end
+
+local function checkContextCard()
+	local cfg = Social.Invite
+	if not cfg.Enabled or not cfg.ContextCards or inviteUnavailable or activeCard then
+		return
+	end
+	if contextShown >= cfg.MaxContextCardsPerSession then
+		return
+	end
+	local now = os.clock()
+	if now - sessionStart < cfg.ContextMinSessionSeconds or now - lastContextAt < cfg.ContextCooldownSeconds then
+		-- Still track how long the player has been alone in a shoal, so the card can follow.
+		contextMoment()
+		return
+	end
+	local context, title, body = contextMoment()
+	if not context then
+		return
+	end
+	if not canInvite() then
+		inviteUnavailable = true -- e.g. invites off for this account: no cards this session
+		return
+	end
+	if not activeCard and isFishing() then
+		showInviteCard(context, title, body)
+	end
+end
+
+-- Favorite ask (F1) ----------------------------------------------------------------------------
+
+local function favoriteResultFor(result: Enum.AvatarPromptResult): string
+	if result == Enum.AvatarPromptResult.Success then
+		return "Favorited"
+	elseif result == Enum.AvatarPromptResult.PermissionDenied then
+		return "NotFavorited"
+	end
+	return "Failed"
+end
+
+local function openFavoritePrompt()
+	report("FavoriteAsk", "Yes")
+	local connection: RBXScriptConnection? = nil
+	connection = AvatarEditorService.PromptSetFavoriteCompleted:Connect(function(result: Enum.AvatarPromptResult)
+		if connection then
+			connection:Disconnect()
+			connection = nil
+		end
+		report("FavoriteResult", favoriteResultFor(result))
+	end)
+	local ok = pcall(function()
+		AvatarEditorService:PromptSetFavorite(game.PlaceId, Enum.AvatarItemType.Asset, true)
+	end)
+	if not ok then
+		if connection then
+			connection:Disconnect()
+			connection = nil
+		end
+		report("FavoriteResult", "Failed")
+	end
+end
+
+local function checkFavoriteCard()
+	local cfg = Social.Favorite
+	if not cfg.Enabled or favoriteAsked or activeCard or isFishing() then
+		return
+	end
+	if os.clock() - sessionStart < cfg.MinPlaySeconds then
+		return
+	end
+	local snapshot = ClientState.Snapshot
+	local prompts = if snapshot then snapshot.prompts else nil
+	if not prompts or prompts.favoriteAskedAt > 0 or not GoalTracker.GuideComplete(snapshot) then
+		return
+	end
+	local card = showCard({
+		name = "FavoriteCard",
+		title = "Enjoying Reel It In?",
+		body = "Add it to your Favorites to find your pond faster.",
+		primaryText = "Favorite",
+		primaryRole = "Kelp",
+		secondaryText = "Not now",
+		seconds = cfg.CardSeconds,
+		onPrimary = openFavoritePrompt,
+		onSecondary = function()
+			report("FavoriteAsk", "NotNow") -- final: the card never comes back on this account
+		end,
+	})
+	if card then
+		favoriteAsked = true
+	end
+end
+
+-- Share a big catch (F1) -----------------------------------------------------------------------
+
+-- True when the catch card should offer SHARE for this catch (Social.Share).
+function SocialController.CanShare(rarity: Types.Rarity, colossal: boolean): boolean
+	local cfg = Social.Share
+	if not cfg.Enabled or captureUnavailable or sharing or sharesThisSession >= cfg.MaxPerSession then
+		return false
+	end
+	if colossal and cfg.OnColossal then
+		return true
+	end
+	if rarity == "Secret" then
+		return cfg.OnSecret
+	end
+	return Rarities.IsAtLeast(rarity, Social.GetShareMinRarity())
+end
+
+-- True when a title / Index claim may offer SHARE (Social.Share.OnTitleClaim).
+function SocialController.CanShareTitle(): boolean
+	local cfg = Social.Share
+	return cfg.Enabled
+		and cfg.OnTitleClaim
+		and not captureUnavailable
+		and not sharing
+		and sharesThisSession < cfg.MaxPerSession
+end
+
+-- Screenshots the screen as it is now (UI included, so the card shows) and opens Roblox's share
+-- prompt; a joiner routes to this player's pond. Returns false when nothing was started. A
+-- capture that fails (no device support, captures off) hides SHARE for the rest of the session.
+function SocialController.ShareCapture(context: string?): boolean
+	local cfg = Social.Share
+	if not cfg.Enabled or captureUnavailable or sharing or sharesThisSession >= cfg.MaxPerSession then
+		return false
+	end
+	local ctx = cleanContext(context)
+	sharing = true
+	sharesThisSession += 1
+	local function finish(result: string, broken: boolean?)
+		sharing = false
+		if broken then
+			captureUnavailable = true
+		end
+		report("ShareResult", result, ctx)
+	end
+	local function onCaptureReady(result: any, capture: any)
+		if result ~= Enum.ScreenshotCaptureResult.Success or capture == nil then
+			finish("Failed", result == Enum.ScreenshotCaptureResult.NoDeviceSupport)
+			return
+		end
+		local prompted = pcall(function()
+			CaptureService:PromptShareCapture(
+				Content.fromObject(capture),
+				Social.BuildVisitLaunchData(player.UserId),
+				function()
+					finish("Shared")
+				end,
+				function()
+					finish("Closed")
+				end
+			)
+		end)
+		if not prompted then
+			finish("Failed", true)
+		end
+	end
+	local started = pcall(function()
+		CaptureService:TakeScreenshotCaptureAsync(onCaptureReady, { UICaptureMode = Enum.UICaptureMode.All })
+	end)
+	if not started then
+		finish("Failed", true)
+		return false
+	end
+	return true
+end
+
+-- Public --------------------------------------------------------------------------------------
 
 function SocialController.Init()
 	gui = Kit.ScreenGui("Social", DISPLAY_ORDER)
@@ -482,6 +883,19 @@ function SocialController.Start()
 			refreshPills()
 		end
 	end)
+	task.spawn(function()
+		while true do
+			task.wait(CONTEXT_CHECK_SECONDS)
+			checkContextCard()
+		end
+	end)
+	task.spawn(function()
+		while true do
+			task.wait(FAVORITE_CHECK_SECONDS)
+			checkFavoriteCard()
+		end
+	end)
+	SocialService.GameInvitePromptClosed:Connect(onInviteClosed)
 
 	Net.Event("Social").OnClientEvent:Connect(function(kind: any, data: any)
 		if type(kind) ~= "string" then

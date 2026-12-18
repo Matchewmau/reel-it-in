@@ -2,6 +2,10 @@
 -- Moves characters around the map: arriving at your own pond when you join or
 -- respawn, the fast-travel menu, and fishing players back out of the Abyss.
 --
+-- Arrival (retention plan F2): the "this pond is yours" welcome waits for Player.Presence, so a
+-- phone's pre-roll ad does not eat it, and a returning player gets the Player attributes the
+-- welcome-back card reads (Config/Onboarding.Attributes: time away, offline Gold banked).
+--
 -- Clients only ever send a destination name. The server decides whether the
 -- trip is allowed and where exactly the character lands.
 
@@ -11,16 +15,19 @@ local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage.Shared
 local Net = require(Shared.Net)
+local Types = require(Shared.Types)
 local Format = require(Shared.Util.Format)
 local PondConfig = require(Shared.Config.PondConfig)
 local Travel = require(Shared.Config.Travel)
 local Prestige = require(Shared.Config.Prestige)
 local ServerGuards = require(Shared.Config.ServerGuards)
+local Onboarding = require(Shared.Config.Onboarding)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
 local FishingService = require(script.Parent.FishingService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
+local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
 local TravelService = {}
 
@@ -210,15 +217,47 @@ local function onCharacterAdded(player: Player, character: Model)
 	end
 	if TravelService.SendHome(player) and not welcomed[player] and PondService.GetPlot(player) > 0 then
 		welcomed[player] = true
-		Net.Event("Notify"):FireClient(player, "Welcome! This pond is yours - catch something to fill it.", "good")
+		-- After any pre-roll ad (Player.Presence), or the line is gone before the player can read it.
+		task.spawn(function()
+			if Onboarding.WaitForPresence(player) then
+				Net.Event("Notify")
+					:FireClient(player, "Welcome! This pond is yours - catch something to fill it.", "good")
+			end
+		end)
+	end
+end
+
+-- Welcome-back facts for the client's card (F2). `lastSeen` is the previous session's last save
+-- (DataService writes it on save only), so on load it measures the time away; 0 = first session.
+local function setReturnFacts(player: Player, profile: Types.Profile)
+	local attributes = Onboarding.Attributes
+	if profile.lastSeen > 0 and player:GetAttribute(attributes.AwaySeconds) == nil then
+		player:SetAttribute(attributes.AwaySeconds, math.max(0, os.time() - profile.lastSeen))
 	end
 end
 
 function TravelService.Init()
 	Net.Handle("Teleport", handleTeleport)
 
+	-- PondService pays offline earnings from its own load callback; keep what it paid and the time
+	-- away for the welcome-back card. Fired before its toast, so the attributes arrive first.
+	GameEvents.On(function(player: Player, name: string, _amount: number, context: { [string]: any })
+		if name ~= "OfflineEarnings" then
+			return
+		end
+		local gold = context.gold
+		local away = context.awaySeconds
+		if type(gold) == "number" and gold > 0 then
+			player:SetAttribute(Onboarding.Attributes.OfflineGold, math.floor(gold))
+		end
+		if type(away) == "number" and away >= 0 then
+			player:SetAttribute(Onboarding.Attributes.AwaySeconds, math.floor(away))
+		end
+	end)
+
 	-- Runs after PondService's own callback (registration order), so the plot is claimed.
-	DataService.OnProfileLoaded(function(player: Player)
+	DataService.OnProfileLoaded(function(player: Player, profile: Types.Profile)
+		setReturnFacts(player, profile)
 		player.CharacterAdded:Connect(function(character: Model)
 			onCharacterAdded(player, character)
 		end)

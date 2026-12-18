@@ -3,9 +3,13 @@
 --
 --   * Guide chain: which step is active, its one-tap action, its world target
 --     and the hint the guide NPC says (Phase 1.1).
---   * Goals after the guide: a medium-horizon Gold goal (next pond slot, else a
---     rod pull, else the cheapest fusion star) and a long-horizon Fish Index
---     milestone, ordered by how close the player is (Phase 1.3).
+--   * Goals after the guide: short goals reachable within minutes (the free welcome
+--     rod pull, then Group C's weekly Logbook goal and Expedition step when those
+--     configs exist, then today's daily quests), a medium-horizon Gold goal (next
+--     pond slot, else a rod pull, else the cheapest fusion star) and a long-horizon
+--     Fish Index milestone (Phase 1.3; retention plan F2 added the short goals so the
+--     30-minute stretch between slots 6 and 7 always shows something reachable,
+--     audit ECO-6). Display only: no goal grants anything.
 --
 -- Nothing here predicts state: it reads the snapshot and the replicated `Gold` /
 -- `GoldPerSec` attributes, and every price comes from `GoalTracker.LookupPrice`.
@@ -20,23 +24,34 @@ local IndexRewards = require(Shared.Config.IndexRewards)
 local PondConfig = require(Shared.Config.PondConfig)
 local Quests = require(Shared.Config.Quests)
 local Rods = require(Shared.Config.Rods)
+local Glossary = require(Shared.Config.Glossary)
 
 type Snapshot = Types.Snapshot
 type QuestView = Types.QuestView
 type Biome = Types.Biome
 
 -- "Travel" -> Net "Teleport" with `target` (a Travel.luau id, or "Fishing" = the
--- water the equipped bait works in). "Tab" -> HUDController.OpenTab(target).
-export type ActionKind = "Travel" | "Tab"
+-- water the equipped bait works in); with `bait`, that bait is equipped first (if owned).
+-- "Tab" -> HUDController.OpenTab(target). "WelcomePull" -> the free welcome rod pull with its
+-- reveal (HUDController). "Quests" / "Logbook" / "Expedition" -> the Quests pop-up and Group C's
+-- pages (SidebarController handles these three).
+export type ActionKind = "Travel" | "Tab" | "WelcomePull" | "Quests" | "Logbook" | "Expedition"
 export type Action = {
 	kind: ActionKind,
 	target: string,
 	label: string,
+	bait: string?,
 }
 
 -- World target for the waypoint beam: a fishing spot, the player's own pond,
 -- or the vendor whose prompt opens HUD panel `Vendor:<OpenPanel>`.
-export type TargetKind = "FreshwaterSpot" | "FishingSpot" | "OwnPond" | "VendorBackpack" | "VendorShop"
+export type TargetKind =
+	"FreshwaterSpot"
+	| "SaltwaterSpot"
+	| "FishingSpot"
+	| "OwnPond"
+	| "VendorBackpack"
+	| "VendorShop"
 
 export type GuideStepInfo = {
 	index: number,
@@ -47,7 +62,7 @@ export type GuideStepInfo = {
 	hint: string,
 }
 
-export type GoalHorizon = "Medium" | "Long"
+export type GoalHorizon = "Short" | "Medium" | "Long"
 export type Goal = {
 	id: string,
 	horizon: GoalHorizon,
@@ -88,15 +103,17 @@ local GUIDE_STEPS: { [string]: StepSpec } = {
 		target = "VendorBackpack",
 		hint = "Sell a spare catch from your Backpack for quick Gold.",
 	},
-	FirstWish = {
-		action = { kind = "Tab", target = "Shop", label = "SHRINE" },
-		target = "VendorShop",
-		hint = "Try a rod pull at the Shrine. Better rods bring better luck!",
+	-- F2: teaches bait-for-the-water before a refused cast does (audit UX-10). Step 5 paid the
+	-- Krill Paste; the one-tap equips it and travels.
+	FirstAbyss = {
+		action = { kind = "Travel", target = "Saltwater", label = "GO TO ABYSS", bait = "KrillPaste" },
+		target = "SaltwaterSpot",
+		hint = "Saltwater fish want saltwater bait. Tap GO TO ABYSS and I'll hook on your Krill Paste.",
 	},
 	ExpandPond = {
 		action = { kind = "Tab", target = "Pond", label = "MY POND" },
 		target = "OwnPond",
-		hint = "Unlock a new pond slot in My Pond for more income.",
+		hint = `Unlock a new pond slot in My Pond. Then your free {Glossary.WelcomePull} is waiting!`,
 	},
 }
 
@@ -287,17 +304,17 @@ local function mediumGoal(snapshot: Snapshot, gold: number, rate: number): Goal?
 		)
 	end
 
-	if not ownsEveryRod(snapshot) then
+	-- While the welcome pull is waiting, the short goal offers it (shortGoals).
+	if not ownsEveryRod(snapshot) and not Rods.IsWelcomePull(snapshot.rodPullsBought or 0, 1) then
 		local pullCost = GoalTracker.LookupPrice("RodPull", { rodPullsMade = rodPullsMade(snapshot) })
 		if pullCost then
 			return goldGoal(
 				"RodPull",
-				-- A player's first Gold pull is the free welcome pull (Rods.IsWelcomePull).
-				if pullCost == 0 then "Free welcome rod pull" else "Rod pull",
+				"Rod pull",
 				pullCost,
 				gold,
 				rate,
-				{ kind = "Tab", target = "Shop", label = "SHRINE" }
+				{ kind = "Tab", target = "Shop", label = "SHOP" }
 			)
 		end
 	end
@@ -412,6 +429,116 @@ local function longGoal(snapshot: Snapshot): Goal?
 	}
 end
 
+-- Short goals (F2) ---------------------------------------------------------------------
+
+-- Group C's configs (Config/Logbook, Config/Expeditions) export pure next-goal helpers. They
+-- land on another branch, so they are looked up by name and every call is guarded: a missing
+-- module, a missing function or an error just means "no goal from it".
+type Helper = (Snapshot) -> any
+local helperCache: { [string]: Helper | false } = {}
+local function optionalHelper(moduleName: string, functionName: string): Helper?
+	local key = `{moduleName}.{functionName}`
+	local cached = helperCache[key]
+	if cached == false then
+		return nil
+	elseif cached ~= nil then
+		return cached :: Helper
+	end
+	local found: Helper? = nil
+	local module = Shared.Config:FindFirstChild(moduleName)
+	if module and module:IsA("ModuleScript") then
+		local ok, loaded = pcall(require, module)
+		if ok and type(loaded) == "table" and type((loaded :: any)[functionName]) == "function" then
+			found = (loaded :: any)[functionName]
+		end
+	end
+	helperCache[key] = found or false
+	return found
+end
+
+-- A goal from a Group C helper: it may return nil or { title, detail?, progress? (0..1) }.
+local function helperGoal(id: string, helper: Helper?, snapshot: Snapshot, action: Action): Goal?
+	if not helper then
+		return nil
+	end
+	local ok, result = pcall(helper, snapshot)
+	if not ok or type(result) ~= "table" or type(result.title) ~= "string" or result.title == "" then
+		return nil
+	end
+	return {
+		id = id,
+		horizon = "Short",
+		title = result.title,
+		detail = if type(result.detail) == "string" then result.detail else "",
+		progress = if type(result.progress) == "number" then math.clamp(result.progress, 0, 1) else 0,
+		action = action,
+	}
+end
+
+-- Reachable within minutes: the welcome pull, the next Logbook / Expedition goal, today's quests.
+local function shortGoals(snapshot: Snapshot): { Goal }
+	local goals: { Goal } = {}
+	if Rods.IsWelcomePull(snapshot.rodPullsBought or 0, 1) then
+		table.insert(goals, {
+			id = "WelcomePull",
+			horizon = "Short",
+			title = `Your free {Glossary.WelcomePull}`,
+			detail = `{Rods.WelcomeMinRarity()} or better, on the house`,
+			progress = 1,
+			action = { kind = "WelcomePull", target = "", label = "PULL!" },
+		})
+	end
+	local logbook = helperGoal(
+		"Logbook",
+		optionalHelper("Logbook", "NextGoal"),
+		snapshot,
+		{ kind = "Logbook", target = "", label = "LOGBOOK" }
+	)
+	if logbook then
+		table.insert(goals, logbook)
+	end
+	local expedition = helperGoal(
+		"Expedition",
+		optionalHelper("Expeditions", "NextStep"),
+		snapshot,
+		{ kind = "Expedition", target = "", label = "GO" }
+	)
+	if expedition then
+		table.insert(goals, expedition)
+	end
+	local done, total = 0, 0
+	for _, quest in snapshot.quests do
+		if quest.kind == "Daily" then
+			total += 1
+			if quest.done then
+				done += 1
+			end
+		end
+	end
+	if total > 0 and done < total then
+		table.insert(goals, {
+			id = "Dailies",
+			horizon = "Short",
+			title = `Today's quests ({done}/{total})`,
+			detail = "Quick Gold and bait, new ones every day",
+			progress = done / total,
+			action = { kind = "Quests", target = "", label = "QUESTS" },
+		})
+	end
+	return goals
+end
+
+-- Ready-to-buy goals first, then the short ones (in the order shortGoals lists them), then the
+-- rest by how close they are.
+local function goalRank(goal: Goal): number
+	if goal.horizon ~= "Short" and goal.progress >= 1 then
+		return 0
+	elseif goal.horizon == "Short" then
+		return 1
+	end
+	return 2
+end
+
 -- Post-guide goals, closest first. Empty while the guide is still running.
 function GoalTracker.Goals(snapshot: Snapshot?, player: Player): { Goal }
 	if not snapshot or not GoalTracker.GuideComplete(snapshot) then
@@ -419,6 +546,11 @@ function GoalTracker.Goals(snapshot: Snapshot?, player: Player): { Goal }
 	end
 	local gold, rate = goldAndRate(player)
 	local goals: { Goal } = {}
+	local shortOrder: { [string]: number } = {}
+	for index, goal in shortGoals(snapshot) do
+		table.insert(goals, goal)
+		shortOrder[goal.id] = index
+	end
 	local medium = mediumGoal(snapshot, gold, rate)
 	if medium then
 		table.insert(goals, medium)
@@ -428,6 +560,13 @@ function GoalTracker.Goals(snapshot: Snapshot?, player: Player): { Goal }
 		table.insert(goals, long)
 	end
 	table.sort(goals, function(a: Goal, b: Goal): boolean
+		local rankA, rankB = goalRank(a), goalRank(b)
+		if rankA ~= rankB then
+			return rankA < rankB
+		end
+		if rankA == 1 then
+			return (shortOrder[a.id] or 0) < (shortOrder[b.id] or 0)
+		end
 		if a.progress == b.progress then
 			return a.horizon == "Medium" and b.horizon ~= "Medium"
 		end

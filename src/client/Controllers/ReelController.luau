@@ -41,6 +41,7 @@ local AudioController = require(script.Parent.AudioController)
 local CameraController = require(script.Parent.CameraController)
 local FishingVisualController = require(script.Parent.FishingVisualController)
 local HUDController = require(script.Parent.HUDController)
+local SocialController = require(script.Parent.SocialController) -- F1: catch-card SHARE
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
@@ -228,6 +229,8 @@ local cardBaseHeight = 0 -- catch card height without the PLACE NOW row (set in 
 local cardPlaceRowHeight = 0 -- extra height the PLACE NOW row adds (set in build)
 local saleLabel: TextLabel
 local keepCaption: TextLabel
+local shareButton: TextButton -- F1: Mythic / Secret / Colossal catches (SocialController.CanShare)
+local shareContext = "catch"
 
 -- Line snap stamp + blocked-cast fix-it prompt refs
 local snapLabel: TextLabel
@@ -584,6 +587,9 @@ local function showCatch(response: { [string]: any })
 	placeButton.Visible = not catchAutoSold
 	card.Size = UDim2.fromOffset(card.Size.X.Offset, cardBaseHeight + (if catchAutoSold then 0 else cardPlaceRowHeight))
 	refreshPlaceButton()
+	-- F1 SHARE: only on the catches worth a capture; one tap per catch, then it hides.
+	shareButton.Visible = not catchAutoSold and SocialController.CanShare(species.rarity, creature.colossal)
+	shareContext = if creature.colossal then "catch_Colossal" else `catch_{species.rarity}`
 	previewGlow.BackgroundColor3 = info.color
 	previewOuterStroke.Color = if creature.colossal then C.Sun else info.color
 	previewStroke.Color = info.color:Lerp(WHITE, 0.45)
@@ -2153,6 +2159,26 @@ local function build()
 	keepButton.Activated:Connect(dismissCatch)
 	sellButton.Activated:Connect(sellCatch)
 	placeButton.Activated:Connect(placeCatch)
+
+	-- F1 SHARE (catch-card Share button, Group A): a square button in the card's left gutter, beside
+	-- the specimen, so the screenshot it takes shows the whole card. Text label, never icon-only.
+	local shareSide = if compact then Kit.Compact.ButtonHeight else 52
+	shareButton = Kit.RoleButton({
+		Name = "Share",
+		Text = "SHARE",
+		TextSize = T.Text.Caption,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.fromScale(0.0925, 0.15),
+		Size = UDim2.fromOffset(shareSide, shareSide),
+		ZIndex = 4,
+		Visible = false,
+		Parent = cardBody,
+	}, "Lagoon", shareSide)
+	shareButton.Activated:Connect(function()
+		if SocialController.ShareCapture(shareContext) then
+			shareButton.Visible = false
+		end
+	end)
 
 	-- "SNAP!" stamp for a lost fish (above the reel meter's spot, clear of the avatar).
 	snapLabel = centeredText(
