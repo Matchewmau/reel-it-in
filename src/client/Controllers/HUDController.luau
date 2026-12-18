@@ -319,6 +319,11 @@ local handbookShown: { [number]: boolean } = {}
 -- centre, and stay under the rare-catch banner (30) and pop-ups (45+). At the default 1 every
 -- toast raised while a panel was open (a refused purchase, the handbook hint) was hidden.
 Const.TOAST_ZINDEX = 20
+Const.TOAST_TOP = 146 -- design px: under the weather chip and its forecast line
+Const.PANEL_DOCK_GAP = 4 -- design px between a phone panel's bottom and the dock's top
+Const.PANEL_COMPACT_HEIGHT = 0.92 -- share of the screen a phone panel may use above the dock
+Const.TOAST_WIDTH_COMPACT = 330 -- design px (420 overlapped the guide card on an iPhone 7)
+Const.TOAST_PANEL_INSET = 4 -- design px above an open panel's bottom edge (over its footer hint)
 
 -- Travel destinations are navigation, so every button is Lagoon; the place is named by a small
 -- swatch on the left (the waters use their Config/Biomes colour, matching the biome pills;
@@ -394,6 +399,7 @@ function HUDController.Toast(text: string, kind: string?)
 			return
 		end
 	end
+	Fn.placeToasts()
 	local toast = Kit.Label({
 		Text = text,
 		Font = Kit.Font,
@@ -419,6 +425,30 @@ function HUDController.Toast(text: string, kind: string?)
 		tween.Completed:Wait()
 		toast:Destroy()
 	end)
+end
+
+-- Toasts sit under the weather chip, which is exactly where an open panel's sign is: with a
+-- panel up they move to the panel's footer strip (a one-line hint) instead of covering its
+-- title and first row (sweep 2026-12-19: "New here? Tap ?..." sat on the Shop sign).
+function Fn.placeToasts()
+	local layout = toastHolder:FindFirstChildOfClass("UIListLayout")
+	local root = if panel then panel.root else nil
+	if currentTab and root and root.Visible and root.AbsoluteSize.Y > 0 then
+		local scale = if hudScale and hudScale.Scale > 0 then hudScale.Scale else 1
+		local bottom = (root.AbsolutePosition.Y + root.AbsoluteSize.Y) / scale
+		local centreX = (root.AbsolutePosition.X + root.AbsoluteSize.X / 2) / scale
+		toastHolder.AnchorPoint = Vector2.new(0.5, 1)
+		toastHolder.Position = UDim2.fromOffset(centreX, bottom - Const.TOAST_PANEL_INSET)
+		if layout then
+			layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+		end
+	else
+		toastHolder.AnchorPoint = Vector2.new(0.5, 0)
+		toastHolder.Position = UDim2.new(0.5, 0, 0, Const.TOAST_TOP)
+		if layout then
+			layout.VerticalAlignment = Enum.VerticalAlignment.Top
+		end
+	end
 end
 
 function Fn.announce(text: string, rarity: string?, userId: number?)
@@ -863,7 +893,8 @@ function Fn.backpackRows(snapshot: Snapshot): ({ Row }, string)
 						end,
 					},
 					{
-						text = if locked then "Locked" else `Sell {goldText(sellValue)}`,
+						-- Compact figure: "Sell 289,630 Gold" clipped to "Sell..." on both layouts.
+						text = if locked then "Locked" else `Sell {Format.Compact(sellValue)}`,
 						icon = if locked then "Lock" else "Sell",
 						color = if locked then Color.Disabled else Color.Sun,
 						disabled = locked,
@@ -1111,9 +1142,10 @@ local function catchOddsButton(): RowButton
 	return { text = "Catch Odds", role = "Lagoon", onClick = openCatchOdds }
 end
 
--- A bait card's text: its own effect, then what its rarity tier adds (Baits.TierPerks and the
--- floor rule), so every perk the cast applies is on the card.
-function Fn.baitPerkText(def: Baits.BaitDef): string
+-- What a bait's rarity tier adds (Baits.TierPerks and the floor rule), so every perk the cast
+-- applies is one tap away: the card shows the bait's own effect and a TIER PERKS button opens
+-- these (the card used to carry both, up to 164 characters, UI declutter 2026-12-19).
+function Fn.baitPerkDetails(def: Baits.BaitDef): ManagementPanel.RowDetails?
 	local parts: { string } = {}
 	if def.minRarity then
 		table.insert(parts, `{def.minRarity}+ only`)
@@ -1128,9 +1160,19 @@ function Fn.baitPerkText(def: Baits.BaitDef): string
 		table.insert(parts, `fish {math.floor(def.fishSlow * 100 + 0.5)}% slower`)
 	end
 	if #parts == 0 then
-		return def.description
+		return nil
 	end
-	return `{def.description}\n{def.rarity} tier: {table.concat(parts, " · ")}`
+	for i, part in parts do
+		parts[i] = string.upper(string.sub(part, 1, 1)) .. string.sub(part, 2)
+	end
+	return {
+		label = "TIER PERKS",
+		title = def.name,
+		sections = {
+			{ lines = { def.description } },
+			{ heading = `{def.rarity} tier perks`, lines = parts },
+		},
+	}
 end
 
 function Fn.baitRows(snapshot: Snapshot): ({ Row }, string)
@@ -1138,7 +1180,7 @@ function Fn.baitRows(snapshot: Snapshot): ({ Row }, string)
 		{
 			title = "Catch Odds",
 			color = Color.Lagoon,
-			subtitle = "Your chance of each rarity and fish on your next cast, with your rod, bait and the weather right now.",
+			subtitle = "Your chances on the next cast, right now.",
 			buttons = { catchOddsButton() },
 		},
 	}
@@ -1155,7 +1197,7 @@ function Fn.baitRows(snapshot: Snapshot): ({ Row }, string)
 				rarity = dealDef.rarity,
 				pills = {
 					biomePillFor(dealDef.biome),
-					{ text = `{stock.discountPct}% OFF`, color = Color.Kelp },
+					-- (No "% OFF" pill: the ribbon already says it.)
 					{
 						text = `Stock {stock.remaining}/{stock.maxBundles}`,
 						color = if soldOut then Color.Coral else Color.Lagoon,
@@ -1167,7 +1209,7 @@ function Fn.baitRows(snapshot: Snapshot): ({ Row }, string)
 				preview = { kind = "Bait", id = dealDef.id },
 				spinPreview = true,
 				color = Color.Sun, -- the Merchant deal wears a Sun ribbon (a Gold deal)
-				subtitle = `Was {goldText(stock.originalPrice)} → Now {goldText(stock.price)} · Resets in {Format.Duration(
+				subtitle = `Now {goldText(stock.price)} (was {Format.Number(stock.originalPrice)}) · New deal in {Format.Duration(
 					remainingSecs
 				)}\n{dealDef.description}`,
 				buttons = {
@@ -1257,7 +1299,8 @@ function Fn.baitRows(snapshot: Snapshot): ({ Row }, string)
 			countBadgeColor = if hasBait then Color.KelpDark else Color.CoralDark,
 			preview = { kind = "Bait", id = baitId },
 			color = Rarities.Get(def.rarity).color,
-			subtitle = Fn.baitPerkText(def),
+			subtitle = def.description,
+			details = Fn.baitPerkDetails(def),
 			buttons = buttons,
 		})
 	end
@@ -1332,7 +1375,7 @@ function Fn.travelRows(_snapshot: Snapshot): ({ Row }, string)
 			title = `{pond.ownerName}'s Pond`,
 			landmark = "Pond",
 			color = Color.Brass,
-			subtitle = `Pond {plot} · {Format.Rate(pond.total)} · feed it once every 10 minutes for +15% Luck each`,
+			subtitle = `Pond {plot} · {Format.Rate(pond.total)} · Feed it: +15% Luck`,
 			buttons = {
 				{
 					text = "Visit",
@@ -1344,7 +1387,7 @@ function Fn.travelRows(_snapshot: Snapshot): ({ Row }, string)
 			},
 		})
 	end
-	return rows, `Travel has a {Travel.Cooldown} second cooldown. Reel in your line before travelling.`
+	return rows, `Reel in your line first. {Travel.Cooldown} s between trips.`
 end
 
 function Fn.pondRows(snapshot: Snapshot): ({ Row }, string)
@@ -1371,7 +1414,7 @@ function Fn.pondRows(snapshot: Snapshot): ({ Row }, string)
 			quality = `Total Income: {Format.Rate(snapshot.incomeTotal)}`,
 			landmark = "Pond",
 			color = Color.Brass,
-			subtitle = `Unlocked Slots: {snapshot.maxSlots}/{slotCap} • Active Fish: {slottedCount}/{snapshot.maxSlots} • {uniqueCount} unique species`,
+			subtitle = `Fish {slottedCount}/{snapshot.maxSlots} · Slots {snapshot.maxSlots}/{slotCap} · {uniqueCount} species`,
 			buttons = {
 				{
 					text = "★ EQUIP BEST",
@@ -1445,7 +1488,7 @@ function Fn.pondRows(snapshot: Snapshot): ({ Row }, string)
 				title = `Slot {slot} • Empty`,
 				quality = "Open slot",
 				color = Color.Mist,
-				subtitle = "Empty water slot — place a fish from your Backpack to earn passive Gold/s.",
+				subtitle = "Place a fish here to earn Gold/s.",
 				buttons = {
 					{
 						text = "+ Place a Fish",
@@ -1466,7 +1509,7 @@ function Fn.pondRows(snapshot: Snapshot): ({ Row }, string)
 			title = `Slot {nextSlot} • LOCKED`,
 			quality = "Gold upgrade",
 			color = Color.Sun,
-			subtitle = `Expand your pond capacity ({snapshot.slotsUnlocked}/{PondConfig.MaxGoldSlots} Gold slots unlocked).`,
+			subtitle = `{snapshot.slotsUnlocked}/{PondConfig.MaxGoldSlots} Gold slots unlocked.`,
 			buttons = {
 				{
 					text = `Unlock ({Format.Number(nextCost)} Gold)`,
@@ -1486,7 +1529,7 @@ function Fn.pondRows(snapshot: Snapshot): ({ Row }, string)
 		title = "More pond slots",
 		quality = "Robux store",
 		color = Color.RobuxText, -- paid items wear the Robux colour, never Sun
-		subtitle = "Pond passes (+2 permanent slots each) and the Master Aquarium's Gold Aura are in the Robux Store.",
+		subtitle = "Pond passes: +2 slots each. In the Robux Store.",
 		buttons = {
 			{
 				text = "Open Robux Store",
@@ -1498,8 +1541,7 @@ function Fn.pondRows(snapshot: Snapshot): ({ Row }, string)
 		},
 	})
 
-	return rows,
-		`Total Income: {Format.Rate(snapshot.incomeTotal)} • {uniqueCount} unique species • Epic+ fish project pond auras`
+	return rows, `{uniqueCount} species in your pond · Epic+ fish glow` -- income is on the card's pill
 end
 
 function Fn.shopRows(snapshot: Snapshot): ({ Row }, string)
@@ -1526,7 +1568,7 @@ function Fn.shopRows(snapshot: Snapshot): ({ Row }, string)
 			color = Color.Lagoon,
 			-- Odds and pity live only in the pop-up behind the worded "Odds & Pity" button
 			-- (Roblox paid-random-items policy allows a labelled pop-up shown before purchase).
-			subtitle = "Win a random rod. Every outcome, its chance and your pity are under Odds & Pity.",
+			subtitle = `A random rod per pull. Epic+ guaranteed within {Rods.Gacha.PityThreshold}.`,
 			buttons = {
 				{
 					text = "Odds & Pity",
@@ -1597,9 +1639,7 @@ function Fn.shopRows(snapshot: Snapshot): ({ Row }, string)
 						color = if left > 0 then Color.Lagoon else Color.Coral,
 					},
 				},
-				subtitle = `Random bait of every rarity, up to Starlight Roe. {crate.PityMinRarity}+ bait guaranteed within {crate.PityThreshold} crates. Restocks in {Format.Duration(
-					math.max(0, restockIn)
-				)}.`,
+				subtitle = `Random bait, up to Starlight Roe. Restocks in {Format.Duration(math.max(0, restockIn))}.`,
 				buttons = {
 					{
 						text = "Odds & Pity",
@@ -1757,20 +1797,19 @@ function Fn.indexRows(snapshot: Snapshot): ({ Row }, string)
 	local rows: { Row } = {
 		{
 			title = Glossary.FishIndex, -- was "Angler's Fish Index"
-			quality = `{discoveredCount}/{totalSpecies} DISCOVERED`,
-			pills = if luckPct > 0
-				then { { text = `+{luckPct}% PERMANENT LUCK`, color = Color.Kelp } }
-				else { { text = "CATCH NEW SPECIES FOR LUCK", color = Color.Brass } },
+			-- One count (the bar) and one line: the count used to appear four times here (quality
+			-- tag, pill, bar label, footer) plus a two-line paragraph (UI declutter 2026-12-19).
+			pills = if luckPct > 0 then { { text = `+{luckPct}% LUCK`, color = Color.Kelp } } else nil,
 			progress = {
 				current = discoveredCount,
 				max = totalSpecies,
-				label = `{discoveredCount} / {totalSpecies} Species Discovered · +{luckPct}% Permanent Luck`,
+				label = `{discoveredCount} / {totalSpecies} species`,
 				color = if discoveredCount >= totalSpecies then Color.Brass else Color.Kelp,
 			},
 			color = Color.Brass,
 			subtitle = if secretTotal > 0
-				then `Discover all {totalSpecies} species to claim Gold milestones and permanent Luck bonuses! Secret fish are extra: {secretCount}/{secretTotal} found.`
-				else `Discover all {totalSpecies} species to claim Gold milestones and permanent Luck bonuses!`,
+				then `Milestones pay Gold and permanent Luck. Secret fish: {secretCount}/{secretTotal}.`
+				else "Milestones pay Gold and permanent Luck.",
 			buttons = { catchOddsButton() },
 		},
 	}
@@ -1829,9 +1868,7 @@ function Fn.indexRows(snapshot: Snapshot): ({ Row }, string)
 		-- card says so and wears a SECRET mark instead of reading like a roster goal.
 		local msDef = IndexRewards.Get(msId)
 		local secretMilestone = ms.secret == true or (msDef ~= nil and msDef.secret == true)
-		local secretNote = if secretMilestone
-			then "\nSecrets are a bonus: they don't count toward the other milestones or the capstone."
-			else ""
+		local secretNote = if secretMilestone then "\nSecrets don't count toward other milestones." else ""
 
 		local buttons: { RowButton }? = nil
 		if ready and msId ~= "" then
@@ -1854,10 +1891,7 @@ function Fn.indexRows(snapshot: Snapshot): ({ Row }, string)
 
 		table.insert(rows, {
 			title = msTitle,
-			quality = if claimed
-				then "CLAIMED ✓"
-				elseif ready then "READY TO CLAIM!"
-				else `{math.min(progress, goal)}/{goal}`,
+			quality = if claimed then "CLAIMED ✓" elseif ready then "READY TO CLAIM!" else nil, -- the progress bar already shows the count
 			highlight = if ready
 				then "★ READY!"
 				elseif capstone and not claimed then "CAPSTONE"
@@ -2023,7 +2057,7 @@ function Fn.indexRows(snapshot: Snapshot): ({ Row }, string)
 		end
 	end
 
-	return rows, `{discoveredCount}/{totalSpecies} species discovered · Complete milestones for permanent Luck!`
+	return rows, `{discoveredCount}/{totalSpecies} discovered`
 end
 
 -- Phase 3.1: the Tide Reset page builds its rows in UI/TidePage.
@@ -3626,8 +3660,9 @@ local function build()
 		BackgroundTransparency = 1,
 		ZIndex = Const.TOAST_ZINDEX,
 		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 146),
-		Size = UDim2.fromOffset(420, 300),
+		Position = UDim2.new(0.5, 0, 0, Const.TOAST_TOP),
+		-- Phones: narrow enough to stay between the left quest column and the right stack.
+		Size = UDim2.fromOffset(if compact then Const.TOAST_WIDTH_COMPACT else 420, 300),
 		Parent = gui,
 	})
 	local toastLayout = Kit.List(toastHolder, Enum.FillDirection.Vertical, 6)
@@ -4230,6 +4265,14 @@ local function build()
 
 	-- Centre: management panel + Guide & Settings modals.
 	panel = ManagementPanel.Create(gui, HUDController.ClosePanel)
+	if compact then
+		-- Phones: the panel stops just above the dock, so the dock (the one way to switch tabs)
+		-- stays visible and tappable while a panel is open. Centred at 84% height it covered the
+		-- dock's icons on an iPhone 7 (sweep 2026-12-19) and a tab tap hit the panel instead.
+		panel.root.AnchorPoint = Vector2.new(0.5, 1)
+		panel.root.Position = UDim2.new(0.5, 0, 1, -(menuTopFromBottom + Const.PANEL_DOCK_GAP))
+		panel.root.Size = UDim2.new(0.92, -8, Const.PANEL_COMPACT_HEIGHT, -(menuTopFromBottom + Const.PANEL_DOCK_GAP))
+	end
 	ManagementPanel.SetBackpackHandlers(panel, {
 		onSortChanged = function(nextSort: SortMode)
 			backpackSort = nextSort

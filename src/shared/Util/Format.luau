@@ -32,6 +32,16 @@ function Format.Number(n: number): string
 	return string.format("%.2f%s", value, SUFFIXES[index])
 end
 
+-- For narrow buttons: 950 -> "950", 289630 -> "290K", 1250000 -> "1.25M" (exact figures stay on the card).
+function Format.Compact(n: number): string
+	if n < 10_000 then
+		return withCommas(n)
+	elseif n < 999_500 then
+		return `{math.floor(n / 1000 + 0.5)}K`
+	end
+	return (string.gsub(Format.Number(math.max(n, 1_000_000)), "%.00(%a)$", "%1"))
+end
+
 function Format.Rate(goldPerSec: number): string
 	if goldPerSec < 10 then
 		return string.format("+%.1f/s", goldPerSec)
@@ -64,15 +74,22 @@ function Format.Percent(fraction: number): string
 	return string.format("%.1f%%", pct)
 end
 
--- Odds disclosure (paid-random-items policy): a percentage rounded to four decimal
--- places below its first non-zero digit, trailing zeros trimmed.
--- 45 -> "45%", 8.29146 -> "8.2915%", 0.3 -> "0.3%", 0.0375 -> "0.0375%".
+-- Odds disclosure (paid-random-items policy): readable at a glance, so three significant
+-- figures with at most two decimals, trailing zeros trimmed; a chance under 0.005% keeps one
+-- significant figure so it never reads as 0. Every sheet carries the "rounded figures may not
+-- add up to 100%" note, and rare tiers add "1 in N" (UI/CatchOdds).
+-- 45 -> "45%", 52.38 -> "52.4%", 4.9076 -> "4.91%", 0.29445 -> "0.29%", 0.0196 -> "0.02%",
+-- 0.0021 -> "0.002%". (Was four decimals below the first digit: "0.29445%" crowded the pill.)
 function Format.Odds(pct: number): string
-	if pct <= 0 then
+	if pct ~= pct or pct <= 0 then
 		return "0%"
 	end
-	local firstDigit = math.floor(math.log10(pct))
-	local decimals = math.clamp(4 - firstDigit, 0, 10)
+	local decimals
+	if pct < 0.005 then
+		decimals = math.clamp(-math.floor(math.log10(pct)), 3, 10)
+	else
+		decimals = math.clamp(2 - math.floor(math.log10(pct)), 0, 2)
+	end
 	local text = string.format("%." .. tostring(decimals) .. "f", pct)
 	if string.find(text, ".", 1, true) then
 		text = string.gsub(text, "0+$", "")

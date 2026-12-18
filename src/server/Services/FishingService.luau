@@ -566,7 +566,15 @@ local function handleCast(player: Player): { [string]: any }
 	local waterAllowed, waterMessage = challengeGate(player, "Biome", biome)
 	if not waterAllowed then
 		GameEvents.Fire(player, "CastBlocked", 1, { reason = "ChallengeRule" })
-		return castFail("ChallengeRule", waterMessage or CHALLENGE_DEFAULT_MESSAGE, { biome = biome })
+		-- One Water: the rule's water is a Travel id (Freshwater / Saltwater / Thermal), so the
+		-- client offers the same one-tap "Go fish" as a NoZone refusal.
+		local rule = Prestige.ActiveChallenge(profile.challenge)
+		local water: string? = if rule then rule.water else nil
+		return castFail(
+			"ChallengeRule",
+			waterMessage or CHALLENGE_DEFAULT_MESSAGE,
+			{ biome = biome, suggestedTravel = water }
+		)
 	end
 
 	-- Loadout

@@ -735,7 +735,10 @@ function Prestige.ChallengeAllows(rule: ChallengeRuleDef?, kind: string, id: str
 		if id == rule.water then
 			return true, nil
 		end
-		return false, `{rule.name} Challenge Tide: this run fishes only one water.`
+		-- Name the water and its bait (the rule's own description: "Fish only in the Ember
+		-- Grotto, with Vent Shrimp or a bare hook."), so the refusal says where to go. The cast
+		-- refusal adds suggestedTravel = rule.water for the one-tap "Go fish" fix.
+		return false, `Challenge Tide: {rule.description}`
 	end
 	return true, nil
 end

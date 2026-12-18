@@ -178,6 +178,7 @@ function WelcomeBack.Create(parentGui: ScreenGui, actions: Actions): Handle
 		local item = Kit.RoleButton({
 			Name = name,
 			Text = text,
+			TextSize = T.Text.Button, -- was the Kit.Button default (14): small on a 44 px button
 			Size = UDim2.new(1, 0, 0, buttonHeight),
 			LayoutOrder = order,
 			ZIndex = MODAL_ZINDEX + 3,
@@ -192,6 +193,7 @@ function WelcomeBack.Create(parentGui: ScreenGui, actions: Actions): Handle
 	local function openWelcome(info: WelcomeInfo, snapshot: Snapshot?)
 		clear()
 		order = 0
+		modal.SetScrimCloses(true)
 		modal.SetTitle("WELCOME BACK")
 		line(`You were away {Format.Duration(info.awaySeconds)}.`, C.Mist)
 		local offline = info.offlineGold
@@ -222,8 +224,11 @@ function WelcomeBack.Create(parentGui: ScreenGui, actions: Actions): Handle
 	local function openFinale()
 		clear()
 		order = 0
+		-- The free pull must never be lost to a mis-tap: only the X (or Escape / ButtonB)
+		-- closes this card, and the pull stays in the Rod Shrine either way.
+		modal.SetScrimCloses(false)
 		modal.SetTitle("LEARN THE ROPES: DONE!")
-		line("You know the whole loop: catch, place, sell, match your bait, grow.", C.Foam)
+		line("You know the loop: catch, place, sell, grow.", C.Foam)
 		line(
 			`Here's your free {Glossary.WelcomePull}: {Rods.WelcomeMinRarity()} or better.`,
 			C.Sun,

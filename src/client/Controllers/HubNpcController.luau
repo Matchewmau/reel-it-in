@@ -19,6 +19,7 @@
 -- hierarchy (all added prompts, billboards and Captain Reed live in
 -- Workspace.HubNpcVisuals).
 
+local GuiService = game:GetService("GuiService")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -55,6 +56,7 @@ type NpcEntry = {
 	tipIndex: number,
 	tips: { string },
 	speechGui: BillboardGui,
+	titleGui: BillboardGui, -- the name card under the bubble (also kept off the top chips)
 	speechFrame: Frame,
 	speechLabel: TextLabel,
 	speechStroke: UIStroke,
@@ -611,7 +613,7 @@ local function buildNpcEntry(
 	local promptAnchor =
 		createPromptAnchor(origin.Position + Vector3.new(0, 0.35, 0), title, actionText, promptDistance, onTriggered)
 	local headClearance = math.max(topY - origin.Position.Y, 3.2)
-	createTitleBillboard(promptAnchor, title, subtitle, accent, headClearance + 1.15)
+	local titleGui = createTitleBillboard(promptAnchor, title, subtitle, accent, headClearance + 1.15)
 	local speechGui, speechFrame, speechLabel, speechStroke =
 		createSpeechBillboard(promptAnchor, accent, headClearance + 3.45)
 
@@ -628,6 +630,7 @@ local function buildNpcEntry(
 		tipIndex = 0,
 		tips = tips,
 		speechGui = speechGui,
+		titleGui = titleGui,
 		speechFrame = speechFrame,
 		speechLabel = speechLabel,
 		speechStroke = speechStroke,
@@ -1008,6 +1011,75 @@ local function refreshBinding()
 	end
 end
 
+-- Top-centre HUD chips ------------------------------------------------------------------
+-- The speech bubble is a world BillboardGui, so the HUD draws over it: when the camera puts it
+-- where the weather chip, its forecast line or the live-event chip sit, the bubble fades out
+-- instead of showing half-hidden behind them (playtest 2026-12-19: Wren's bubble sat partly
+-- behind the weather chip). The chip area is re-read a few times a second, not every frame.
+
+local CHIP_NAMES = { "WeatherHolder", "WeatherForecast", "LiveEventChip" }
+local CHIP_REFRESH_SECONDS = 0.25
+local CHIP_MARGIN = 10 -- px of clear space kept around the chips
+local SPEECH_SIZE_STUDS = Vector2.new(7.4, 2.2 * 0.86) -- the visible bubble (createSpeechBillboard)
+local TITLE_SIZE_STUDS = Vector2.new(6.4, 2.05) -- the name card (createTitleBillboard)
+
+local chipRects: { Rect } = {}
+local chipCache: { [string]: GuiObject? } = {}
+local chipRectsAt = -math.huge
+
+local function refreshChipRects(now: number)
+	if now - chipRectsAt < CHIP_REFRESH_SECONDS then
+		return
+	end
+	chipRectsAt = now
+	table.clear(chipRects)
+	local playerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not playerGui then
+		return
+	end
+	local inset = GuiService:GetGuiInset()
+	for _, name in CHIP_NAMES do
+		local chip = chipCache[name]
+		if not chip or not chip:IsDescendantOf(playerGui) then
+			local found = playerGui:FindFirstChild(name, true)
+			chip = if found and found:IsA("GuiObject") then found else nil
+			chipCache[name] = chip
+		end
+		if chip and chip.Visible and chip.AbsoluteSize.X > 0 then
+			-- HUD ScreenGuis keep the top-bar inset (Kit.ScreenGui), viewport points do not.
+			local topLeft = chip.AbsolutePosition + inset - Vector2.new(CHIP_MARGIN, CHIP_MARGIN)
+			local size = chip.AbsoluteSize + Vector2.new(CHIP_MARGIN * 2, CHIP_MARGIN * 2)
+			table.insert(chipRects, Rect.new(topLeft, topLeft + size))
+		end
+	end
+end
+
+-- Would this billboard (bubble or name card) land on a top-centre chip from where the camera is?
+local function billboardHitsChips(gui: BillboardGui, sizeStuds: Vector2, camera: Camera): boolean
+	if #chipRects == 0 then
+		return false
+	end
+	local adornee = gui.Adornee
+	if not (adornee and adornee:IsA("BasePart")) then
+		return false
+	end
+	local centre = adornee.Position + gui.StudsOffsetWorldSpace
+	local point, onScreen = camera:WorldToViewportPoint(centre)
+	if not onScreen or point.Z <= 0 then
+		return false
+	end
+	local pixelsPerStud = camera.ViewportSize.Y / (2 * point.Z * math.tan(math.rad(camera.FieldOfView) / 2))
+	local half = sizeStuds * pixelsPerStud / 2
+	local minX, maxX = point.X - half.X, point.X + half.X
+	local minY, maxY = point.Y - half.Y, point.Y + half.Y
+	for _, rect in chipRects do
+		if minX < rect.Max.X and maxX > rect.Min.X and minY < rect.Max.Y and maxY > rect.Min.Y then
+			return true
+		end
+	end
+	return false
+end
+
 -- Animation loop ------------------------------------------------------------------------
 
 local function updateNpc(entry: NpcEntry, dt: number, now: number, playerPos: Vector3?)
@@ -1059,6 +1131,18 @@ local function updateNpc(entry: NpcEntry, dt: number, now: number, playerPos: Ve
 	-- Phones: Wren's bubble repeats the hint the sidebar's next-step card already shows, and
 	-- at spawn framing it lands on the weather banner, so only her name tag shows there.
 	local bubbleAllowed = not (entry == pondGuideEntry and Kit.IsCompact())
+	local camera = Workspace.CurrentCamera
+	if camera and entry.titleGui.Parent ~= nil then
+		-- The name card shows whenever it is in range; hide it while it sits under a chip.
+		refreshChipRects(now)
+		entry.titleGui.Enabled = not billboardHitsChips(entry.titleGui, TITLE_SIZE_STUDS, camera)
+	end
+	if nearPlayer and bubbleAllowed and camera then
+		refreshChipRects(now)
+		if billboardHitsChips(entry.speechGui, SPEECH_SIZE_STUDS, camera) then
+			bubbleAllowed = false
+		end
+	end
 	local targetAlpha = if nearPlayer and bubbleAllowed then 1 else 0
 	if math.abs(entry.speechAlpha - targetAlpha) > 0.005 then
 		entry.speechAlpha += (targetAlpha - entry.speechAlpha) * (1 - math.exp(-step * SPEECH_FADE_SPEED))

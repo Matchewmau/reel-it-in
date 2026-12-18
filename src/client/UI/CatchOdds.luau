@@ -115,13 +115,13 @@ local function secretPity(biome: Types.Biome?): (PityInfo?, { string })
 	if not status.owned then
 		return nil,
 			{
-				`Secret Compass: finish the {chain.name} and every Secret here is guaranteed within {status.threshold} casts.`,
+				`Finish the {chain.name} and every Secret here is guaranteed within {status.threshold} casts.`,
 			}
 	end
 	local notes = {
 		if status.ready
-			then "Secret Compass: your next cast here is a guaranteed Secret bite (100% Secret)."
-			else `Secret Compass: a Secret is guaranteed by cast {status.threshold} here without one ({status.casts} counted). Landing a Secret resets it; a lost Secret keeps the count.`,
+			then "Your next cast here is a guaranteed Secret bite."
+			else `A Secret is guaranteed within {status.threshold} casts here ({status.casts} so far). Landing one resets it; losing one keeps the count.`,
 	}
 	return {
 		current = status.casts,
@@ -188,28 +188,37 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 	table.insert(lines, { label = "Base (no rod, bait, weather or event bonus)" })
 	allAddUp = addsUp(addTierLines(lines, baseOdds)) and allAddUp
 
-	local notes: { string } = {
-		"Weather, bait, your rod and live events change these numbers. This sheet updates while it is open.",
-	}
-	if type(data.modifiers) == "table" then
-		for _, modifier in data.modifiers do
-			if type(modifier) == "table" and type(modifier.label) == "string" and type(modifier.value) == "string" then
-				table.insert(notes, `{modifier.label}: {modifier.value}`)
-			end
-		end
-	end
-	table.insert(
-		notes,
-		`Within a tier, a fish you have not caught yet is {undiscoveredWeight}x as likely as one you have. Uncaught fish show as ???.`
-	)
-	table.insert(notes, "Mutations are rolled separately and are not included here.")
+	-- At a glance: the figures (and the rounding note the policy wants beside them). What
+	-- changes them and how the fish split works sit behind the sheet's DETAILS button.
+	local notes: { string } = {}
 	if not allAddUp then
 		table.insert(notes, ROUNDING_NOTE)
 	end
+	local boosts: { string } = {}
+	if type(data.modifiers) == "table" then
+		for _, modifier in data.modifiers do
+			if type(modifier) == "table" and type(modifier.label) == "string" and type(modifier.value) == "string" then
+				table.insert(boosts, `{modifier.label}: {modifier.value}`)
+			end
+		end
+	end
+	table.insert(boosts, "Weather, bait, your rod and live events change these numbers. This sheet updates while open.")
+	local details: { Kit.DetailsSection } = {
+		{ heading = "What changes your odds", lines = boosts },
+		{
+			heading = "Which fish",
+			lines = {
+				`Within a tier, a fish you haven't caught yet is {undiscoveredWeight}x as likely. Uncaught fish show as ???.`,
+				"Mutations roll separately and aren't included here.",
+			},
+		},
+	}
 
 	local biome: Types.Biome? = Biomes.FromValue(data.biome)
 	local pity, pityNotes = secretPity(biome)
-	table.move(pityNotes, 1, #pityNotes, #notes + 1, notes)
+	if #pityNotes > 0 then
+		table.insert(details, 1, { heading = "Secret Compass", lines = pityNotes })
+	end
 	local water = if biome then Biomes.Get(biome).place else "this water"
 	local baitId = if type(data.baitId) == "string" then data.baitId else ""
 	local baitDef = Baits.Get(baitId)
@@ -220,6 +229,8 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 		lines = lines,
 		notes = notes,
 		pity = pity,
+		details = details,
+		detailsLabel = "WHAT CHANGES THESE",
 	}
 end
 

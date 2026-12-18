@@ -1230,12 +1230,21 @@ local function showCastBlocked(response: { [string]: any })
 		showCastHelp(message, label, function()
 			equipAndCast(if def then baitId else "")
 		end)
-	elseif reason == "NoZone" then
+	elseif reason == "NoZone" or (reason == "ChallengeRule" and type(response.suggestedTravel) == "string") then
+		-- NoZone, and a One Water Challenge Tide cast in the wrong water: both name a water.
 		local destination = if type(response.suggestedTravel) == "string"
 			then response.suggestedTravel
 			else "Freshwater"
-		showCastHelp(message, "Go fish", function()
+		-- Name the water on the button when the refusal is a Challenge Tide rule (required inline:
+		-- this file is at the top-level local limit).
+		local place = if reason == "ChallengeRule" then require(Shared.Config.Travel).Get(destination) else nil
+		showCastHelp(message, if place then `Go to {place.name}` else "Go fish", function()
 			travelTo(destination)
+		end)
+	elseif reason == "ChallengeRule" and response.suggestedBait == "" then
+		-- A Challenge Tide refused the equipped bait: one tap casts with a bare hook.
+		showCastHelp(message, "Fish with bare hook", function()
+			equipAndCast("")
 		end)
 	elseif reason == "BackpackFull" then
 		showCastHelp(message, "Open Backpack", function()

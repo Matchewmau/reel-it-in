@@ -810,7 +810,8 @@ function Kit.Badge(parent: GuiObject, text: string?): TextLabel
 		BackgroundColor3 = C.Coral,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(1, -4, 0, 4),
-		Size = UDim2.fromOffset(20, 20),
+		-- Tall enough for the Caption line (20 clipped "NEW" at Caption 14 / 16, sweep 2026-12-19).
+		Size = UDim2.fromOffset(20, math.max(20, Tokens.Text.Caption + 6)),
 		AutomaticSize = Enum.AutomaticSize.X,
 		ZIndex = parent.ZIndex + 3,
 		Parent = parent,
@@ -1075,6 +1076,280 @@ function Kit.RarityFrame(frame: GuiObject, rarity: Rarity, options: RarityFrameO
 		pips.AnchorPoint = Vector2.new(0, 1)
 		pips.Position = UDim2.new(0, 6, 1, -5)
 	end
+end
+
+-- Details: the one "more about this" pattern --------------------------------------------
+-- A panel shows what reads at a glance (the numbers, one short line); the rules, long-run
+-- rates and fine print sit one tap away behind a DETAILS button that opens a sheet over the
+-- same panel. The sheet never closes the panel under it, has a drawn close (X) and a GOT IT
+-- button, and blocks taps to the panel while open. Rule-required disclosures (odds, pity,
+-- prices) stay on the purchase screen; only their explanations move here.
+-- Owner, 2026-12-19: "panels are overcrowded with words" (research_notes/Build/ui_declutter.md).
+
+local DETAILS_BUTTON_HEIGHT = 30 -- desktop; phones use Kit.Compact.ButtonHeight (46)
+local DETAILS_SHEET_MAX = Vector2.new(440, 460)
+local DETAILS_Z = 300 -- above everything a panel or modal draws (their contents sit under 100)
+
+export type DetailsSection = {
+	heading: string?, -- a small Brass caption over the lines
+	lines: { string },
+}
+
+export type DetailsSheet = {
+	-- `sections` may also be a plain list of lines (one section without a heading).
+	Open: (title: string, sections: { DetailsSection }) -> (),
+	Close: () -> (),
+	IsOpen: () -> boolean,
+	Overlay: Frame,
+}
+
+-- The DETAILS button: a small Lagoon lip button with a round "i" mark and a label. Callers
+-- position it (props) and connect Activated to sheet.Open. `text` defaults to "DETAILS".
+function Kit.DetailsButton(props: Props?, text: string?): TextButton
+	local height = if Kit.IsCompact() then Kit.Compact.ButtonHeight else DETAILS_BUTTON_HEIGHT
+	local button = Kit.RoleButton({
+		Name = "DetailsButton",
+		Text = "",
+		Size = UDim2.fromOffset(0, height),
+		AutomaticSize = Enum.AutomaticSize.X,
+	}, "Lagoon", height)
+	apply(button, props)
+	local z = button.ZIndex + 1
+	local row = Kit.Frame({
+		Name = "Content",
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromScale(0, 1),
+		ZIndex = z,
+		Parent = button,
+	})
+	local list = Kit.List(row, Enum.FillDirection.Horizontal, Tokens.Space.XS + 2)
+	list.VerticalAlignment = Enum.VerticalAlignment.Center
+	Kit.Padding(row, Tokens.Space.M, 0)
+	local markSize = math.floor(height * 0.5)
+	local mark = Kit.Label({
+		Name = "InfoMark",
+		Text = "i",
+		Font = Kit.FontHeavy,
+		TextSize = markSize - 2,
+		TextColor3 = Tokens.Role("Lagoon").face,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = false,
+		BackgroundTransparency = 0,
+		BackgroundColor3 = C.Foam,
+		Size = UDim2.fromOffset(markSize, markSize),
+		LayoutOrder = 1,
+		ZIndex = z,
+		Parent = row,
+	})
+	Kit.Corner(mark, markSize)
+	local label = Kit.Label({
+		Name = "Label",
+		Text = text or "DETAILS",
+		Font = Kit.FontHeavy,
+		TextSize = Tokens.Text.Caption,
+		TextColor3 = C.Foam,
+		TextWrapped = false,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromScale(0, 1),
+		LayoutOrder = 2,
+		ZIndex = z,
+		Parent = row,
+	})
+	Kit.TextStroke(label, C.Ink, 1.2)
+	return button
+end
+
+-- A details sheet over `host` (a pop-up window or a panel). Build it once per host; Open()
+-- fills it. While it is open it covers the host and swallows taps; X, GOT IT or a tap on the
+-- dimmed host area close it (the sheet only, never the host).
+function Kit.DetailsSheet(host: GuiObject): DetailsSheet
+	local compact = Kit.IsCompact()
+	local overlay = Kit.Frame({
+		Name = "DetailsOverlay",
+		BackgroundColor3 = C.Ink,
+		BackgroundTransparency = 0.3,
+		Size = UDim2.fromScale(1, 1),
+		Visible = false,
+		Active = true,
+		ZIndex = DETAILS_Z,
+		Parent = host,
+	})
+	Kit.Corner(overlay, Tokens.Radius.L)
+	local dismiss = Instance.new("TextButton")
+	dismiss.Name = "DetailsDismiss"
+	dismiss.Text = ""
+	dismiss.BackgroundTransparency = 1
+	dismiss.AutoButtonColor = false
+	dismiss.Selectable = false
+	dismiss.Size = UDim2.fromScale(1, 1)
+	dismiss.ZIndex = DETAILS_Z
+	dismiss.Parent = overlay
+
+	local card = Kit.Frame({
+		Name = "DetailsCard",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, -Tokens.Space.L * 2, 1, -Tokens.Space.L * 2),
+		BackgroundColor3 = C.Abyss,
+		Active = true,
+		ZIndex = DETAILS_Z + 1,
+		Parent = overlay,
+	})
+	local constraint = Instance.new("UISizeConstraint")
+	constraint.MaxSize = DETAILS_SHEET_MAX
+	constraint.Parent = card
+	Kit.Corner(card, Tokens.Radius.M)
+	Kit.Stroke(card, C.Brass, Tokens.Stroke.Rim)
+
+	local closeSize = if compact then Kit.Compact.ButtonHeight else 34
+	local title = Kit.Label({
+		Name = "Title",
+		Text = "",
+		Font = Kit.FontHeavy,
+		TextSize = if compact then 19 else 21,
+		TextColor3 = C.Foam,
+		TextWrapped = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = UDim2.fromOffset(Tokens.Space.M, Tokens.Space.S),
+		Size = UDim2.new(1, -(closeSize + Tokens.Space.M * 2), 0, closeSize),
+		ZIndex = DETAILS_Z + 2,
+		Parent = card,
+	})
+	Kit.TextStroke(title, C.Ink, 1.6)
+	local close = Kit.CloseButton({
+		Name = "DetailsClose",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -Tokens.Space.S, 0, Tokens.Space.S),
+		Size = UDim2.fromOffset(closeSize, closeSize),
+		ZIndex = DETAILS_Z + 2,
+		Parent = card,
+	}, closeSize)
+
+	local gotItHeight = if compact then Kit.Compact.ButtonHeight else 38
+	local bodyTop = closeSize + Tokens.Space.S * 2
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Name = "DetailsBody"
+	scroll.BackgroundTransparency = 1
+	scroll.BorderSizePixel = 0
+	scroll.Position = UDim2.fromOffset(Tokens.Space.M, bodyTop)
+	scroll.Size = UDim2.new(1, -Tokens.Space.M * 2, 1, -(bodyTop + gotItHeight + Tokens.Space.M * 2))
+	scroll.CanvasSize = UDim2.new()
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+	scroll.ScrollBarThickness = 6
+	scroll.ScrollBarImageColor3 = C.Mist
+	scroll.ZIndex = DETAILS_Z + 2
+	scroll.Parent = card
+	local bodyLayout = Kit.List(scroll, Enum.FillDirection.Vertical, Tokens.Space.S)
+	Kit.Padding(scroll, 0, Tokens.Space.XS)
+
+	local gotIt = Kit.RoleButton({
+		Name = "DetailsGotIt",
+		Text = "GOT IT",
+		TextSize = Tokens.Text.Button,
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -Tokens.Space.M),
+		Size = UDim2.new(0.6, 0, 0, gotItHeight),
+		ZIndex = DETAILS_Z + 2,
+		Parent = card,
+	}, "Lagoon", gotItHeight)
+
+	local isOpen = false
+	-- The card hugs its text: short sheets don't sit in a tall empty box, long ones stop at the
+	-- host's height (less a margin) or DETAILS_SHEET_MAX and scroll.
+	local function fitCard()
+		local scale = 1
+		local node: Instance? = card
+		while node do
+			local uiScale = node:FindFirstChildOfClass("UIScale")
+			if uiScale and uiScale.Scale > 0 then
+				scale *= uiScale.Scale
+			end
+			node = node.Parent
+		end
+		local content = bodyLayout.AbsoluteContentSize.Y / scale + Tokens.Space.XS * 3 -- padding + rounding slack
+		local wanted = bodyTop + content + gotItHeight + Tokens.Space.M * 2
+		local room = overlay.AbsoluteSize.Y / scale - Tokens.Space.L * 2
+		card.Size = UDim2.new(1, -Tokens.Space.L * 2, 0, math.max(0, math.min(wanted, room)))
+	end
+	bodyLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		if isOpen then
+			fitCard()
+		end
+	end)
+
+	local function closeSheet()
+		isOpen = false
+		overlay.Visible = false
+	end
+
+	local function clear()
+		for _, child in scroll:GetChildren() do
+			if child:IsA("GuiObject") then
+				child:Destroy()
+			end
+		end
+	end
+
+	local function openSheet(text: string, sections: { DetailsSection })
+		clear()
+		title.Text = text
+		local order = 0
+		for _, section in sections do
+			local heading = section.heading
+			if heading then
+				order += 1
+				local head = Kit.Label({
+					Text = string.upper(heading),
+					Font = Kit.FontHeavy,
+					TextSize = Tokens.Text.Caption,
+					TextColor3 = C.Brass,
+					Size = UDim2.new(1, -8, 0, 0),
+					AutomaticSize = Enum.AutomaticSize.Y,
+					LayoutOrder = order,
+					ZIndex = DETAILS_Z + 3,
+					Parent = scroll,
+				})
+				Kit.TextStroke(head, C.Ink, 1.1)
+			end
+			for _, line in section.lines do
+				order += 1
+				Kit.Label({
+					Text = "• " .. line,
+					Font = Kit.FontBody,
+					TextSize = Tokens.Text.Caption,
+					TextColor3 = C.Foam,
+					Size = UDim2.new(1, -8, 0, 0),
+					AutomaticSize = Enum.AutomaticSize.Y,
+					LayoutOrder = order,
+					ZIndex = DETAILS_Z + 3,
+					Parent = scroll,
+				})
+			end
+		end
+		scroll.CanvasPosition = Vector2.zero
+		isOpen = true
+		overlay.Visible = true
+		fitCard()
+		task.defer(fitCard)
+		if UserInputService.PreferredInput == Enum.PreferredInput.Gamepad then
+			GuiService.SelectedObject = gotIt
+		end
+	end
+
+	dismiss.Activated:Connect(closeSheet)
+	close.Activated:Connect(closeSheet)
+	gotIt.Activated:Connect(closeSheet)
+
+	return {
+		Open = openSheet,
+		Close = closeSheet,
+		IsOpen = function(): boolean
+			return isOpen
+		end,
+		Overlay = overlay,
+	}
 end
 
 return Kit

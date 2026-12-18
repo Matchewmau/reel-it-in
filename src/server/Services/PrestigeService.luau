@@ -165,7 +165,16 @@ local function handleReset(player: Player, confirm: any, expectedLevel: any): { 
 	end
 	-- The client sends the Tide level it showed in its confirm step, so a stale panel or a
 	-- repeated request can never reset twice.
-	if confirm ~= true or type(expectedLevel) ~= "number" then
+	-- A Tide level is a whole number >= 0: NaN, inf, fractions and negatives are bad input,
+	-- not a stale panel, so they get "Invalid request." rather than "Your Tide level changed".
+	if
+		confirm ~= true
+		or type(expectedLevel) ~= "number"
+		or expectedLevel ~= expectedLevel
+		or expectedLevel < 0
+		or expectedLevel ~= math.floor(expectedLevel)
+		or expectedLevel == math.huge
+	then
 		return fail("Invalid request.")
 	end
 	local prestige = profile.prestige
