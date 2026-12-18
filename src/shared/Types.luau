@@ -278,6 +278,9 @@ export type LogbookState = {
 	pagesClaimed: number, -- pages already paid out this season
 	week: number, -- week number the `weekly` goals were rolled for (0 = none yet)
 	weekly: { QuestProgress }, -- this week's goals
+	-- Season cosmetic pieces earned on Logbook pages (Config/Logbook Cosmetics ids), kept across
+	-- seasons. Group C, optional so Step 0 saves load; LogbookService repairs it on load.
+	cosmetics: { [string]: boolean }?,
 }
 
 -- What the owning client receives as `snapshot.logbook`. DataService sends the state with an
@@ -290,6 +293,7 @@ export type LogbookView = {
 	stamps: number,
 	pagesClaimed: number,
 	weekly: { QuestView },
+	cosmetics: { string }?, -- owned season cosmetic ids, sorted (Group C)
 }
 
 -- F5 (Group C): one Expedition chain's progress.

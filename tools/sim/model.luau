@@ -31,6 +31,19 @@
 --                 Luck) x bait Luck), pond fishing auras (Dragon's Hoard, Lure Light), the rod's
 --                 Colossal bonus, bait weight / mutation tier perks through Mutations.CombineBonus,
 --                 MergeAffinity and MergeUnlocks, and Cosmic Tide's Starfall as its time average
+--               * retention build, Group C (2026-12-19; --noretention turns all three off):
+--                 the Angler's Logbook (Config/Logbook: +100 stamps a finished daily, the week's
+--                 five goals from Logbook.WeeklyGoals on the play calendar, +300 each, pages paid
+--                 as LogbookService: Gold max(flat, income x 45 s), bait, Amethyst on 10/20/30;
+--                 solo, so a "with a friend" goal never completes), the River and Abyss
+--                 Expeditions (Config/Expeditions, the same StepMatches / CellsIn, Gold max(flat,
+--                 income x s), step bait, the final Phoenix Ember) and the Secret Compass
+--                 (Creatures.SecretPity through Expeditions.PityStatus and ComposeRollContext's
+--                 secretPityReady: the counter moves on every cast in a finished water, a landed
+--                 Secret resets it, a lost one keeps it; --nopity turns only the Compass off)
+--               * --challenge <ruleId>: a Challenge Tide rule for the run (Prestige.ChallengeTides:
+--                 BareHook = bare hook and no crates, StarterRod = fish with the Driftwood Rod,
+--                 OneWaterFreshwater / OneWaterSaltwater = one water and its own Common bait, no crates)
 --   payer     guided plus both Robux pond passes (+4 slots from minute 0, Config/Monetization):
 --             the slots earn Gold, but (P1-3) their income is not "earned": it stays off the Gold
 --             Earned board and out of the Tide Pearl payout, as PondService pays it
@@ -76,6 +89,8 @@ local Quests = requireNode(shared.Config.Quests)
 local DailyRewards = requireNode(shared.Config.DailyRewards)
 local Prestige = requireNode(shared.Config.Prestige)
 local Monetization = requireNode(shared.Config.Monetization)
+local Logbook = requireNode(shared.Config.Logbook)
+local Expeditions = requireNode(shared.Config.Expeditions)
 local Weighted = requireNode(shared.Util.Weighted)
 
 local Model = {}
@@ -161,6 +176,9 @@ export type Settings = {
 	baitSeconds: number, -- guided: buy a Rare bundle when it costs <= this many s of income
 	crateShare: number, -- guided: share of a rotation's pond income spent on crates (0 = none)
 	offline: boolean, -- guided: offline pay on each new day
+	retention: boolean, -- guided: Logbook, Expeditions and the Secret Compass (Group C)
+	pity: boolean, -- guided + retention: the Secret Compass (Creatures.SecretPity)
+	challenge: string?, -- a Prestige.ChallengeTides rule id for every run (nil = none)
 }
 
 function Model.DefaultSettings(): Settings
@@ -185,6 +203,9 @@ function Model.DefaultSettings(): Settings
 		-- slots (all 15 from ~85k Gold/s, about hour 1.5-2).
 		crateShare = 0.10,
 		offline = true,
+		retention = true,
+		pity = true,
+		challenge = nil,
 	}
 end
 
@@ -215,6 +236,10 @@ export type Carry = {
 	day: number, -- calendar days started
 	dailies: { any },
 	merchantBought: { [number]: boolean },
+	-- Retention build (Group C): saved like the profile's logbook / expeditions / secretPity.
+	logbook: { season: number, week: number, stamps: number, pagesClaimed: number, weekly: { any } },
+	expeditions: { [string]: { step: number, progress: number } },
+	secretPity: { [string]: number },
 }
 
 function Model.NewCarry(rng: any, settings: Settings): Carry
@@ -255,6 +280,9 @@ function Model.NewCarry(rng: any, settings: Settings): Carry
 		day = 0,
 		dailies = {},
 		merchantBought = {},
+		logbook = { season = 0, week = 0, stamps = 0, pagesClaimed = 0, weekly = {} },
+		expeditions = {},
+		secretPity = {},
 	}
 end
 
@@ -286,6 +314,14 @@ export type RunResult = {
 	unearned: number, -- paid but not earned (pass-slot income, Seed Purse)
 	crates: number,
 	endTime: number, -- run length in seconds
+	-- Retention build (Group C)
+	expeditionDone: { [string]: number }, -- chain id -> second of the run it finished
+	pityFired: number, -- casts that were the Secret Compass's guaranteed one
+	pitySecrets: number, -- Secrets landed from a guaranteed cast
+	logbookPages: number, -- pages paid this run (bonus pages included)
+	logbookSeasons: { [number]: number }, -- season -> pages claimed when it ended (or so far)
+	weeklyDone: number,
+	weeklyRolled: number,
 }
 
 export type Limits = {
@@ -316,12 +352,22 @@ local function newResult(): RunResult
 		unearned = 0,
 		crates = 0,
 		endTime = 0,
+		expeditionDone = {},
+		pityFired = 0,
+		pitySecrets = 0,
+		logbookPages = 0,
+		logbookSeasons = {},
+		weeklyDone = 0,
+		weeklyRolled = 0,
 	}
 end
 
 function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): RunResult
 	local result = newResult()
 	local guided = settings.archetype ~= "baseline"
+	local retention = guided and settings.retention
+	local challenge = if settings.challenge then Prestige.GetChallenge(settings.challenge) else nil
+	assert(settings.challenge == nil or challenge ~= nil, `model: unknown challenge {settings.challenge}`)
 	local passSlots = if settings.archetype == "payer" then PASS_SLOTS else 0
 	local prestige = carry.prestige
 	local incomeMult = Prestige.GetMultiplier(prestige, "PondIncome")
@@ -370,6 +416,10 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 	end
 
 	local function refreshBestRod()
+		if challenge and challenge.forbids == "Rod" then
+			bestRod = challenge.allowRod or Rods.Starter -- the only rod the cast accepts
+			return
+		end
 		local bestLuck = -1
 		for id, state in carry.owned do
 			local luck = Rods.GetStats(id, state.stars).luck
@@ -480,6 +530,117 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 			addBait(def.rewardBait.id, def.rewardBait.amount)
 		end
 	end
+	-- Angler's Logbook (LogbookService) -----------------------------------------------------
+	local function calendarNow(): number
+		return carry.calendarStart + carry.playTime * 24 / settings.daily
+	end
+	local function logbookCurrent()
+		local book = carry.logbook
+		local week = Logbook.WeekOf(calendarNow())
+		local season = Logbook.SeasonOfWeek(week)
+		if book.season ~= season then
+			if book.season > 0 then
+				result.logbookSeasons[book.season] = book.pagesClaimed
+			end
+			book.season, book.stamps, book.pagesClaimed = season, 0, 0
+		end
+		if book.week ~= week then
+			book.week = week
+			book.weekly = {}
+			for _, def in Logbook.WeeklyGoals(week) do
+				table.insert(book.weekly, { def = def, progress = 0, done = false })
+				result.weeklyRolled += 1
+			end
+		end
+	end
+	local function addStamps(stamps: number)
+		local book = carry.logbook
+		book.stamps += stamps
+		while book.pagesClaimed < Logbook.PagesFor(book.stamps) do
+			book.pagesClaimed += 1
+			result.logbookPages += 1
+			result.logbookSeasons[book.season] = book.pagesClaimed
+			local reward = Logbook.PageReward(book.pagesClaimed, book.season)
+			if reward.gold then
+				addGold(Logbook.PageGoldAt(income), "logbook")
+			end
+			for _, bait in { reward.bait, reward.chaseBait } do
+				if bait then
+					addBait(bait.id, bait.amount)
+				end
+			end
+		end
+	end
+	local function logbookEvent(name: string, amount: number, context: { [string]: any })
+		logbookCurrent()
+		local env = {
+			weather = carry.weather,
+			night = not settings.clear and Weather.IsNight(carry.clock),
+			withFriend = false, -- the model plays alone
+		}
+		for _, entry in carry.logbook.weekly do
+			if not entry.done and entry.def.event == name and Logbook.Matches(entry.def, context, env) then
+				entry.progress = math.min(entry.def.goal, entry.progress + amount)
+				if entry.progress >= entry.def.goal then
+					entry.done = true
+					result.weeklyDone += 1
+					addStamps(Logbook.StampsPerWeekly)
+				end
+			end
+		end
+	end
+
+	-- Expeditions (ExpeditionService): River and Abyss (the model fishes the two starting waters).
+	local function expeditionEntry(chain: any): { step: number, progress: number }
+		local entry = carry.expeditions[chain.id]
+		if not entry then
+			entry = { step = 1, progress = 0 }
+			carry.expeditions[chain.id] = entry
+		end
+		return entry
+	end
+	local function settleExpedition(chain: any)
+		while true do
+			local entry = expeditionEntry(chain)
+			local step = chain.steps[entry.step]
+			if not step then
+				return
+			end
+			if step.kind == "MutationCells" then
+				entry.progress = Expeditions.CellsIn(carry.indexStats, chain.biome)
+			end
+			if entry.progress < step.goal then
+				return
+			end
+			entry.step += 1
+			entry.progress = 0
+			addGold(Expeditions.StepGold(step, income), "expedition")
+			if step.bait then
+				addBait(step.bait.id, step.bait.amount)
+			end
+			if entry.step > Expeditions.StepCount then
+				addBait(chain.finalBait.id, chain.finalBait.amount)
+				carry.secretPity[chain.biome] = 0
+				result.expeditionDone[chain.id] = now
+			end
+		end
+	end
+	local function expeditionCatch(context: { [string]: any })
+		local chain = Expeditions.ForBiome(context.biome)
+		if not chain or not table.find(Model.Biomes, chain.biome) then
+			return
+		end
+		local entry = expeditionEntry(chain)
+		local step = chain.steps[entry.step]
+		if step and step.kind == "Catch" then
+			local env = { weather = carry.weather, night = not settings.clear and Weather.IsNight(carry.clock) }
+			if Expeditions.StepMatches(chain, step, context, env) then
+				entry.progress = math.min(step.goal, entry.progress + 1)
+			end
+		end
+		settleExpedition(chain)
+	end
+
 	local function fire(name: string, amount: number, context: { [string]: any }?, absolute: boolean?)
 		if not guided then
 			return
@@ -507,7 +668,17 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 				if entry.progress >= entry.goal then
 					entry.done = true
 					grantQuest(def)
+					if retention then
+						logbookCurrent()
+						addStamps(Logbook.StampsPerDaily)
+					end
 				end
+			end
+		end
+		if retention and (name == "Catch" or name == "PerfectCatch") then
+			logbookEvent(name, amount, context or {})
+			if name == "Catch" then
+				expeditionCatch(context or {})
 			end
 		end
 	end
@@ -543,6 +714,9 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 	-- A new calendar day (guided): offline pay, login ladder, three dailies, the Merchant deal.
 	local function startDay(time: number)
 		carry.day += 1
+		if retention then
+			logbookCurrent()
+		end
 		if carry.day > 1 and settings.offline and PondConfig.Offline.Enabled then
 			-- One session a day: away for the rest of the day. 1x live Gold (P1-4).
 			local away = 86_400 - settings.daily * 3600
@@ -588,6 +762,9 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 
 	-- Bait for one cast in `biome`: returns the def (nil = bare hook).
 	local function pickBait(biome: string): any
+		if challenge and challenge.forbids == "Bait" then
+			return nil -- Bare Hook: every cast is a bare hook
+		end
 		if not guided then
 			for _, baitId in CHASE_BAITS do
 				if stockChase[baitId] >= 1 then
@@ -600,6 +777,15 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 		end
 		local water = WATER_BAIT[biome]
 		local order = { CHASE_BAITS[1], CHASE_BAITS[2], CHASE_BAITS[3], water.rare, water.uncommon, water.common }
+		if challenge and challenge.waterBaitOnly then
+			-- One Water: that water's own bait, up to the rule's rarity (Prestige.ChallengeAllows).
+			order = {}
+			for _, baitId in { water.rare, water.uncommon, water.common } do
+				if Prestige.ChallengeAllows(challenge, "Bait", baitId) then
+					table.insert(order, baitId)
+				end
+			end
+		end
 		for _, baitId in order do
 			local def = Baits.Defs[baitId]
 			if (carry.baits[baitId] or 0) < 1 and def.price then
@@ -641,7 +827,7 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 
 	local function rollSpecies(biome: any, rarity: any): any
 		local index = if settings.uniform then nil else carry.discovered
-		local calendarNow = carry.calendarStart + carry.playTime * 24 / settings.daily
+		local speciesNow = carry.calendarStart + carry.playTime * 24 / settings.daily
 		if settings.norotate then
 			for order = Rarities.Info[rarity].order, 1, -1 do
 				local pool = Creatures.GetPool(biome, Rarities.Order[order])
@@ -653,14 +839,29 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 				end
 			end
 		end
-		return Creatures.RollSpecies(rng, biome, rarity, calendarNow, index)
+		return Creatures.RollSpecies(rng, biome, rarity, speciesNow, index)
 	end
 
 	local function cast(time: number)
 		result.casts += 1
 		-- Guided picks bait for the water first; baseline keeps the old draw order.
 		local biome = if guided then Model.Biomes[if rng:NextNumber() < 0.5 then 1 else 2] else nil
+		if challenge and challenge.forbids == "Biome" then
+			biome = challenge.water -- One Water: every cast in the rule's water
+		end
 		local bait = pickBait(biome or "Freshwater")
+		-- The Secret Compass, as ExpeditionService: read before the cast's roll, counted after.
+		local pityReady = false
+		if retention and settings.pity and biome then
+			local status = Expeditions.PityStatus(carry.expeditions, carry.secretPity, biome)
+			pityReady = status.ready
+			if status.owned then
+				carry.secretPity[biome] = math.min(status.threshold, status.casts + 1)
+			end
+			if pityReady then
+				result.pityFired += 1
+			end
+		end
 		local landed = rng:NextNumber() < settings.reel
 		if not landed then
 			combo = 0
@@ -689,6 +890,7 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 				liveLuck = 1,
 				pondRarePlusBonus = fishing.rarePlusBonus,
 				weatherRarePlusBonus = weatherDef.rarePlusBonus,
+				secretPityReady = pityReady,
 			})
 		else
 			context = {
@@ -700,6 +902,12 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 			}
 		end
 		local rarity = Creatures.RollRarity(rng, context)
+		if rarity == "Secret" and carry.secretPity[biome] then
+			carry.secretPity[biome] = 0 -- a landed Secret resets the Compass
+			if pityReady then
+				result.pitySecrets += 1
+			end
+		end
 		local species = rollSpecies(biome, rarity)
 		local baitWeight = if bait and bait.weightPowerMult then bait.weightPowerMult else 1
 		local ratio, colossal = Creatures.RollWeightRatio(
@@ -708,7 +916,8 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 			if bait then bait.minWeightRatio else nil,
 			if guided then 1 + stats.colossalBonus else nil
 		)
-		if rng:NextNumber() < settings.perfect then
+		local perfect = rng:NextNumber() < settings.perfect
+		if perfect then
 			combo = ReelMastery.NextCombo(combo)
 			result.perfects += 1
 			ratio = ReelMastery.ApplyPerfectRatio(ratio, colossal, ReelMastery.PerfectBonus(combo))
@@ -773,7 +982,11 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 			rarity = species.rarity,
 			mutation = caught.mutation,
 			ratio = ratio,
+			speciesId = species.id,
 		})
+		if perfect then
+			fire("PerfectCatch", 1, { speciesId = species.id, rarity = species.rarity })
+		end
 		claimMilestones(time)
 		if not settings.noindex then
 			carry.indexLuck =
@@ -881,7 +1094,8 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 				refreshBestRod()
 			end
 		end
-		if guided and settings.crateShare > 0 and time % 30 == 0 then
+		local cratesUseful = not (challenge and (challenge.forbids == "Bait" or challenge.waterBaitOnly))
+		if guided and settings.crateShare > 0 and time % 30 == 0 and cratesUseful then
 			openCrates(time)
 		end
 		if not result.ladderDone and nextPurchase() == nil then

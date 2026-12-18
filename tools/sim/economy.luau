@@ -1302,10 +1302,18 @@ do
 	-- Titles.luau asserts at load that every milestone and Mutation Index rule names exactly one
 	-- title; requiring it here runs those checks under the sim.
 	local Titles = requireNode(shared.Config.Titles)
+	-- Claimed titles only: Logbook / Expedition / Challenge titles are granted by their services
+	-- (retention build, Group C; checked in 7c / 7e / 7f).
+	local claimable = 0
+	for _, def in Titles.List do
+		if not Titles.IsGranted(def) then
+			claimable += 1
+		end
+	end
 	check(
 		"every milestone and Mutation Index title has one wearable title",
-		#Titles.List == #IndexRewards.Milestones + #MutationIndex.Titles,
-		`({#Titles.List} titles)`
+		claimable == #IndexRewards.Milestones + #MutationIndex.Titles,
+		`({claimable} claimable titles)`
 	)
 	local capstoneTop = true
 	for _, def in Titles.List do
@@ -3023,12 +3031,384 @@ end
 -- 7b. F2 first session and HUD (Group B) -------------------------------------------------------
 
 -- 7c. F3 Angler's Logbook (Group C) ------------------------------------------------------------
+do
+	print("\n== 7c. F3 Angler's Logbook ==")
+	local Logbook = requireNode(shared.Config.Logbook)
+	local Titles = requireNode(shared.Config.Titles)
+
+	-- Calendar: weeks start on the update beat (Saturday 14:00 UTC), a season is 4 of them.
+	local anchor = os.date("!*t", Logbook.WeekAnchor) :: any
+	check(
+		"Logbook weeks start Saturday 14:00 UTC (the update beat)",
+		anchor.wday == 7 and anchor.hour == 14 and anchor.min == 0
+	)
+	check(
+		"week 1 starts at the anchor and ends a week later; a season is 4 weeks",
+		Logbook.WeekOf(Logbook.WeekAnchor) == 1
+			and Logbook.WeekOf(Logbook.WeekAnchor - 1) == 0
+			and Logbook.WeekEndsAt(1) == Logbook.WeekAnchor + Logbook.WeekSeconds
+			and Logbook.SeasonOfWeek(4) == 1
+			and Logbook.SeasonOfWeek(5) == 2
+			and Logbook.SeasonEndsAt(1) == Logbook.WeekEndsAt(4)
+	)
+
+	-- Pacing: "about 3 play days a week finishes the track". An active day = the 3 dailies plus
+	-- one weekly goal. Between 2 and 3 such days a week over the season (not trivial, not a chore).
+	local dayStamps = Quests.DailyCount * Logbook.StampsPerDaily + Logbook.StampsPerWeekly
+	local trackStamps = Logbook.Pages * Logbook.StampsPerPage
+	local activeDays = trackStamps / dayStamps
+	local maxStamps = 7 * Logbook.WeeksPerSeason * Quests.DailyCount * Logbook.StampsPerDaily
+		+ Logbook.WeeksPerSeason * Logbook.WeeklyCount * Logbook.StampsPerWeekly
+	print(
+		string.format(
+			"  track %d stamps = %.1f active days (%d dailies + 1 weekly a day); %d stamps possible a season",
+			trackStamps,
+			activeDays,
+			Quests.DailyCount,
+			maxStamps
+		)
+	)
+	check(
+		"the 30-page track takes 2-3 active days a week over the season",
+		activeDays >= 2 * Logbook.WeeksPerSeason and activeDays <= 3 * Logbook.WeeksPerSeason
+	)
+
+	-- Weekly roll: deterministic (same board on every server), WeeklyCount distinct goals, never a
+	-- goal whose feature is off (Shoals until F4 ships), and every enabled goal shows up.
+	local rollOk, seen = true, {}
+	for week = 1, 520 do
+		local a, b = Logbook.WeeklyGoals(week), Logbook.WeeklyGoals(week)
+		local ids = {}
+		rollOk = rollOk and #a == Logbook.WeeklyCount
+		for index, def in a do
+			rollOk = rollOk and b[index] == def and not ids[def.id]
+			rollOk = rollOk and (def.requires == nil or (Logbook.Enabled :: any)[def.requires] == true)
+			ids[def.id] = true
+			seen[def.id] = true
+		end
+	end
+	local allSeen = true
+	for _, def in Logbook.WeeklyPool do
+		if def.requires == nil or (Logbook.Enabled :: any)[def.requires] == true then
+			allSeen = allSeen and seen[def.id] == true
+		end
+		allSeen = allSeen and GameEvents.NAMES[def.event] == true
+	end
+	check("weekly goals: deterministic, 5 distinct, gated features left out (10 years of weeks)", rollOk)
+	check("every enabled weekly goal is rolled sometime and listens to a GameEvents name", allSeen)
+
+	-- Rewards: Gold, Common-Rare bait, Amethyst on 3 pages, cosmetics and a title. No Luck, odds
+	-- or Robux value anywhere; every theme's title and pieces return every #Themes seasons.
+	local rewardsOk, amethyst = true, 0
+	for season = 1, #Logbook.Themes do
+		for page = 1, Logbook.Pages + 3 do
+			local reward = Logbook.PageReward(page, season) :: any
+			for key in reward do
+				rewardsOk = rewardsOk
+					and (
+						key == "page"
+						or key == "bonus"
+						or key == "gold"
+						or key == "bait"
+						or key == "chaseBait"
+						or key == "cosmeticId"
+						or key == "titleId"
+					)
+			end
+			if reward.bait then
+				local def = Baits.Defs[reward.bait.id]
+				rewardsOk = rewardsOk and def ~= nil and Rarities.Info[def.rarity].order <= Rarities.Info.Rare.order
+			end
+			if reward.chaseBait and season == 1 then
+				amethyst += reward.chaseBait.amount
+			end
+			if reward.bonus then
+				rewardsOk = rewardsOk and reward.gold == nil and reward.cosmeticId == nil and reward.titleId == nil
+			end
+		end
+	end
+	check("Logbook pages pay only Gold, Common-Rare bait, the chase pages, cosmetics and a title", rewardsOk)
+	local themesOk = true
+	local themeTitles = {}
+	for _, theme in Logbook.Themes do
+		local title = Titles.Get(theme.titleId)
+		themesOk = themesOk and title ~= nil and title.source.kind == "Logbook" and title.source.id == theme.id
+		themeTitles[theme.titleId] = true
+	end
+	for _, def in Titles.List do
+		if def.source.kind == "Logbook" then
+			themesOk = themesOk and themeTitles[def.id] == true
+		end
+	end
+	check("every season theme has its own Logbook title, and every Logbook title has a theme", themesOk)
+	check(
+		"season pieces come back: themes cycle (season n and n + #Themes share a theme)",
+		Logbook.ThemeOf(1) == Logbook.ThemeOf(1 + #Logbook.Themes) and #Logbook.Themes >= 2
+	)
+
+	-- Gold bounds (live x1). Logbook alone: <= 5% of 28 short sessions' pond income (the ladder's
+	-- yardstick). Logbook + ladder + dailies at the guided sim's 1-h day: <= 15%.
+	local pageSeconds = Logbook.Pages * Logbook.PageGold.incomeSeconds
+	local SHORT_SESSION, GUIDED_SESSION = 25 * 60, 3600
+	local ladderSeconds, dailySeconds, dailyCount = 0, 0, 0
+	for day = 1, 28 do
+		ladderSeconds += DailyRewards.GetReward(day).incomeSeconds
+	end
+	for _, def in Quests.Daily do
+		dailySeconds += def.rewardIncomeSeconds or 0
+		dailyCount += 1
+	end
+	local dailiesSeconds = 28 * Quests.DailyCount * dailySeconds / math.max(dailyCount, 1)
+	local aloneShare = pageSeconds / (28 * SHORT_SESSION)
+	local combinedShare = (pageSeconds + ladderSeconds + dailiesSeconds) / (28 * GUIDED_SESSION)
+	print(
+		string.format(
+			"  a season's pages = %d s of income: %.1f%% of 28 x 25-min sessions; with ladder + dailies %.1f%% of 28 x 1-h sessions",
+			pageSeconds,
+			aloneShare * 100,
+			combinedShare * 100
+		)
+	)
+	check("Logbook page Gold is at most 5% of 28 short sessions' pond income", aloneShare <= 0.05)
+	check("Logbook + login ladder + dailies stay at most 15% of 28 one-hour sessions", combinedShare <= 0.15)
+
+	-- Chase bait: the season's Amethyst over its fastest finish (12 active short sessions), on top of
+	-- the crate's stock, stays under the supply sweep's ceiling (section 6c).
+	local cratesPerHour = Baits.Crate.StockPerRotation * 3600 / Baits.Merchant.RotationSeconds
+	local chaseWeight, amethystWeight, amethystAmount = 0, 0, 1
+	for _, entry in Baits.Crate.Entries do
+		if Baits.IsChaseBait(Baits.Defs[entry.baitId]) then
+			chaseWeight += entry.weight
+			if entry.baitId == "AmethystLure" then
+				amethystWeight += entry.weight
+				amethystAmount = entry.amount
+			end
+		end
+	end
+	local crateAmethyst = cratesPerHour
+		* Baits.ConsolidatedCrateChaseRate()
+		* amethystWeight
+		/ chaseWeight
+		* amethystAmount
+	local logbookAmethyst = amethyst / (activeDays * SHORT_SESSION / 3600)
+	check(
+		"crate + Logbook Amethyst per hour stays under the supply ceiling (18/h)",
+		crateAmethyst + logbookAmethyst <= 18,
+		string.format("(%.2f + %.2f)", crateAmethyst, logbookAmethyst)
+	)
+end
 
 -- 7d. F4 Shoal Runs (Group A) ------------------------------------------------------------------
 
 -- 7e. F5 Expeditions and Secret pity (Group C) -------------------------------------------------
+do
+	print("\n== 7e. F5 Expeditions and the Secret Compass ==")
+	local Expeditions = requireNode(shared.Config.Expeditions)
+	local Titles = requireNode(shared.Config.Titles)
+	local Prestige = requireNode(shared.Config.Prestige)
+
+	local chainsOk = true
+	for _, biome in Biomes.Order do
+		local chain = Expeditions.ForBiome(biome)
+		local title = chain and Titles.Get(chain.titleId)
+		chainsOk = chainsOk
+			and chain ~= nil
+			and title ~= nil
+			and title.source.kind == "Expedition"
+			and title.source.id == chain.id
+			and #chain.steps == Expeditions.StepCount
+		if chain then
+			for _, step in chain.steps :: { any } do
+				for key in step do
+					-- Steps pay Gold and counter bait only: no Luck, odds or Robux value.
+					chainsOk = chainsOk
+						and table.find({
+								"title",
+								"kind",
+								"goal",
+								"minRarity",
+								"weather",
+								"night",
+								"minRatio",
+								"incomeSeconds",
+								"flatGold",
+								"bait",
+							}, key)
+							~= nil
+				end
+				if step.bait then
+					local def = Baits.Defs[step.bait.id]
+					chainsOk = chainsOk and def ~= nil and def.price ~= nil and not Baits.IsChaseBait(def)
+				end
+			end
+		end
+	end
+	check("one Expedition per water, five steps, its own Expedition title, steps pay Gold + counter bait", chainsOk)
+	local titlesBack = true
+	for _, def in Titles.List do
+		if def.source.kind == "Expedition" then
+			local chain = Expeditions.Get(def.source.id)
+			titlesBack = titlesBack and chain ~= nil and chain.titleId == def.id
+		end
+	end
+	check("every Expedition title belongs to a chain", titlesBack)
+	check(
+		"the Grotto Expedition opens with the Ember Grotto (Tide 1), the starting waters at once",
+		Expeditions.IsOpen(Expeditions.Get("Grotto"), Prestige.BiomeLevel("Thermal"))
+			and not Expeditions.IsOpen(Expeditions.Get("Grotto"), Prestige.BiomeLevel("Thermal") - 1)
+			and Expeditions.IsOpen(Expeditions.Get("River"), 0)
+			and Expeditions.IsOpen(Expeditions.Get("Abyss"), 0)
+	)
+	local finalPhoenix = 0
+	for _, chain in Expeditions.Chains do
+		if chain.finalBait.id == "PhoenixEmber" then
+			finalPhoenix += chain.finalBait.amount
+		end
+	end
+	check("Expeditions pay at most 3 Phoenix Embers in a lifetime (one per water)", finalPhoenix <= 3)
+
+	-- The Compass: N against the guided sim's casts per hour in one water (a cast every 22 s, split
+	-- over the two starting waters). The tail it cuts is Secret Keeper's (longhorizon --hours 30:
+	-- p90 > 30 h without it); N should land the guarantee 6-18 h of play after the chain.
+	local pity = Creatures.SecretPity
+	local castsPerHourPerWater = 3600 / 22 / 2
+	local hoursAfter = pity.CastsPerWater / castsPerHourPerWater
+	print(
+		string.format(
+			"  Secret Compass: %d casts = %.1f h of guided play in one water (%.0f casts/h, split over 2 waters)",
+			pity.CastsPerWater,
+			hoursAfter,
+			castsPerHourPerWater
+		)
+	)
+	check("the Compass guarantee lands 6-18 h of guided play after the chain", hoursAfter >= 6 and hoursAfter <= 18)
+	local poolsOk = true
+	for _, biome in Biomes.Order do
+		poolsOk = poolsOk and #Creatures.GetPool(biome, "Secret") > 0
+	end
+	check("every water has a Secret, so a guaranteed cast always has a fish", poolsOk)
+	local function guaranteed(ready: boolean): { [string]: number }
+		return Creatures.GetRarityOdds(Creatures.ComposeRollContext({
+			rodLuck = 1,
+			pondLuckBonus = 0,
+			indexLuckBonus = 0,
+			baitLuck = 1,
+			rarityMultipliers = nil,
+			minRarity = nil,
+			floorTilt = nil,
+			socialLuck = 1,
+			liveLuck = 1,
+			pondRarePlusBonus = 0,
+			weatherRarePlusBonus = 0,
+			secretPityReady = ready,
+		}))
+	end
+	local on, off = guaranteed(true), guaranteed(false)
+	check(
+		"a ready Compass makes the roll 100% Secret; otherwise the odds are untouched",
+		math.abs(on.Secret - 1) < 1e-9 and off.Secret < 0.01 and off.Common > 0
+	)
+	local finished = { River = { step = Expeditions.StepCount + 1, progress = 0 } }
+	local n = pity.CastsPerWater
+	local statusOk = Expeditions.PityStatus(finished, { Freshwater = n - 1 }, "Freshwater").ready
+		and not Expeditions.PityStatus(finished, { Freshwater = n - 2 }, "Freshwater").ready
+		and Expeditions.PityStatus(finished, { Freshwater = n - 2 }, "Freshwater").left == 2
+		and not Expeditions.PityStatus(finished, { Saltwater = n }, "Saltwater").ready -- no Abyss Compass
+		and not Expeditions.PityStatus(nil, { Freshwater = n }, "Freshwater").ready
+		and Expeditions.PityStatus(finished, { Freshwater = 0 / 0 }, "Freshwater").casts == 0
+	check("PityStatus: cast N is guaranteed, only with that water's Compass, bad saves read as 0", statusOk)
+end
 
 -- 7f. F6 Challenge Tides (Group C) -------------------------------------------------------------
+do
+	print("\n== 7f. F6 Challenge Tides ==")
+	local Prestige = requireNode(shared.Config.Prestige)
+	local Titles = requireNode(shared.Config.Titles)
+	local config = Prestige.ChallengeTides
+	local highestBiome = 0
+	for _, level in Prestige.BiomeUnlocks do
+		highestBiome = math.max(highestBiome, level)
+	end
+	check("Challenge Tides open after every water is open (Tide 3)", config.UnlockTide > highestBiome)
+	check(
+		"challenge run-length band is 1.3-3x (measured in section 8, tools/sim/prestige.luau)",
+		config.TargetRunRatio.min >= 1.3 and config.TargetRunRatio.max <= 3
+	)
+	local rulesOk = true
+	local groups = {}
+	for _, rule in config.Rules :: { any } do
+		local title = Titles.Get(rule.titleId)
+		rulesOk = rulesOk
+			and title ~= nil
+			and title.source.kind == "Challenge"
+			and title.source.id == rule.group
+			and (rule.water == nil or Biomes.Defs[rule.water] ~= nil)
+			and (rule.allowRod == nil or Rods.Defs[rule.allowRod] ~= nil)
+		groups[rule.group] = true
+		for key in rule do
+			-- Titles and a cosmetic trim only: no Pearls, Gold, Luck or odds.
+			rulesOk = rulesOk
+				and table.find({
+						"id",
+						"group",
+						"name",
+						"description",
+						"forbids",
+						"allowRod",
+						"water",
+						"waterBaitOnly",
+						"maxBaitRarity",
+						"titleId",
+						"trimId",
+						"trimName",
+					}, key)
+					~= nil
+		end
+	end
+	for _, def in Titles.List do
+		if def.source.kind == "Challenge" then
+			rulesOk = rulesOk and groups[def.source.id] == true
+		end
+	end
+	check("every rule pays its group's Challenge title + trim and nothing else", rulesOk)
+	local allows = Prestige.ChallengeAllows
+	local bare = Prestige.GetChallenge("BareHook")
+	local starter = Prestige.GetChallenge("StarterRod")
+	local river = Prestige.GetChallenge("OneWaterFreshwater")
+	check("Starter Rod allows exactly Rods.Starter", starter ~= nil and starter.allowRod == Rods.Starter)
+	check(
+		"ChallengeAllows: no rule allows all; Bare Hook refuses bait only",
+		allows(nil, "Bait", "AmethystLure")
+			and not allows(bare, "Bait", "Earthworm")
+			and allows(bare, "Rod", "ChronosSovereignRod")
+			and allows(bare, "Biome", "Saltwater")
+	)
+	check(
+		"ChallengeAllows: Starter Rod refuses other rods; One Water refuses the other water, chase and Rare bait",
+		allows(starter, "Rod", Rods.Starter)
+			and not allows(starter, "Rod", "CoralCaster")
+			and allows(starter, "Bait", "PhoenixEmber")
+			and allows(river, "Biome", "Freshwater")
+			and not allows(river, "Biome", "Saltwater")
+			and allows(river, "Bait", "Earthworm")
+			and not allows(river, "Bait", "GlowingFirefly")
+			and not allows(river, "Bait", "AmethystLure")
+			and not allows(river, "Bait", "KrillPaste")
+	)
+	check(
+		"a run counts as fresh only before its first Gold slot and under the first slot's price",
+		Prestige.IsFreshRun(Prestige.Default(), PondConfig.FreeSlots, 0)
+			and not Prestige.IsFreshRun(Prestige.Default(), PondConfig.FreeSlots + 1, 0)
+			and not Prestige.IsFreshRun(Prestige.Default(), PondConfig.FreeSlots, config.FreshRunGold)
+	)
+	check(
+		"an armed rule is not active; an active one is",
+		Prestige.ActiveChallenge({ ruleId = "BareHook", startedAt = 0 }) == nil
+			and Prestige.ChallengePending({ ruleId = "BareHook", startedAt = 0 })
+			and Prestige.ActiveChallenge({ ruleId = "BareHook", startedAt = 1 }) == bare
+			and Prestige.ActiveChallenge({ ruleId = "", startedAt = 1 }) == nil
+	)
+end
 
 print(if failures == 0 then "\nAll config checks passed." else `\n{failures} config check(s) FAILED.`)
 if failures > 0 then

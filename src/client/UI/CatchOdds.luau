@@ -20,13 +20,16 @@ local Creatures = require(Shared.Config.Creatures)
 local Baits = require(Shared.Config.Baits)
 local Biomes = require(Shared.Config.Biomes)
 local Seasons = require(Shared.Config.Seasons)
+local Expeditions = require(Shared.Config.Expeditions)
 
+local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Kit)
 local OddsModal = require(script.Parent.OddsModal)
 
 type Rarity = Types.Rarity
 type OddsLine = OddsModal.OddsLine
 type OddsSheet = OddsModal.OddsSheet
+type PityInfo = OddsModal.PityInfo
 
 local C = Kit.Color
 local CatchOdds = {}
@@ -91,6 +94,43 @@ local function speciesName(speciesId: string): string
 		return name .. " (seasonal)"
 	end
 	return name
+end
+
+-- F5 Secret Compass (Creatures.SecretPity): the bad-luck protection for this water, read from the
+-- player's own snapshot (expeditions + secretPity, both server state) through the same rule the
+-- server applies (Expeditions.PityStatus). Returns the meter and its notes; no meter before the
+-- water's Expedition is finished, just a note saying how to earn it.
+local function secretPity(biome: Types.Biome?): (PityInfo?, { string })
+	if not biome then
+		return nil, {}
+	end
+	local chain = Expeditions.ForBiome(biome)
+	if not chain then
+		return nil, {}
+	end
+	local snapshot = ClientState.Snapshot :: any
+	local state = if type(snapshot) == "table" then snapshot.expeditions else nil
+	local counters = if type(snapshot) == "table" then snapshot.secretPity else nil
+	local status = Expeditions.PityStatus(state, counters, biome)
+	if not status.owned then
+		return nil,
+			{
+				`Secret Compass: finish the {chain.name} and every Secret here is guaranteed within {status.threshold} casts.`,
+			}
+	end
+	local notes = {
+		if status.ready
+			then "Secret Compass: your next cast here is a guaranteed Secret bite (100% Secret)."
+			else `Secret Compass: a Secret is guaranteed by cast {status.threshold} here without one ({status.casts} counted). Landing a Secret resets it; a lost Secret keeps the count.`,
+	}
+	return {
+		current = status.casts,
+		threshold = status.threshold,
+		unit = "cast",
+		reward = "A Secret",
+		color = Kit.RarityColor("Secret"),
+	},
+		notes
 end
 
 local function addsUp(shownTotal: number): boolean
@@ -168,6 +208,8 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 	end
 
 	local biome: Types.Biome? = Biomes.FromValue(data.biome)
+	local pity, pityNotes = secretPity(biome)
+	table.move(pityNotes, 1, #pityNotes, #notes + 1, notes)
 	local water = if biome then Biomes.Get(biome).place else "this water"
 	local baitId = if type(data.baitId) == "string" then data.baitId else ""
 	local baitDef = Baits.Get(baitId)
@@ -177,6 +219,7 @@ function CatchOdds.Sheet(data: { [string]: any }): OddsSheet
 		subtitle = `One cast in {water} with {bait}.`,
 		lines = lines,
 		notes = notes,
+		pity = pity,
 	}
 end
 

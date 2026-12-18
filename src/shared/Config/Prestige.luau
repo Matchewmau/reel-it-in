@@ -20,6 +20,8 @@
 local Types = require(script.Parent.Parent.Types)
 local PondConfig = require(script.Parent.PondConfig)
 local Creatures = require(script.Parent.Creatures)
+local Baits = require(script.Parent.Baits)
+local Rarities = require(script.Parent.Rarities)
 
 type PrestigeState = Types.PrestigeState
 type CreatureInstance = Types.CreatureInstance
@@ -554,6 +556,185 @@ end
 
 function Prestige.IsBiomeUnlocked(tideLevel: number, biome: string): boolean
 	return tideLevel >= Prestige.BiomeLevel(biome)
+end
+
+-- F6 Challenge Tides (retention build plan, Group C) ---------------------------------------
+-- From Tide 3 a run can be played under one optional rule. Reaching every Gold slot and doing
+-- the Tide Reset under it pays the rule's title (Config/Titles, source kind "Challenge") and its
+-- pond trim (cosmetic; derived from owning the title). Pearls are paid normally and nothing else
+-- extra: no Pearls, Luck, odds or Gold, so a challenge never speeds the next run
+-- (`reports/Volcanic vents and prestige shop.md`: "a unique title and pond cosmetic, never
+-- power"). After Tide 3 a reset unlocks nothing new (audit ECO-2); this is the status layer.
+--
+-- When a rule applies. Choosing one at the very start of a run (no Gold slot bought this run and
+-- under FreshRunGold earned since the reset) starts it at once; otherwise it is armed and starts at
+-- the next Tide Reset. So a rule always covers a whole run: no picking a rule at slot 7.
+-- Dropping it (AbandonChallengeTide) is always allowed and costs nothing but the title.
+--
+-- Enforcement is server-side: FishingService asks PrestigeService.ChallengeAllows for the water,
+-- the rod and the bait of every cast and for every rod equip (refusal reason "ChallengeRule").
+--
+-- Run length: tools/sim/prestige.luau plays each rule from the Tide 3 state and asserts the
+-- challenge run takes TargetRunRatio x the same player's normal run (a real challenge, not a
+-- multi-day grind). Measured numbers: research_notes/Build/groupC_long_loops.md.
+export type ChallengeRuleDef = {
+	id: string, -- ChooseChallengeTide(ruleId)
+	group: string, -- the title / trim belongs to the group (the three One Water rules share one)
+	name: string,
+	description: string, -- one line for the Tide page
+	forbids: "Bait" | "Rod" | "Biome",
+	allowRod: string?, -- "Rod": the one rod allowed (stars kept)
+	water: string?, -- "Biome": the one water allowed
+	-- "Biome" rules also refuse every bait from outside that water (the any-water chase baits
+	-- included) and any bait above maxBaitRarity. Measured (tools/sim/prestige.luau, Tide-3 run):
+	-- one water alone 1.02-1.13x a normal run, one water + its own bait 1.00-1.56x, one water +
+	-- its own Common bait ~1.7x; TargetRunRatio is 1.3-3x, so the rule is the last one.
+	waterBaitOnly: boolean?,
+	maxBaitRarity: string?, -- highest bait rarity a waterBaitOnly rule accepts
+	titleId: string,
+	trimId: string, -- pond trim cosmetic (renderer not built yet: handoff)
+	trimName: string,
+}
+
+Prestige.ChallengeTides = {
+	UnlockTide = 3,
+	-- A run counts as "just started" (rule starts at once) while no Gold slot is bought and the
+	-- Gold earned since the reset is under the first Gold slot's price.
+	FreshRunGold = PondConfig.SlotCosts[PondConfig.FreeSlots + 1],
+	-- Challenge run length / the same player's normal run, median (tools/sim/prestige.luau).
+	TargetRunRatio = { min = 1.3, max = 3.0 },
+	Rules = {
+		{
+			id = "BareHook",
+			group = "BareHook",
+			name = "Bare Hook",
+			description = "No bait at all: every cast is a bare hook.",
+			forbids = "Bait",
+			titleId = "BareHookLegend",
+			trimId = "BareHookTrim",
+			trimName = "Weathered Hook Trim",
+		},
+		{
+			id = "StarterRod",
+			group = "StarterRod",
+			name = "Starter Rod",
+			description = "Only the Driftwood Rod (its stars stay).",
+			forbids = "Rod",
+			allowRod = "DriftwoodRod", -- Rods.Starter (economy.luau 7f checks they match)
+			titleId = "DriftwoodPurist",
+			trimId = "DriftwoodTrim",
+			trimName = "Driftwood Purist Trim",
+		},
+		{
+			id = "OneWaterFreshwater",
+			group = "OneWater",
+			name = "One Water: the River",
+			description = "Fish only in the River, Falls and Lagoon, with Earthworms or a bare hook.",
+			forbids = "Biome",
+			water = "Freshwater",
+			waterBaitOnly = true,
+			maxBaitRarity = "Common",
+			titleId = "SingleWaterSage",
+			trimId = "OneWaterTrim",
+			trimName = "Sage's Stone Trim",
+		},
+		{
+			id = "OneWaterSaltwater",
+			group = "OneWater",
+			name = "One Water: the Abyss",
+			description = "Fish only in The Abyss, with Krill Paste or a bare hook.",
+			forbids = "Biome",
+			water = "Saltwater",
+			waterBaitOnly = true,
+			maxBaitRarity = "Common",
+			titleId = "SingleWaterSage",
+			trimId = "OneWaterTrim",
+			trimName = "Sage's Stone Trim",
+		},
+		{
+			id = "OneWaterThermal",
+			group = "OneWater",
+			name = "One Water: the Ember Grotto",
+			description = "Fish only in the Ember Grotto, with Vent Shrimp or a bare hook.",
+			forbids = "Biome",
+			water = "Thermal",
+			waterBaitOnly = true,
+			maxBaitRarity = "Common",
+			titleId = "SingleWaterSage",
+			trimId = "OneWaterTrim",
+			trimName = "Sage's Stone Trim",
+		},
+	} :: { ChallengeRuleDef },
+}
+
+local challengeById: { [string]: ChallengeRuleDef } = {}
+for _, rule in Prestige.ChallengeTides.Rules do
+	assert(challengeById[rule.id] == nil, `Prestige: duplicate Challenge Tide {rule.id}`)
+	assert(#rule.id <= 32, `Prestige: Challenge Tide id {rule.id} is too long for the save`)
+	assert(rule.forbids ~= "Rod" or rule.allowRod ~= nil, `Prestige: {rule.id} needs allowRod`)
+	assert(rule.forbids ~= "Biome" or rule.water ~= nil, `Prestige: {rule.id} needs a water`)
+	challengeById[rule.id] = rule
+end
+
+function Prestige.GetChallenge(ruleId: string): ChallengeRuleDef?
+	return challengeById[ruleId]
+end
+
+-- The rule a run is under right now (nil = none, or only armed for the next reset).
+function Prestige.ActiveChallenge(challenge: { ruleId: string, startedAt: number }?): ChallengeRuleDef?
+	if not challenge or challenge.ruleId == "" or challenge.startedAt <= 0 then
+		return nil
+	end
+	return challengeById[challenge.ruleId]
+end
+
+-- Is the rule only armed (it starts at the next Tide Reset)?
+function Prestige.ChallengePending(challenge: { ruleId: string, startedAt: number }?): boolean
+	return challenge ~= nil and challenge.ruleId ~= "" and challenge.startedAt <= 0
+end
+
+local function rarityOrder(rarity: string): number
+	for index, id in Rarities.Order do
+		if id == rarity then
+			return index
+		end
+	end
+	return math.huge
+end
+
+-- Does a rule allow `id` of `kind`? (allowed, refusal message). Pure, shared with the sims.
+function Prestige.ChallengeAllows(rule: ChallengeRuleDef?, kind: string, id: string): (boolean, string?)
+	if rule and kind == "Bait" and rule.waterBaitOnly then
+		local bait = Baits.Get(id)
+		local maxOrder = if rule.maxBaitRarity then rarityOrder(rule.maxBaitRarity) else math.huge
+		if bait and (bait.biome ~= rule.water or rarityOrder(bait.rarity) > maxOrder) then
+			return false, `{rule.name} Challenge Tide: only this water's Common bait (or a bare hook) this run.`
+		end
+		return true, nil
+	end
+	if not rule or rule.forbids ~= kind then
+		return true, nil
+	end
+	if kind == "Bait" then
+		return false, `{rule.name} Challenge Tide: no bait this run. Cast with a bare hook.`
+	elseif kind == "Rod" then
+		if id == rule.allowRod then
+			return true, nil
+		end
+		return false, `{rule.name} Challenge Tide: only the Driftwood Rod this run.`
+	elseif kind == "Biome" then
+		if id == rule.water then
+			return true, nil
+		end
+		return false, `{rule.name} Challenge Tide: this run fishes only one water.`
+	end
+	return true, nil
+end
+
+-- Is the run "just started" (a chosen rule applies at once rather than at the next reset)?
+function Prestige.IsFreshRun(state: ShopState?, goldSlotsUnlocked: number, lifetimeSinceReset: number): boolean
+	return goldSlotsUnlocked <= PondConfig.FreeSlots + Prestige.KeptSlots(state)
+		and lifetimeSinceReset < Prestige.ChallengeTides.FreshRunGold
 end
 
 return Prestige
