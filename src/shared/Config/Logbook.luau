@@ -200,9 +200,11 @@ export type WeeklyDef = {
 	requires: string?, -- a feature flag in Logbook.Enabled that must be on (e.g. "Shoals")
 }
 
--- Features some goals need. Shoal goals stay out of the roll until Shoal Runs (F4) ship.
+-- Features some goals need. Shoal Runs (F4, ShoalService fires ShoalCatch) shipped with the
+-- retention build, so the Shoal goal is in the roll; set false to pull it (e.g. with
+-- Shoals.Enabled = false). The sims never progress it (no shoals modelled): conservative.
 Logbook.Enabled = {
-	Shoals = false,
+	Shoals = true,
 }
 
 -- Sized for three play sessions a week (~240 landed catches at the guided sim's pace): each goal
@@ -474,12 +476,14 @@ end
 
 -- Next goal for the HUD (Group B's GoalTracker) ------------------------------------------------
 
+-- The shape Group B's GoalTracker reads (title, detail?, progress 0..1), plus the raw counts.
 export type NextGoalView = {
 	kind: string, -- "Weekly" | "Page"
 	title: string,
-	progress: number,
+	detail: string, -- "3 / 10 · +300 stamps" / "120 / 240 stamps · page 7 of 30"
+	progress: number, -- 0..1
+	count: number,
 	goal: number,
-	detail: string, -- "+300 stamps" / "Page 7 of 30"
 }
 
 -- The unfinished weekly goal nearest to done; if none is left this week, the next page.
@@ -498,12 +502,14 @@ function Logbook.NextGoal(snapshot: { [string]: any }?): NextGoalView?
 				local share = progress / goal.goal
 				if share > bestShare then
 					bestShare = share
+					local count = math.min(progress, goal.goal)
 					best = {
 						kind = "Weekly",
 						title = tostring(goal.title),
-						progress = math.min(progress, goal.goal),
+						detail = `{count} / {goal.goal} · +{Logbook.StampsPerWeekly} stamps`,
+						progress = count / goal.goal,
+						count = count,
 						goal = goal.goal,
-						detail = `+{Logbook.StampsPerWeekly} stamps`,
 					}
 				end
 			end
@@ -514,12 +520,16 @@ function Logbook.NextGoal(snapshot: { [string]: any }?): NextGoalView?
 	end
 	local stamps = if type(view.stamps) == "number" then view.stamps else 0
 	local page = Logbook.PagesFor(stamps) + 1
+	local count = stamps % Logbook.StampsPerPage
 	return {
 		kind = "Page",
-		title = if page > Logbook.Pages then "Fill a bonus page" else `Fill Logbook page {page}`,
-		progress = stamps % Logbook.StampsPerPage,
+		title = if page > Logbook.Pages then "Fill a bonus Logbook page" else `Fill Logbook page {page}`,
+		detail = if page > Logbook.Pages
+			then `{count} / {Logbook.StampsPerPage} stamps · bonus page (bait)`
+			else `{count} / {Logbook.StampsPerPage} stamps · page {page} of {Logbook.Pages}`,
+		progress = count / Logbook.StampsPerPage,
+		count = count,
 		goal = Logbook.StampsPerPage,
-		detail = if page > Logbook.Pages then "Bonus page: bait" else `Page {page} of {Logbook.Pages}`,
 	}
 end
 

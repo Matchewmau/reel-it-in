@@ -95,10 +95,11 @@ Net.Functions = {
 	--   "InvitePrompt" | "InviteClosed" | "FavoriteAsk" | "FavoriteResult" | "ShareResult"). Records
 	--   into profile.prompts and fires GameEvents "SocialAction". Never rewarded.
 	"SocialAction",
-	-- F6 (PrestigeService): (ruleId: string) -> { ok, challenge } start a Challenge Tide rule for
-	--   the current run; refusals carry reason "ChallengeRule". Not available until Group C builds it.
+	-- F6 (PrestigeService): (ruleId: string) -> { ok, challenge, started } arm a Challenge Tide rule
+	--   (Tide 3+, nothing armed, line in). It starts now on a fresh run, else at the next Tide
+	--   Reset. Casts and rod equips a rule refuses answer reason "ChallengeRule".
 	"ChooseChallengeTide",
-	-- F6 (PrestigeService): () -> { ok } drop the current Challenge Tide rule (no reward, no penalty).
+	-- F6 (PrestigeService): () -> { ok, challenge } drop the current Challenge Tide rule (no reward, no penalty).
 	"AbandonChallengeTide",
 }
 
