@@ -88,6 +88,18 @@ local function grantMutations(options: { [string]: any }): ({ MutationId }?, str
 	return Mutations.Normalize(merged), nil
 end
 
+-- True when any option is NaN or infinite. Every comparison with NaN is false, so the range
+-- checks below would let it through (integrated playtest 2026-12-19: GrantCreature ratio NaN
+-- saved a NaN-weight fish, SetTide level NaN set the Tide level to 0).
+local function hasNonFiniteNumber(options: { [string]: any }): boolean
+	for _, value in options do
+		if type(value) == "number" and (value ~= value or math.abs(value) == math.huge) then
+			return true
+		end
+	end
+	return false
+end
+
 local function toWeather(value: any): WeatherId?
 	if value == "Clear" then
 		return "Clear"
@@ -188,6 +200,9 @@ function DevService.Run(player: Player, command: any, args: any, live: boolean, 
 		return fail("That command only works in Studio.")
 	end
 	local options: { [string]: any } = if type(args) == "table" then args else {}
+	if hasNonFiniteNumber(options) then
+		return fail("Numbers must be finite.")
+	end
 
 	if command == "GrantCreature" then
 		local species = if type(options.speciesId) == "string" then Creatures.Get(options.speciesId) else nil

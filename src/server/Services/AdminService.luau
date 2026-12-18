@@ -51,7 +51,8 @@ local function notify(player: Player, text: string, kind: string)
 	Net.Event("Notify"):FireClient(player, text, kind)
 end
 
--- "1.5m" -> 1500000, "2e6" -> 2000000, "250" -> 250. nil when it is not a number.
+-- "1.5m" -> 1500000, "2e6" -> 2000000, "250" -> 250. nil when it is not a finite number
+-- (Luau's tonumber accepts "nan", "inf" and "1e999").
 local function parseNumber(token: string?): number?
 	if not token then
 		return nil
@@ -59,7 +60,7 @@ local function parseNumber(token: string?): number?
 	local lower = string.lower(token)
 	local direct = tonumber(lower)
 	if direct then
-		return direct
+		return if direct == direct and math.abs(direct) ~= math.huge then direct else nil
 	end
 	local body, suffix = string.match(lower, "^([%d%.]+)([kmbt])$")
 	if body and suffix then
