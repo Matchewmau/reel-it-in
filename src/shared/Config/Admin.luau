@@ -59,5 +59,10 @@ end
 Admin.MaxZoneNameLength = 64 -- StartShoal: longer than any FishingZones part name
 Admin.MaxSecretPityCasts = 100000 -- SetSecretPity: far above any pity threshold
 Admin.MaxWeekOffset = 52 -- SetWeekOffset: a year either way
+-- SetAway (welcome-back card QA, integration 2026-12-19): sets the ReturnAwaySeconds /
+-- ReturnOfflineGold attributes TravelService writes on join. Studio only (not in LiveCommands):
+-- the card would show an offline Gold figure the player was never paid.
+Admin.MaxAwaySeconds = 30 * 86400 -- a month; the card only needs Onboarding.WelcomeBack.MinAwaySeconds (4 h)
+Admin.MaxAwayGold = 1e12 -- the same ceiling as SetOffline
 
 return Admin

@@ -42,7 +42,7 @@ local WEATHER = { "Clear", "Rain", "Storm" }
 
 -- Retention build QA (Step 0, 2026-12-19): sent as a second help line.
 local HELP_RETENTION = "QA: shoal <zone> | secretpity <biome> <casts> | completeguide | resetprompts"
-	.. " | weekoffset <weeks> (Studio only)."
+	.. " | weekoffset <weeks> | away <time: 5h, 90m, 3600> [gold] (last two Studio only)."
 
 local admins: { [Player]: boolean } = {}
 local lastCommandAt: { [Player]: number } = {}
@@ -161,6 +161,27 @@ local function buildRetention(sub: string, args: { string }): (Built?, string?)
 			command = "SetWeekOffset",
 			options = { weeks = weeks },
 			describe = `Logbook week offset {weeks} (whole server)`,
+		},
+			nil
+	elseif sub == "away" then
+		-- "5h", "90m", "45s", "2d" or plain seconds; the welcome-back card needs 4 h or more.
+		local amount, unit = string.match(string.lower(args[1] or ""), "^([%d%.]+)([smhd]?)$")
+		local value = if amount then tonumber(amount) else nil
+		if not value then
+			return nil, "Usage: away <time: 5h, 90m, 3600> [gold]"
+		end
+		local unitSeconds = if unit == "d" then 86400 elseif unit == "h" then 3600 elseif unit == "m" then 60 else 1
+		local seconds = math.floor(value * unitSeconds)
+		local gold = parseNumber(args[2])
+		if args[2] and not gold then
+			return nil, "Usage: away <time: 5h, 90m, 3600> [gold]"
+		end
+		return {
+			command = "SetAway",
+			options = { seconds = seconds, gold = gold },
+			describe = if gold
+				then `away {seconds} s with {Format.Number(gold)} offline Gold (card only)`
+				else `away {seconds} s (card only)`,
 		},
 			nil
 	end
