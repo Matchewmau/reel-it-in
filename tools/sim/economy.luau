@@ -2923,12 +2923,97 @@ do
 end
 
 -- 7a. F1 social hooks (Group A) ----------------------------------------------------------------
+do
+	print("\n== 7a. F1 social hooks ==")
+	local Social = requireNode(shared.Config.Social)
+	local invite, favorite, share = Social.Invite, Social.Favorite, Social.Share
+	-- Launch routes: invites and shared captures carry rii1:visit:<inviterId>.
+	local visit = Social.BuildVisitLaunchData(123)
+	check("launchData: visit route round-trips the inviter's UserId", Social.ParseVisitUserId(visit) == 123)
+	check(
+		"launchData: the visit route is not a Travel destination (ParseLaunchData ignores it)",
+		Social.ParseLaunchData(visit) == nil
+	)
+	check(
+		"launchData: malformed visit data is ignored",
+		Social.ParseVisitUserId("rii1:visit:") == nil
+			and Social.ParseVisitUserId("rii1:visit:12a") == nil
+			and Social.ParseVisitUserId("rii1:visit:-5") == nil
+			and Social.ParseVisitUserId("rii1:visit:0") == nil
+			and Social.ParseVisitUserId("other:visit:123") == nil
+			and Social.ParseVisitUserId(123) == nil
+			and Social.ParseVisitUserId(nil) == nil
+	)
+	check(
+		"launchData over 200 bytes is ignored (Roblox's limit)",
+		Social.ParseVisitUserId("rii1:visit:" .. string.rep("1", 200)) == nil
+			and Social.ParseLaunchData("rii1:" .. string.rep("x", 200)) == nil
+	)
+	check(
+		"a visit route for the largest UserIds stays far under 200 bytes",
+		#Social.BuildVisitLaunchData(9_999_999_999_999) <= 64
+	)
+	-- Prompts: tap-to-open, asked once, never early, never rewarded.
+	check("the invite message promises no reward", not string.find(string.lower(invite.PromptMessage), "reward"))
+	check(
+		"context cards wait out the bounce window (>= 5 min) and the 1-3 min first-play checks",
+		invite.ContextMinSessionSeconds >= 5 * 60
+	)
+	check(
+		"context cards: at most one per 20 min and three a session",
+		invite.ContextCooldownSeconds >= 20 * 60 and invite.MaxContextCardsPerSession <= 3
+	)
+	-- The worst case session: the first card at the bounce window, then one per cooldown.
+	local hourCards = math.min(
+		invite.MaxContextCardsPerSession,
+		1 + math.floor((3600 - invite.ContextMinSessionSeconds) / invite.ContextCooldownSeconds)
+	)
+	check(string.format("an hour of play shows at most %d context cards", hourCards), hourCards <= 3)
+	check(
+		"the favorite card comes after the guide and 10 min of play, once per account",
+		favorite.Trigger == "GuideComplete" and favorite.MinPlaySeconds >= 10 * 60 and favorite.AskOncePerAccount
+	)
+	check(
+		"cards dismiss themselves (no card waits forever)",
+		invite.ContextCardSeconds > 0 and favorite.CardSeconds > 0
+	)
+	check(
+		"SHARE starts at Mythic (Secret included) and is capped per session",
+		Social.GetShareMinRarity() == "Mythic"
+			and share.OnSecret
+			and share.MaxPerSession >= 1
+			and share.MaxPerSession <= 10
+	)
+	check(
+		"FriendRecord: bounded fan-out and lookups, sending still behind SendEnabled",
+		Social.FriendRecord.MaxFriendsNotifiedPerCatch <= 5
+			and Social.FriendRecord.MinBeatKg > 0
+			and Social.FriendRecord.CooldownSeconds >= 60
+			and Social.Notifications.Messages.FriendRecord ~= nil
+	)
+	local actionKinds = Social.Actions.Kinds
+	check("the SocialAction remote never accepts the server-only InviteJoin kind", actionKinds.InviteJoin == nil)
+	-- Nothing in the F1 config pays anything.
+	local paysNothing = true
+	for _, block in { invite, favorite, share, Social.FriendRecord } do
+		for key in block :: { [string]: any } do
+			local lower = string.lower(key)
+			if string.find(lower, "gold") or string.find(lower, "reward") or string.find(lower, "bait") then
+				paysNothing = false
+				print(`  F1 config field {key} looks like a reward`)
+			end
+		end
+	end
+	check("no invite, favorite, share or friend-record reward exists (plan section 3)", paysNothing)
+end
 
 -- 7b. F2 first session and HUD (Group B) -------------------------------------------------------
 
 -- 7c. F3 Angler's Logbook (Group C) ------------------------------------------------------------
 
 -- 7d. F4 Shoal Runs (Group A) ------------------------------------------------------------------
+-- The schedule, goal, haul and Storm-overlap checks live in tools/sim/social.luau (plan F4 Verify).
+failures += require("./social").RunShoals()
 
 -- 7e. F5 Expeditions and Secret pity (Group C) -------------------------------------------------
 

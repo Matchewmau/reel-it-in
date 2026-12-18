@@ -5,7 +5,9 @@
 --     (Player attribute FishingState ~= "Idle") inside the same fishing zone
 --     (Workspace.Map.FishingZones.*, by character position) for SustainSeconds, the
 --     server summons a Storm through WeatherService.StartEvent. One summon per
---     CooldownSeconds per server; announced to everyone.
+--     CooldownSeconds per server; announced to everyone. A running Shoal (F4, ShoalService)
+--     counts like any zone: three anglers fishing a shoal start the same summon, with no
+--     rule change (plan F4), so a shoal is where a summon most often happens.
 --   * Big-catch spectacle + ride-along: a Mythic or Colossal catch (GameEvents "Catch")
 --     sends every client a "Spectacle" (SocialController draws the ride-along ring on
 --     top of the existing Announce banner + skybeam), and players within
