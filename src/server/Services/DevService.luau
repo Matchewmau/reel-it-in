@@ -191,6 +191,9 @@ function DevService.Run(player: Player, command: any, args: any, live: boolean, 
 			mutations = mutations,
 			colossal = ratio >= Creatures.Weight.ColossalMinRatio,
 			caughtAt = os.time(),
+			-- Not caught: its sales and pond income never count as earned (Gold Earned board, Tide
+			-- Pearls), in Studio and live alike (2026-12-18 audit, P1-4).
+			granted = true,
 		}
 		profile.discovered[species.id] = true
 

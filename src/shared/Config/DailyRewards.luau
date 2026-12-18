@@ -74,8 +74,8 @@ DailyRewards.Week = {
 		flatGold = 20_000,
 		incomeSeconds = 300, -- was 240 + a Free Rod Pull
 		baits = {
-			{ id = "GlowingFirefly", amount = 5 }, -- one Merchant bundle (15k Gold)
-			{ id = "SquidInkCapsule", amount = 5 }, -- one Merchant bundle (15k Gold)
+			{ id = "GlowingFirefly", amount = 5 }, -- one counter bundle (40k Gold)
+			{ id = "SquidInkCapsule", amount = 5 }, -- one counter bundle (40k Gold)
 		},
 	},
 } :: { DayReward }

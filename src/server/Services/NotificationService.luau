@@ -15,6 +15,10 @@
 --   * launchData routing: a join from one of our notifications carries
 --     "<prefix>:pond" or "<prefix>:zone:<Biome>" (Social.ParseLaunchData). The client is
 --     told the destination and asks TravelService for it through the normal Teleport remote.
+--     A join from an invite or a shared capture carries "<prefix>:visit:<inviterId>"
+--     (Social.ParseVisitUserId, F1): the friend is sent to the inviter's pond ("Pond", plot)
+--     if the inviter is in this server. It fires GameEvents "SocialAction" with the server-only
+--     kind "InviteJoin" (result "HostHere" / "HostAway"; the remote never accepts that kind).
 --   * Sending (Social.Notifications.SendEnabled, off until Creator Hub setup is done):
 --     when a player with pond income leaves, a "vault full" notice is queued in a
 --     MemoryStore sorted map with sendAt = now + PondConfig.Offline.MaxSeconds (when their
@@ -163,6 +167,27 @@ local function routeFromLaunchData(player: Player)
 		return player:GetJoinData()
 	end)
 	if not ok or type(joinData) ~= "table" then
+		return
+	end
+	-- F1 invite / shared capture: "rii1:visit:<inviterId>". Walk the friend to the inviter's pond
+	-- when the inviter is in this server with a plot; otherwise they stay at their own pond (where
+	-- everyone arrives). The client asks the normal Teleport remote ("Pond", plot), so
+	-- TravelService still checks the trip.
+	local visitId = Social.ParseVisitUserId(joinData.LaunchData)
+	if visitId then
+		local host = Players:GetPlayerByUserId(visitId)
+		local plot = if host and host ~= player then PondService.GetPlot(host) else 0
+		GameEvents.Fire(player, "SocialAction", 1, {
+			kind = "InviteJoin",
+			result = if plot > 0 then "HostHere" else "HostAway",
+		})
+		if host and plot > 0 then
+			Net.Event("Social"):FireClient(player, "Route", {
+				destination = "Pond",
+				plot = plot,
+				hostName = host.DisplayName,
+			})
+		end
 		return
 	end
 	local destination = Social.ParseLaunchData(joinData.LaunchData)

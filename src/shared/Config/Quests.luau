@@ -211,7 +211,7 @@ Quests.Daily = {
 		rewardIncomeSeconds = 60,
 		rewardBait = { id = "AmethystLure", amount = 3 }, -- was 1 Starlight Roe (see ExpandPond)
 	},
-	-- Was "DailyWish: pull a rod at the Rod Gacha Shrine". A Gold pull is a flat 25M since
+	-- Was "DailyWish: pull a rod at the Rod Gacha Shrine". A Gold pull is a flat 125M (was 25M) since
 	-- 2026-12-18, which a new player cannot pay for days, so the daily slot asks for the Merchant's
 	-- random deal instead (40 Gold when it is a Common bait, 32k when it is a Rare one).
 	{

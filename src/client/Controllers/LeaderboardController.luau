@@ -25,6 +25,7 @@ local Tokens = require(script.Parent.Parent.UI.Tokens)
 
 local ClientState = require(script.Parent.Parent.ClientState)
 local Kit = require(script.Parent.Parent.UI.Kit)
+local SocialController = require(script.Parent.SocialController) -- F1: INVITE on the Friends filter
 
 type BoardKey = Types.LeaderboardBoardKey
 type Entry = Types.LeaderboardEntry
@@ -112,6 +113,7 @@ local scopeRow: Frame
 local serverNote: TextLabel
 local tabButtons: { [TabKey]: TextButton } = {}
 local scopeButtons: { [Scope]: TextButton } = {}
+local inviteButton: TextButton? = nil -- F1: shown with the Friends filter; opens Roblox's invite on tap
 
 local isOpen = false
 local activeBoard: TabKey = "heaviest"
@@ -351,6 +353,9 @@ local function render()
 	serverNote.Visible = isServer
 	for scope, button in scopeButtons do
 		styleToggle(button, scope == activeScope)
+	end
+	if inviteButton then
+		inviteButton.Visible = activeScope == "Friends"
 	end
 
 	clearList()
@@ -667,6 +672,26 @@ local function build()
 			end
 		end)
 	end
+	-- F1: invite friends right where their board is (Kelp: an action, not a filter toggle).
+	local invite = Kit.RoleButton({
+		Name = "InviteFriends",
+		Text = "INVITE",
+		TextSize = T.Text.Caption,
+		Size = UDim2.fromOffset(0, controlHeight),
+		AutomaticSize = Enum.AutomaticSize.X,
+		LayoutOrder = 3,
+		Visible = false,
+		Parent = scopeRow,
+	}, "Kelp", controlHeight)
+	local invitePadding = invite:FindFirstChild("LipPadding")
+	if invitePadding and invitePadding:IsA("UIPadding") then
+		invitePadding.PaddingLeft = UDim.new(0, T.Space.M)
+		invitePadding.PaddingRight = UDim.new(0, T.Space.M)
+	end
+	invite.Activated:Connect(function()
+		SocialController.PromptInvite("friends")
+	end)
+	inviteButton = invite
 	refreshButton = Kit.RoleButton({
 		Name = "Refresh",
 		Text = "REFRESH",

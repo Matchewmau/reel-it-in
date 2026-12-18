@@ -80,6 +80,12 @@ LiveEvents.EventMax = 3
 -- (Luck deviation row in CLAUDE.md: Mythic 0.91%, Legendary 5.2%).
 LiveEvents.EffectiveMin = 0.25
 LiveEvents.EffectiveMax = 5
+-- The mutation multiplier has its own, lower ceiling (2026-12-18 audit, P1-2). Mutations stack
+-- (every mutation rolls on its own, Mutations.CombinedMultiplier), so the multiplier is close to
+-- exponential in what it does: at 5x a Chronos + Starlight Roe cast on a Storm night averaged
+-- x39 per catch with 94% of catches x20 or more (x7.25 at 1x). At 1.5x the same cast stays near
+-- its 1x value; tools/sim/economy.luau ("live events") checks the bound. Was EffectiveMax (5).
+LiveEvents.MutationEffectiveMax = 1.5
 
 LiveEvents.MaxEvents = 32 -- calendar entries read; the rest are ignored
 LiveEvents.MinEventSeconds = 5 * 60
@@ -91,8 +97,11 @@ LiveEvents.TickSeconds = 5 -- LiveConfigService re-resolves this often
 -- The default weekly slot: Saturday 14:00 UTC (morning in the Americas, afternoon in
 -- Europe), with a Storm hour before it. Storm (+35% Rare+, 2.5x mutations) is the
 -- game's best weather, so the hour before each update is the best hour of the week.
+-- Off by default (2026-12-18 audit, was true): the HUD counts down to "the next update", which is
+-- only honest in a week that has one ("no fake urgency"). Turn it on in Configs (UpdateSchedule)
+-- for weeks that ship an update.
 LiveEvents.DefaultSchedule = {
-	enabled = true,
+	enabled = false,
 	weekday = 6,
 	hourUtc = 14,
 	boostMinutes = 60,
@@ -475,12 +484,12 @@ function LiveEvents.Resolve(calendar: { LiveEvent }, schedule: UpdateSchedule, n
 	}
 end
 
--- base x event, clamped to the effective range.
+-- base x event, clamped to the effective range (mutation: its own lower ceiling).
 function LiveEvents.Effective(base: Multipliers, event: Multipliers): Multipliers
 	return {
 		luck = math.clamp(base.luck * event.luck, LiveEvents.EffectiveMin, LiveEvents.EffectiveMax),
 		gold = math.clamp(base.gold * event.gold, LiveEvents.EffectiveMin, LiveEvents.EffectiveMax),
-		mutation = math.clamp(base.mutation * event.mutation, LiveEvents.EffectiveMin, LiveEvents.EffectiveMax),
+		mutation = math.clamp(base.mutation * event.mutation, LiveEvents.EffectiveMin, LiveEvents.MutationEffectiveMax),
 	}
 end
 
