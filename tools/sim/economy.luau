@@ -625,9 +625,11 @@ do
 			and #scheduleProblems == 1
 	)
 	local default = LiveEvents.ParseSchedule(nil)
+	-- Off by default (audit 2026-12-18): a countdown to "the next update" is honest only in a week
+	-- that ships one. Turned on in Configs, it is Saturday 14:00 UTC with a Storm hour.
 	check(
-		"default update slot is Saturday 14:00 UTC with a Storm hour",
-		default.enabled and default.weekday == 6 and default.hourUtc == 14 and default.boostWeather == "Storm"
+		"default update slot is off, and Saturday 14:00 UTC with a Storm hour when turned on",
+		not default.enabled and default.weekday == 6 and default.hourUtc == 14 and default.boostWeather == "Storm"
 	)
 end
 
@@ -635,7 +637,9 @@ print("\n== Live events: resolution ==")
 do
 	local thu = LiveEvents.ParseTime("2026-12-17T09:30:00Z") :: number
 	local sat = LiveEvents.ParseTime("2026-12-19T14:00:00Z") :: number
-	local schedule = LiveEvents.DefaultSchedule
+	-- The default slot is off; these tests turn it on, as in a week that ships an update.
+	local schedule = table.clone(LiveEvents.DefaultSchedule)
+	schedule.enabled = true
 	check("next update from Thursday is Saturday 14:00", LiveEvents.NextUpdateAt(schedule, thu) == sat)
 	check(
 		"at the update instant the next slot is a week later",
@@ -677,8 +681,93 @@ do
 		"effective multipliers are clamped",
 		effective.luck == LiveEvents.EffectiveMax
 			and effective.gold == LiveEvents.EffectiveMin
-			and effective.mutation == 2
+			and effective.mutation == LiveEvents.MutationEffectiveMax
 	)
+
+	-- P1-2 (audit 2026-12-18): the live mutation multiplier has its own ceiling. Mutations stack, so
+	-- the multiplier acts almost exponentially; measured on the strongest cast the game allows
+	-- (Chronos Sovereign Rod at max stars + Starlight Roe on a Storm night) and on a plain cast
+	-- (starter rod, Earthworm, clear day). Bounds: at the ceiling the average catch multiplier is at
+	-- most MUTATION_EVENT_BOUND x its 1x value, 3+ stacks stay a small share of plain casts and under
+	-- STRONG_STACK3_MAX of the strongest casts. At the old 5x ceiling the strongest cast went
+	-- x7.27 -> x39 with 3+ stacks on most catches; at 1.5x it measured x7.27 -> x11.6 (3+ stacks
+	-- 11% -> 31%), the plain cast x1.087 -> x1.131.
+	do
+		local MUTATION_EVENT_BOUND = 1.75 -- an event lifts the average catch by at most 75% (5x: +436%)
+		local PLAIN_STACK3_MAX = 0.01 -- 3+ stacks on a plain cast during a capped event
+		local STRONG_STACK3_MAX = 0.40 -- 3+ stacks on the strongest cast during a capped event
+		local SAMPLES = 60_000
+		local chronos = Rods.Defs.ChronosSovereignRod
+		local roe = Baits.Defs.StarlightRoe
+		local worm = Baits.Defs.Earthworm
+		local starter = Rods.Defs[Rods.Starter]
+		local function measure(rod: any, stars: number, bait: any, weather: string, night: boolean, live: number)
+			local stats = Rods.GetStats(rod.id, stars)
+			local ctx = {
+				mutationBonus = Mutations.CombineBonus(stats.mutationBonus, bait.mutationBonus or 0, live),
+				isNight = night,
+				weather = weather,
+				affinity = Mutations.MergeAffinity(rod.mutationAffinity, bait.mutationAffinity),
+				unlocked = Mutations.MergeUnlocks(rod.unlocksMutations, bait.unlocksMutations),
+			}
+			local total, stack3 = 0, 0
+			for _ = 1, SAMPLES do
+				local list = Mutations.RollAll(rng, ctx :: any)
+				total += Mutations.CombinedMultiplier(list)
+				if #list >= 3 then
+					stack3 += 1
+				end
+			end
+			return total / SAMPLES, stack3 / SAMPLES
+		end
+		local cap = LiveEvents.MutationEffectiveMax
+		local strong1, strongStack1 = measure(chronos, Rods.Stars.Max, roe, "Storm", true, 1)
+		local strongCap, strongStackCap = measure(chronos, Rods.Stars.Max, roe, "Storm", true, cap)
+		local strongOld = measure(chronos, Rods.Stars.Max, roe, "Storm", true, LiveEvents.EffectiveMax)
+		local plain1, plainStack1 = measure(starter, 1, worm, "Clear", false, 1)
+		local plainCap, plainStackCap = measure(starter, 1, worm, "Clear", false, cap)
+		print(
+			string.format(
+				"  live mutation: strongest cast x%.2f at 1x, x%.2f at the %.1fx ceiling (x%.2f at %gx), 3+ stacks %.1f%% -> %.1f%%",
+				strong1,
+				strongCap,
+				cap,
+				strongOld,
+				LiveEvents.EffectiveMax,
+				strongStack1 * 100,
+				strongStackCap * 100
+			)
+		)
+		print(
+			string.format(
+				"  live mutation: plain cast x%.3f at 1x, x%.3f at the ceiling, 3+ stacks %.2f%% -> %.2f%%",
+				plain1,
+				plainCap,
+				plainStack1 * 100,
+				plainStackCap * 100
+			)
+		)
+		check("the live mutation ceiling is under the Luck / Gold ceiling", cap < LiveEvents.EffectiveMax and cap >= 1)
+		check(
+			`a capped mutation event lifts the strongest cast's average catch by at most x{MUTATION_EVENT_BOUND}`,
+			strongCap <= strong1 * MUTATION_EVENT_BOUND,
+			string.format("(x%.2f vs x%.2f)", strongCap, strong1)
+		)
+		check(
+			`a capped mutation event lifts a plain cast's average catch by at most x{MUTATION_EVENT_BOUND}`,
+			plainCap <= plain1 * MUTATION_EVENT_BOUND
+		)
+		check(
+			`3+ stacks stay under {STRONG_STACK3_MAX * 100}% of the strongest casts during a capped event`,
+			strongStackCap < STRONG_STACK3_MAX,
+			string.format("(%.1f%%)", strongStackCap * 100)
+		)
+		check(
+			`3+ stacks stay under {PLAIN_STACK3_MAX * 100}% of plain casts during a capped event`,
+			plainStackCap < PLAIN_STACK3_MAX,
+			string.format("(%.2f%%)", plainStackCap * 100)
+		)
+	end
 
 	local stormy = LiveEvents.ParseCalendar({
 		{ id = "s", start = sat - 7200, ["end"] = sat - 1800, weather = "Rain" },
@@ -753,13 +842,15 @@ do
 	check("a summon on the plain chain is accepted", Weather.StartEvent(state, rng, t0 + 600, "Storm", 120, "Summon"))
 	check("a summon can replace a summon", Weather.StartEvent(state, rng, t0 + 610, "Rain", 120, "Summon"))
 
-	-- 28 days of the real default schedule + the example calendar, with a summon
+	-- 28 days of the default schedule (on) + the example calendar, with a summon
 	-- attempt every 10-30 min. The forecast must always come true unless a summon
 	-- interrupts, live windows must always show their weather, and summons must never
 	-- start inside one.
 	local start = LiveEvents.ParseTime("2026-12-11T00:00:00Z") :: number
 	local calendar = LiveEvents.ParseCalendar(serde.decode("json", LiveEvents.ExampleCalendarJson))
-	local schedule = LiveEvents.DefaultSchedule
+	-- The default schedule turned on (every week ships an update): the busiest case.
+	local schedule = table.clone(LiveEvents.DefaultSchedule)
+	schedule.enabled = true
 	local walk = Weather.NewScheduler(rng, start, Weather.Calm, Weather.OpeningCalmSeconds)
 	Weather.SetSegments(walk, rng, start, LiveEvents.WeatherSegments(calendar, schedule, start))
 	local t = start
@@ -1233,8 +1324,9 @@ do
 		end
 	end
 	check("completing the Bestiary pays Mythic bait (Starlight Roe)", roe >= 5, `{roe} Roe`)
-	-- Chase-bait supply ceiling: all milestone Roe together stay under a day of Merchant stock
-	-- (~0.33 per hour), so the Index never replaces the Merchant as the Roe faucet.
+	-- Chase-bait supply ceiling: all milestone Roe together stay under about a day of full-stock
+	-- Bait Crate play (~0.31 Roe an hour), so the Index never replaces the crate as the Roe faucet.
+	-- (The label used to say "Merchant": the Merchant stopped selling chase bait on 2026-12-18.)
 	local allRoe = 0
 	for _, def in IndexRewards.Milestones do
 		for _, grant in IndexRewards.BaitGrants(def.reward) do
@@ -1243,7 +1335,7 @@ do
 			end
 		end
 	end
-	check("all Index Roe <= 8 (one-off, under a day of Merchant supply)", allRoe <= 8, `{allRoe} Roe`)
+	check("all Index Roe <= 8 (one-off, about a day of full-stock Bait Crate supply)", allRoe <= 8, `{allRoe} Roe`)
 	check(
 		"the Secret Keeper title sits below the Prismatic capstones (tier 6)",
 		Titles.ForMilestone("SecretKeeper") ~= nil and (Titles.ForMilestone("SecretKeeper") :: any).tier == 6
@@ -2402,15 +2494,19 @@ end
 
 -- 6c. Chase baits: Amethyst Lure, Phoenix Ember, Starlight Roe --------------------------------
 -- A rarity floor zeroes the tiers below it (Creatures.GetRarityWeights); a capped luck tilt puts
--- the rod back in the roll; their supply is the Merchant rotation and rewards only.
+-- the rod back in the roll; their supply is the Bait Crate and rewards only.
 -- reports/Epic and Legend bait design.md has the measurements these checks encode.
 print("\n== Chase baits (rarity floor, tilt, supply) ==")
 do
 	local Monetization = requireNode(shared.Config.Monetization)
 	local EPSILON = 1e-9
-	-- Per-player ceilings, units per hour, from the long-horizon sweep: slot 8 stays >= 2 h
-	-- (Amethyst 20, Phoenix 4, Roe 1 each alone; 10 + 2 + 0.5 together).
-	local SUPPLY_CEILING: { [string]: number } = { AmethystLure = 20, PhoenixEmber = 4, StarlightRoe = 1 }
+	-- Per-player ceilings, units per hour of crate supply. Re-swept on 2026-12-18 (audit P1-1) with
+	-- the guided player, who already opens the crate at its real price and stock: extra free supply
+	-- on top (`longhorizon.luau --amethyst N / --phoenix N / --roe N`, 80 runs, seed 1) kept slot 8
+	-- >= 2 h and the Mythic rod >= 8 h at +20 Amethyst, +4 Phoenix or +1 Roe an hour each alone
+	-- (slot 8 2.00-2.16 h: thin). The ceiling is the full-stock crate rate (7.8 / 1.25 / 0.31) plus
+	-- half of that tested extra. Was 20 / 4 / 1, swept on the old no-bait player.
+	local SUPPLY_CEILING: { [string]: number } = { AmethystLure = 18, PhoenixEmber = 3.25, StarlightRoe = 0.8 }
 	local chase = { "AmethystLure", "PhoenixEmber", "StarlightRoe" }
 	local LUCKS = { 1, 1.2, 1.5, 2, 3, 4, 5, 20, 86.3 }
 

@@ -107,6 +107,11 @@ Prestige.BiomeUnlocks = {
 -- 2.3-2.5 h; run 2 at ~1.07 h (ratio 0.42-0.47; 0.52 with Pearls unspent: kept rods and
 -- Index Luck do most of it); runs 3-6 at ~54-60 min. First pass (+15% income, +20% sell,
 -- 1.6x growth) put run 2 at ~0.42 with Pearls doing twice as much as now.
+-- 2026-12-18 audit (P1-5), guided sim player (tools/sim/model.luau), 40 players, seeds 1-3: run 1
+-- reaches slot 8 at 2.0-2.5 h and pays ~56-61 Pearls; run 2 at 0.55-0.84 of run 1 (0.80-1.03 with
+-- Pearls unspent: the guide, first-catch and Index Gold are paid in run 1 only, so kept rods help
+-- little and Pearls carry the speed-up); runs 3-6 at ~53-80 min. Rising Tide and Appraiser's
+-- Favour now grow 1.15x / 1.25x a level so they stay open over ~12 resets.
 Prestige.Upgrades = {
 	{
 		id = "RisingTide",
@@ -114,8 +119,11 @@ Prestige.Upgrades = {
 		description = "+10% pond Gold/sec",
 		effects = { { key = "PondIncome", perLevel = 0.10 } },
 		maxLevel = 25,
-		baseCost = 3,
-		costGrowth = 1.5,
+		-- 2026-12-18 audit (P1-5): 4 / x1.15, was 3 / x1.5. At x1.5 level 25 cost ~150k Pearls in
+		-- all (unreachable: a reset pays ~60-75 Pearls in the guided sim); now ~850, so the line
+		-- is still being bought around reset 12.
+		baseCost = 4, -- was 3
+		costGrowth = 1.15, -- was 1.5
 	},
 	{
 		id = "AppraisersFavour",
@@ -124,7 +132,7 @@ Prestige.Upgrades = {
 		effects = { { key = "SellPrice", perLevel = 0.10 } },
 		maxLevel = 10,
 		baseCost = 3,
-		costGrowth = 1.5,
+		costGrowth = 1.25, -- was 1.5 (all ten levels ~100 Pearls, was ~340)
 	},
 	{
 		id = "StillWaters",
@@ -211,12 +219,13 @@ Prestige.Shop = {
 		name = "Seed Purse",
 		kind = "SeedPurse",
 		description = "Start every run with Gold",
-		-- 20k, 60k (most of slot 4), 150k (slot 4 and a pull). Not counted as earned, so it
-		-- never pays Pearls back (DataService.AddGold's countsAsEarned). First pass was
-		-- 25k / 100k / 400k: with Deep Foundations it put runs 5-6 at ~31 min, at the floor.
+		-- Slot 4's price, slot 5's, then most of slot 6 (150k / 750k / 4M). Not counted as earned,
+		-- so it never pays Pearls back (DataService.AddGold's countsAsEarned). Was 20k / 60k /
+		-- 150k (first pass 25k / 100k / 400k), set against the old slot prices (75k / 375k):
+		-- after the 2026-12-18 slot reprice (x2-x8) that was under half of slot 4.
 		tideLevel = 1,
 		costs = { 5, 12, 30 },
-		values = { 20_000, 60_000, 150_000 },
+		values = { 150_000, 750_000, 4_000_000 }, -- was 20_000, 60_000, 150_000
 	},
 	{
 		id = "AutoAppraiser",
@@ -246,19 +255,22 @@ Prestige.Shop = {
 		name = "Deep Foundations",
 		kind = "Foundations",
 		description = "Gold pond slots you keep through a Tide Reset",
-		-- Slot 4 (75k), then slot 5 (375k). The requirement is still all 8 Gold slots, so a
-		-- run must still buy slots 6-8 (3.42M, 32.5M, 257M: the real wall) every time.
+		-- Slot 4 (150k), slot 5 (750k), then slot 6 (7.92M). The requirement is still all 8 Gold
+		-- slots, so a run must still buy slots 7-8 (87.1M, 2.08B: the real wall) every time.
+		-- 2026-12-18 audit (P1-5): 30 / 90 Pearls for 0.45M of slots was a trap (a run earned that
+		-- back in minutes, and 90 Pearls was more than a whole reset paid); now 8 / 20 / 45 and a
+		-- third level that keeps slot 6.
 		tideLevel = 3,
-		costs = { 30, 90 }, -- first pass 25 / 60 (see Seed Purse)
-		values = { 1, 2 },
+		costs = { 8, 20, 45 }, -- was 30, 90 (first pass 25 / 60)
+		values = { 1, 2, 3 }, -- was 1, 2
 	},
 	{
 		id = "GeodeSatchel",
 		name = "Geode Satchel",
 		kind = "Exchange",
 		description = "5 Mineral Geodes and 10 Vent Shrimp for the Ember Grotto",
-		-- 2 Pearls for 75k Gold worth of counter bait: a soak for spare Pearls, priced so it
-		-- never beats an upgrade level while one is open.
+		-- 2 Pearls for ~40k Gold of counter bait (5 Geodes 40k + 10 Shrimp 50): a soak for spare
+		-- Pearls, priced so it never beats an upgrade level while one is open.
 		tideLevel = 1,
 		costs = { 2 },
 		values = { 1 },

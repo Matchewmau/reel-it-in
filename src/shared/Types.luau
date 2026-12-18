@@ -28,6 +28,10 @@ export type CreatureInstance = {
 	-- locked, earns nothing and can't be placed or sold (it would otherwise carry a run's
 	-- income into the next one: tools/sim/prestige.luau). Show Off still works.
 	keepsake: boolean?,
+	-- Given by an admin or QA command (DevService GrantCreature), not caught. Its sales and pond
+	-- income still pay Gold but never count as earned: no Gold Earned board, no Tide Pearls
+	-- (2026-12-18 audit, P1-4; DataService.AddGold's countsAsEarned).
+	granted: boolean?,
 }
 
 export type RodState = {
