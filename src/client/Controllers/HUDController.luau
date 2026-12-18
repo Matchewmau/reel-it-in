@@ -1504,7 +1504,8 @@ end
 
 function Fn.shopRows(snapshot: Snapshot): ({ Row }, string)
 	local gacha = Rods.Gacha
-	local pity = snapshot.pity.rod
+	-- Gold pulls' three pity counters (Rods.PityTiers): Epic+ 50, Legendary+ 100, Mythic 200.
+	local pity = Rods.PityFromSave(snapshot.pity)
 
 	-- The server has already granted the pulls; hand the results to the reveal
 	-- animation. The panel closes so the reveal has the whole screen.
@@ -1534,7 +1535,7 @@ function Fn.shopRows(snapshot: Snapshot): ({ Row }, string)
 						oddsModal.Open(function()
 							local current = ClientState.Snapshot
 							return OddsModal.ShrineSheet(
-								if current then current.pity.rod else pity,
+								if current then Rods.PityFromSave(current.pity) else pity,
 								Rods.IsWelcomePull(if current then current.rodPullsBought or 0 else 0, 1)
 							)
 						end)

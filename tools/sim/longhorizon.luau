@@ -16,7 +16,7 @@
 --   --baseline   the pre-audit model, unchanged: pond income and sales only, no bait (unless the
 --                chase flags below give it free), the welcome pull when the ladder reaches it
 --
--- options: --runs N (200)  --hours H (10)  --reel P (0.85 reel success)  --cycle S (22)  --seed N (1)
+-- options: --runs N (200)  --hours H (20)  --reel P (0.85 reel success)  --cycle S (22)  --seed N (1)
 --          --perfect P (0.3: share of landed catches that are Perfect; 1 = every catch, max combo)
 --          --daily H    hours of play per calendar day (1): one session a day; maps play time onto
 --                       the UTC calendar for seasonal species, and (guided) paces the login ladder,
@@ -24,7 +24,11 @@
 --          --baitseconds S (60)  guided: buy a Rare counter bundle when it costs <= S s of income
 --          --crateshare F (0.1)  guided: spend up to F of each rotation's pond income on crates
 --          --nooffline  guided without offline pay (a player who never leaves the game)
---          --cheapest   buy the cheaper of next slot / next pull first (default: slots first)
+--          --cheapest   buy the cheaper of next slot / next pull first (default: slots first, with
+--                       the split below)
+--          --pullshare F (0.5)  guided: once the next Gold slot costs more than --splitminutes M (30)
+--                       of pond income, F of every Gold income goes to rod pulls and the rest saves
+--                       for the slot (0 = slots only: no paid pull before the last Gold slot)
 --          --clear      always clear daytime weather (default: the real weather chain + day/night)
 --          --noindex    leave out permanent Index Luck (the pre-Phase 2.1 model)
 --          --norotate   every species is always in season (the rotation's effect)
@@ -57,9 +61,26 @@ local MutationIndex = requireNode(shared.Config.MutationIndex)
 -- on days 2-7 and 8-28; at a typical 17-35 min of play a day, a Gold ladder that
 -- ends in the first hour or two leaves those days with nothing to work toward.
 -- Since the 2026-12-18 audit (P1-1) the targets are judged on the guided archetype.
+-- 2026-12-19 (owner: 4 free slots, Gold slots to 14, a flat 35M pull, pity 50 / 100 / 200): the
+-- slot-8 marker (>= 2 h) described the old 8-slot wall. The 14-slot ladder is judged on its two
+-- ends instead: the first hour stays a slot every few minutes (EarlySlots), and the last Gold
+-- slot is a long-horizon goal (LastSlot*), with no dead stretch between the late slots
+-- (LateSlotGapMaxHours). The Mythic rod keeps its 8 h floor, now with a hard 200-pull pity:
+-- its median is the time the pull budget reaches ~7B Gold (200 x 35M), so this is a check on
+-- income, not on luck.
 local TARGETS = {
-	MythicRodMinHours = 8, -- median time to own the Mythic rod
-	Slot8MinHours = 2, -- median time to afford pond slot 8
+	MythicRodMinHours = 8, -- median time to own the Mythic rod (unchanged)
+	-- The last Gold slot (PondConfig.MaxGoldSlots, 14) takes 12-20 h of guided play (was: slot 8
+	-- >= 2 h). The upper bound is judged only on runs of at least LastSlotMaxHours.
+	LastSlotMinHours = 12,
+	LastSlotMaxHours = 20,
+	-- Early ladder: the median wait between consecutive Gold slots up to EarlySlots stays under
+	-- MaxSlotGapMinutes (ECO-6: was slots 4-7 of the old ladder). Slot 9 is the old slot 8 after
+	-- the save migration (PondConfig.LegacyFreeSlots).
+	EarlySlots = 9,
+	-- Late ladder: the median wait between consecutive slots after EarlySlots stays under this, so
+	-- a 1-h-a-day player sees a new slot at least every five days.
+	LateSlotGapMaxHours = 5,
 	-- Before this hour, the cheapest Gold item still worth buying must cost at least
 	-- this many seconds of pond income (otherwise purchases stop being decisions).
 	-- Pulls are flat-priced since the tier rework, so a pull counts as the expected Gold to
@@ -67,7 +88,7 @@ local TARGETS = {
 	MinItemIncomeSeconds = 60,
 	ItemCheckUntilHours = 6,
 	-- ECO-6 (audit): no long dead zone in the first hour. The median wait from one Gold slot to
-	-- the next, for slots 5-7, stays under this (a median first session is 17-35 min).
+	-- the next stays under this up to EarlySlots (a median first session is 17-35 min).
 	MaxSlotGapMinutes = 25,
 	-- F5 (retention build, Group C): the Secret Compass exists to cut the Secret Keeper tail. Judged
 	-- only on runs of at least SecretKeeperHorizonHours (the 10 h --strict run cannot see it).
@@ -86,7 +107,7 @@ local TARGETS = {
 local defaults = Model.DefaultSettings()
 local options = {
 	runs = 200,
-	hours = 10,
+	hours = 20, -- was 10: the 14-slot ladder's last slot is a 12-20 h goal (TARGETS.LastSlot*)
 	reel = defaults.reel,
 	cycle = defaults.cycle,
 	seed = 1,
@@ -101,6 +122,8 @@ local options = {
 	phoenixstart = 0,
 	roestart = 0,
 	rewardat = 4,
+	pullshare = defaults.pullShare,
+	splitminutes = defaults.splitMinutes,
 }
 local flags = {
 	strict = false,
@@ -159,11 +182,13 @@ settings.chaseRate = { StarlightRoe = options.roe, PhoenixEmber = options.phoeni
 settings.chaseLump =
 	{ StarlightRoe = options.roestart, PhoenixEmber = options.phoenixstart, AmethystLure = options.amethyststart }
 settings.rewardAt = options.rewardat
+settings.pullShare = options.pullshare
+settings.splitMinutes = options.splitminutes
 
 math.randomseed(options.seed)
 local rng = Loader.Random.new()
 local HORIZON = math.floor(options.hours * 3600)
-local CHECKPOINTS = { 600, 1800, 3600, 2 * 3600, 4 * 3600, 6 * 3600, 10 * 3600 }
+local CHECKPOINTS = { 600, 1800, 3600, 2 * 3600, 4 * 3600, 6 * 3600, 10 * 3600, 15 * 3600, 20 * 3600 }
 local rodIds = Model.RodIds
 local speciesCount, secretCount = Model.SpeciesCount, Model.SecretCount
 
@@ -253,7 +278,14 @@ print(
 		options.perfect * 100,
 		options.cycle,
 		options.seed,
-		if flags.cheapest then "cheapest-first buying" else "slots-first buying",
+		if flags.cheapest
+			then "cheapest-first buying"
+			elseif settings.pullShare > 0 then string.format(
+				"slots first, %.0f%% to pulls while the next slot is > %d min of income",
+				settings.pullShare * 100,
+				settings.splitMinutes
+			)
+			else "slots-first buying",
 		if flags.clear then "always clear daytime" else "real weather + day/night",
 		if flags.noindex then "no Index Luck" else "Index Luck on",
 		if flags.norotate then "no seasons" else `seasons at {options.daily} h of play a day`,
@@ -508,7 +540,7 @@ local function target(label: string, ok: boolean, detail: string)
 	end
 	print(string.format("    %s  %s  %s", if ok then "ok  " else "MISS", label, detail))
 end
-local slot8Time = milestone(function(run)
+local lastSlotTime = milestone(function(run)
 	return run.slots[PondConfig.MaxGoldSlots]
 end)
 target(
@@ -517,25 +549,43 @@ target(
 	`(median {formatTime(mythicRodTime)})`
 )
 target(
-	`pond slot {PondConfig.MaxGoldSlots} takes at least {TARGETS.Slot8MinHours} h`,
-	slot8Time == nil or slot8Time >= TARGETS.Slot8MinHours * 3600,
-	`(median {formatTime(slot8Time)})`
+	`the last Gold slot ({PondConfig.MaxGoldSlots}) takes at least {TARGETS.LastSlotMinHours} h`,
+	(lastSlotTime == nil and options.hours >= TARGETS.LastSlotMinHours)
+		or (lastSlotTime ~= nil and lastSlotTime >= TARGETS.LastSlotMinHours * 3600),
+	`(median {formatTime(lastSlotTime)})`
 )
--- ECO-6: the longest median wait between Gold slots 4-7 (slot 8 is the wall, on purpose).
-local worstGap, worstGapLabel = 0, ""
-for slot = PondConfig.FreeSlots + 2, PondConfig.MaxGoldSlots - 1 do
-	local gap = milestone(function(run)
-		local a, b = run.slots[slot - 1], run.slots[slot]
-		return if a and b then b - a else nil
-	end)
-	if gap and gap > worstGap then
-		worstGap, worstGapLabel = gap, `slot {slot - 1} -> {slot}`
-	end
+if options.hours >= TARGETS.LastSlotMaxHours then
+	target(
+		`the last Gold slot ({PondConfig.MaxGoldSlots}) comes within {TARGETS.LastSlotMaxHours} h`,
+		lastSlotTime ~= nil and lastSlotTime <= TARGETS.LastSlotMaxHours * 3600,
+		`(median {formatTime(lastSlotTime)})`
+	)
 end
+-- ECO-6: the longest median wait between consecutive early Gold slots, and between late ones.
+local function worstGapBetween(first: number, last: number): (number, string)
+	local worst, label = 0, ""
+	for slot = first, last do
+		local gap = milestone(function(run)
+			local a, b = run.slots[slot - 1], run.slots[slot]
+			return if a and b then b - a else nil
+		end)
+		if gap and gap > worst then
+			worst, label = gap, `slot {slot - 1} -> {slot}`
+		end
+	end
+	return worst, label
+end
+local earlyGap, earlyLabel = worstGapBetween(PondConfig.FreeSlots + 2, TARGETS.EarlySlots)
 target(
-	`the wait between Gold slots 4-7 stays under {TARGETS.MaxSlotGapMinutes} min`,
-	worstGap <= TARGETS.MaxSlotGapMinutes * 60,
-	`(longest median gap {formatTime(worstGap)}, {worstGapLabel})`
+	`the wait between Gold slots {PondConfig.FreeSlots + 1}-{TARGETS.EarlySlots} stays under {TARGETS.MaxSlotGapMinutes} min`,
+	earlyGap <= TARGETS.MaxSlotGapMinutes * 60,
+	`(longest median gap {formatTime(earlyGap)}, {earlyLabel})`
+)
+local lateGap, lateLabel = worstGapBetween(TARGETS.EarlySlots + 1, PondConfig.MaxGoldSlots)
+target(
+	`the wait between Gold slots {TARGETS.EarlySlots}-{PondConfig.MaxGoldSlots} stays under {TARGETS.LateSlotGapMaxHours} h`,
+	lateGap <= TARGETS.LateSlotGapMaxHours * 3600,
+	`(longest median gap {formatTime(lateGap)}, {lateLabel})`
 )
 target(
 	`before hour {TARGETS.ItemCheckUntilHours}, the next Gold item costs at least {TARGETS.MinItemIncomeSeconds} s of income`,

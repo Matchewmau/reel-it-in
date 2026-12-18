@@ -336,6 +336,9 @@ export type Profile = {
 	version: number,
 	gold: number,
 	slotsUnlocked: number,
+	-- PondConfig.SlotLadderVersion the slot count was written for (nil = the 3-to-8 ladder; DataService
+	-- migrates it, 2026-12-19)
+	slotLadder: number?,
 	creatures: { [string]: CreatureInstance },
 	pond: { [string]: string },
 	nextUid: number,
@@ -343,10 +346,11 @@ export type Profile = {
 	equippedRod: string,
 	baits: { [string]: number },
 	equippedBait: string,
-	-- rod = Gold rod pulls since the last Epic+ (also free pulls); robuxRod = Robux shrine pulls since
-	-- the last Epic+, its own counter so the two never share pity (audit P0-4); bait = crates since
-	-- the last Epic-or-better bait
-	pity: { rod: number, bait: number, robuxRod: number },
+	-- rod / rodLegendary / rodMythic = Gold rod pulls (free pulls too) since the last Epic+ /
+	-- Legendary+ / Mythic (Rods.PityTiers, 2026-12-19); robuxRod = Robux shrine pulls since the last
+	-- Epic+, its own counter so the two never share pity (audit P0-4); bait = crates since the last
+	-- Epic-or-better bait
+	pity: { rod: number, rodLegendary: number, rodMythic: number, bait: number, robuxRod: number },
 	-- Rod pulls paid for with Gold; prices the next pull (Rods.GetPullCost). Free and
 	-- Robux pulls don't count.
 	rodPullsBought: number,
@@ -398,7 +402,7 @@ export type Snapshot = {
 	equippedRod: string,
 	baits: { [string]: number },
 	equippedBait: string,
-	pity: { rod: number, bait: number, robuxRod: number? },
+	pity: { rod: number, rodLegendary: number?, rodMythic: number?, bait: number, robuxRod: number? },
 	crate: CrateState, -- crate stock left this rotation: Baits.Crate.StockPerRotation - opened
 	rodPullsBought: number, -- price the shop shows: Rods.GetPullCost / Rods.GetMultiCost of this
 	stats: { catches: number, heaviestKg: number, goldEarned: number, mythicsCaught: number },

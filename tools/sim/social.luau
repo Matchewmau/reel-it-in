@@ -19,8 +19,12 @@ local Rods = requireNode(shared.Config.Rods)
 local Baits = requireNode(shared.Config.Baits)
 local PondConfig = requireNode(shared.Config.PondConfig)
 local Weather = requireNode(shared.Config.Weather)
+local Prestige = requireNode(shared.Config.Prestige)
 
-local SLOT8_MIN_HOURS = 2 -- the Phase 1.4 pacing target (longhorizon.luau TARGETS.Slot8MinHours)
+-- 2026-12-19 (14 Gold slots): the wall this guards is now the Tide Reset requirement slot
+-- (Prestige.Requirement, slot 10), not the old last slot 8. Still >= 2 h at the social cap.
+local SLOT8_MIN_HOURS = 2 -- the Phase 1.4 pacing target, now on the requirement slot
+local WALL_SLOT = Prestige.Requirement.GoldSlots
 local ROUTINE_STORM_SHARE = 0.28 -- the pre-Phase 1.5 storm share the plan called "routine"
 local GDD_FRIEND_CAP = 25
 
@@ -129,7 +133,7 @@ local function run(): number
 			local gold, time, slots = 0, 0, PondConfig.FreeSlots
 			local pond: { any } = {}
 			local nextCatch = CAST_CYCLE
-			while slots < PondConfig.MaxGoldSlots and time < HORIZON do
+			while slots < WALL_SLOT and time < HORIZON do
 				time += 1
 				local income = 0
 				for _, creature in pond do
@@ -181,7 +185,7 @@ local function run(): number
 	local capMultiplier = 1 + bonus.MaxPct / 100
 	local solo = slotMinutes(1, 60)
 	local social = slotMinutes(capMultiplier, 60)
-	for slot = PondConfig.FreeSlots + 1, PondConfig.MaxGoldSlots do
+	for slot = PondConfig.FreeSlots + 1, WALL_SLOT do
 		print(
 			string.format(
 				"  slot %d: solo %.1f min | at +%d%% social %.1f min",
@@ -192,9 +196,14 @@ local function run(): number
 			)
 		)
 	end
-	local slot8 = social[PondConfig.MaxGoldSlots] or math.huge
+	local slot8 = social[WALL_SLOT] or math.huge
 	check(
-		string.format("slot 8 at the social cap still takes >= %d h (%.0f min)", SLOT8_MIN_HOURS, slot8),
+		string.format(
+			"slot %d (Tide Reset requirement) at the social cap still takes >= %d h (%.0f min)",
+			WALL_SLOT,
+			SLOT8_MIN_HOURS,
+			slot8
+		),
 		slot8 >= SLOT8_MIN_HOURS * 60
 	)
 

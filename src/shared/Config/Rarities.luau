@@ -22,8 +22,11 @@ export type RarityInfo = {
 	id: Rarity,
 	order: number,
 	dropWeight: number, -- base drop rate in percent
-	goldMin: number, -- base gold/sec band for species of this tier
+	goldMin: number, -- base gold/sec band for species of this tier (Creatures baseGold, before incomeScale)
 	goldMax: number,
+	-- Pond income multiplier for every species of this tier (Creatures.BaseIncome), 2026-12-19.
+	-- baseGold and the bands keep their design values; this is the one knob for a tier's pay.
+	incomeScale: number,
 	luckScaling: number, -- weight is multiplied by luck ^ luckScaling
 	color: Color3,
 	hasAura: boolean,
@@ -74,6 +77,15 @@ local LOST_FISH_REFUND_MAX_BAIT: Rarity = "Common"
 local ORDER: { Rarity } = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret" }
 Rarities.Order = ORDER
 
+-- Tier income scale (incomeScale, 2026-12-19). The owner fixed the rod pull at a flat 35M with a
+-- hard 200-pull Mythic pity, so the Mythic rod costs at most ~7B Gold of pulls. At the old pay a
+-- guided player banked that in ~3.6 h (tools/sim/longhorizon.luau, 14-slot ladder, half of income
+-- to pulls once the next slot is far). Pond income is what has to give, and it is cut where it
+-- grows: the Epic-and-up fish that fill a pond from hour ~1. Common and Uncommon keep their pay, so
+-- the first session (the guide, slots 5-8) runs on the same numbers as before; Rare x0.7, Epic
+-- x0.37, Legendary / Mythic / Secret x0.16. Each tier still pays more than every fish of the tier
+-- below at the same weight (top Rare 43 < bottom Epic 44, top Epic 89 < bottom Legendary 96).
+-- Measured (longhorizon.luau --strict, seeds 1-3): research_notes/Build/economy_retune_owner.md.
 Rarities.Info = {
 	Common = {
 		id = "Common",
@@ -81,6 +93,7 @@ Rarities.Info = {
 		dropWeight = 52.0,
 		goldMin = 2,
 		goldMax = 5,
+		incomeScale = 1, -- 2026-12-19: unchanged
 		luckScaling = 0,
 		color = Color3.fromRGB(205, 208, 214),
 		hasAura = false,
@@ -104,6 +117,7 @@ Rarities.Info = {
 		dropWeight = 28.0,
 		goldMin = 8,
 		goldMax = 18,
+		incomeScale = 1, -- 2026-12-19: unchanged
 		luckScaling = 0.25,
 		color = Color3.fromRGB(88, 212, 96), -- was 64,156,255 (blue): UI redesign restores the green-blue-purple-orange ladder
 		hasAura = false,
@@ -127,6 +141,7 @@ Rarities.Info = {
 		dropWeight = 13.0,
 		goldMin = 30,
 		goldMax = 65,
+		incomeScale = 0.7, -- 2026-12-19: pays 21-43 Gold/s at 1x weight (was 30-62)
 		luckScaling = 0.6,
 		color = Color3.fromRGB(56, 150, 255), -- was 72,214,104 (green): see Uncommon
 		hasAura = false,
@@ -150,6 +165,7 @@ Rarities.Info = {
 		dropWeight = 5.0,
 		goldMin = 120,
 		goldMax = 250,
+		incomeScale = 0.37, -- 2026-12-19: 44-89 (was 120-240)
 		luckScaling = 1,
 		color = Color3.fromRGB(178, 92, 255),
 		hasAura = true,
@@ -173,6 +189,7 @@ Rarities.Info = {
 		dropWeight = 1.7,
 		goldMin = 500,
 		goldMax = 1200,
+		incomeScale = 0.16, -- 2026-12-19: 96-184 (was 600-1150)
 		luckScaling = 1,
 		color = Color3.fromRGB(255, 150, 36), -- was 255,176,46: moved toward orange, away from Gold-currency yellow
 		hasAura = true,
@@ -196,6 +213,7 @@ Rarities.Info = {
 		dropWeight = 0.3,
 		goldMin = 2500,
 		goldMax = 6000,
+		incomeScale = 0.16, -- 2026-12-19: 416-832 (was 2600-5200)
 		luckScaling = 1,
 		color = Color3.fromRGB(255, 70, 170), -- was 255,72,88: red is reserved for alerts (Coral); Mythic is rose-magenta
 		hasAura = true,
@@ -226,6 +244,7 @@ Rarities.Info = {
 		dropWeight = 0.02,
 		goldMin = 12000,
 		goldMax = 30000,
+		incomeScale = 0.16, -- 2026-12-19: 2,560-3,520 (was 16k-22k)
 		luckScaling = 1,
 		-- Spectral aquamarine (hue ~167): off every rarity hue, off red (Coral alerts), the Gold
 		-- yellow, Mythic's rose-magenta and its rainbow rim (a rainbow reads as a *mutation* in the

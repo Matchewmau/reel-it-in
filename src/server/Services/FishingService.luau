@@ -267,7 +267,7 @@ local function isBiomeOpen(profile: Profile, biome: Biome): boolean
 end
 
 local function biomeLockedMessage(biome: Biome): string
-	return `This water opens at Tide level {Prestige.BiomeLevel(biome)}. Own all {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`
+	return `This water opens at Tide level {Prestige.BiomeLevel(biome)}. Own {Prestige.Requirement.GoldSlots} pond slots, then do a Tide Reset.`
 end
 
 -- The rod a cast uses: the equipped one, or the starter if that is missing or unknown.

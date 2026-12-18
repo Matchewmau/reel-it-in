@@ -46,6 +46,7 @@ export type OddsSheet = {
 	lines: { OddsLine },
 	notes: { string },
 	pity: PityInfo?, -- shown as a bar above the table
+	pities: { PityInfo }?, -- several bars (the Rod Shrine's Epic+ / Legendary+ / Mythic), after `pity`
 }
 
 export type Handle = {
@@ -68,7 +69,7 @@ local MODAL_ZINDEX = 50
 
 -- Sheet builders --------------------------------------------------------------------------
 
-local function addPullLines(lines: { OddsLine }, pity: number, guaranteeEpic: boolean, minRarity: Rarity?)
+local function addPullLines(lines: { OddsLine }, pity: Rods.RodPity, guaranteeEpic: boolean, minRarity: Rarity?)
 	local total = 0
 	for _, entry in Rods.GetPullOdds(pity, guaranteeEpic, minRarity) do
 		local def = Rods.Get(entry.rodId)
@@ -84,16 +85,54 @@ local function addPullLines(lines: { OddsLine }, pity: number, guaranteeEpic: bo
 	table.insert(lines, { label = "Total", pct = total, color = C.Mist })
 end
 
-local function pityNotes(pity: number): { string }
-	local untilPity = Rods.PullsUntilPity(pity)
+local function tierLabel(rarity: Rarity): string
+	return if rarity == "Mythic" then "Mythic" else `{rarity}+`
+end
+
+-- Gold pulls: one line per pity tier (Rods.PityTiers), then the long-run rates.
+local function shrinePityNotes(pity: Rods.RodPity): { string }
+	local notes: { string } = {}
+	for _, tier in Rods.PityTiers do
+		local left = Rods.PullsUntilPity(pity, tier.key)
+		if left then
+			local count = tier.threshold - left
+			table.insert(
+				notes,
+				if left <= 1
+					then `{tierLabel(tier.rarity)} guaranteed on your next pull.`
+					else `{tierLabel(tier.rarity)} guaranteed in {left} pulls (pity {count}/{tier.threshold}).`
+			)
+		end
+	end
+	table.insert(
+		notes,
+		"Each counter resets when that tier or better lands. When two are due on the same pull, the higher one wins."
+	)
+	table.insert(
+		notes,
+		`With pity, the long-run rates are at least {Format.Odds(Rods.ConsolidatedRate("Epic") * 100)} Epic+, {Format.Odds(
+			Rods.ConsolidatedRate("Legendary") * 100
+		)} Legendary+ and {Format.Odds(Rods.ConsolidatedRate("Mythic") * 100)} Mythic per pull ({Format.Odds(
+			Rods.ChanceAtLeast("Epic") * 100
+		)} / {Format.Odds(Rods.ChanceAtLeast("Legendary") * 100)} / {Format.Odds(Rods.ChanceAtLeast("Mythic") * 100)} before pity).`
+	)
+	table.insert(notes, "Gold pulls and free pulls share these counters. Robux Shrine Blessings have their own.")
+	table.insert(notes, NO_BOOST_NOTE)
+	table.insert(notes, ROUNDING_NOTE)
+	return notes
+end
+
+-- Robux Shrine Blessings: their own Epic+ counter only.
+local function blessingPityNotes(pity: number): { string }
+	local left = Rods.PullsUntilPity({ epic = pity }) or 1
 	return {
-		if untilPity <= 1
+		if left <= 1
 			then "Epic+ guaranteed on your next pull."
-			else `Epic+ guaranteed in {untilPity} pulls (pity {pity}/{Rods.Gacha.PityThreshold}).`,
-		`With pity, the long-run Epic+ rate is {Format.Odds(Rods.ConsolidatedEpicRate() * 100)} per pull ({Format.Odds(
+			else `Epic+ guaranteed in {left} pulls (pity {pity}/{Rods.Gacha.PityThreshold}).`,
+		`With pity, the long-run Epic+ rate is at least {Format.Odds(Rods.ConsolidatedEpicRate() * 100)} per pull ({Format.Odds(
 			Rods.EpicPlusChance() * 100
 		)} before pity).`,
-		"Pity is shared by Gold pulls and Shrine Blessings, and resets on any Epic+.",
+		"Shrine Blessings keep their own pity counter, separate from Gold pulls, and it resets on any Epic+.",
 		NO_BOOST_NOTE,
 		ROUNDING_NOTE,
 	}
@@ -101,9 +140,9 @@ end
 
 -- One shrine pull at the player's current pity (Gold pulls). `welcome` = the next single pull is
 -- the free welcome pull (Rods.IsWelcomePull), which is Rods.WelcomeMinRarity or better.
-function OddsModal.ShrineSheet(pity: number, welcome: boolean?): OddsSheet
+function OddsModal.ShrineSheet(pity: Rods.RodPity, welcome: boolean?): OddsSheet
 	local lines: { OddsLine } = {}
-	local notes = pityNotes(pity)
+	local notes = shrinePityNotes(pity)
 	if welcome then
 		local minRarity: Rarity = Rods.WelcomeMinRarity()
 		table.insert(lines, { label = `Your free welcome pull ({minRarity} or better)` })
@@ -115,17 +154,36 @@ function OddsModal.ShrineSheet(pity: number, welcome: boolean?): OddsSheet
 		table.insert(lines, { label = "Your next pull" })
 		addPullLines(lines, pity, false)
 	end
-	if pity + 1 < Rods.Gacha.PityThreshold then
-		table.insert(lines, { label = "Pity pull (guaranteed Epic+)" })
-		addPullLines(lines, Rods.Gacha.PityThreshold - 1, false)
+	-- What each guarantee pull rolls (only the ones not already the next pull).
+	local due = Rods.DuePity(pity)
+	for index = #Rods.PityTiers, 1, -1 do
+		local tier = Rods.PityTiers[index]
+		local rarity: Rarity = tier.rarity
+		if due ~= rarity then
+			table.insert(lines, { label = `Pity pull (guaranteed {tierLabel(rarity)})` })
+			addPullLines(lines, Rods.PityDueAt(rarity), false)
+		end
 	end
 	table.insert(notes, 2, `Every Gold pull costs {Format.Number(Rods.Gacha.PullCost)} Gold, however many you buy.`)
+	local pities: { PityInfo } = {}
+	for _, tier in Rods.PityTiers do
+		local left = Rods.PullsUntilPity(pity, tier.key)
+		if left then
+			local rarity: Rarity = tier.rarity
+			table.insert(pities, {
+				current = tier.threshold - left,
+				threshold = tier.threshold,
+				reward = tierLabel(rarity),
+				color = Kit.RarityColor(rarity),
+			})
+		end
+	end
 	return {
 		title = "ROD SHRINE ODDS",
 		subtitle = "Each pull gives one rod. Duplicates add a shard toward the rod's next star.",
 		lines = lines,
 		notes = notes,
-		pity = { current = pity, threshold = Rods.Gacha.PityThreshold },
+		pities = pities,
 	}
 end
 
@@ -133,16 +191,16 @@ end
 function OddsModal.BlessingSheet(name: string, pulls: number, pity: number): OddsSheet
 	local lines: { OddsLine } = {}
 	table.insert(lines, { label = "First pull (guaranteed Epic+)" })
-	addPullLines(lines, pity, true)
+	addPullLines(lines, { epic = pity }, true)
 	if pulls > 1 then
 		table.insert(lines, { label = `Pulls 2-{pulls} (each, pity applies)` })
-		addPullLines(lines, 0, false)
+		addPullLines(lines, { epic = 0 }, false)
 	end
 	return {
 		title = string.upper(name) .. " ODDS",
 		subtitle = `{pulls} pull{if pulls == 1 then "" else "s"}. Paid with Robux.`,
 		lines = lines,
-		notes = pityNotes(pity),
+		notes = blessingPityNotes(pity),
 		pity = { current = pity, threshold = Rods.Gacha.PityThreshold },
 	}
 end
@@ -391,6 +449,11 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 		if pity then
 			order += 1
 			addPityMeter(pity, order)
+		end
+		local extras: { PityInfo } = sheet.pities or {}
+		for _, extra in extras do
+			order += 1
+			addPityMeter(extra, order)
 		end
 		for _, line in sheet.lines do
 			order += 1

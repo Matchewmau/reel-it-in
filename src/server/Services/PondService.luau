@@ -453,7 +453,7 @@ local function handlePlace(player: Player, uid: any, slot: any): { [string]: any
 		return fail("Invalid request.")
 	end
 	if not profile.creatures[uid] then
-		return fail("You don't own that creature.")
+		return fail("You don't own that fish.")
 	end
 	if profile.creatures[uid].keepsake == true then
 		return fail("Keepsakes are trophies: show them off, they don't go in the pond.")
@@ -591,10 +591,10 @@ local function handleSell(player: Player, uid: any): { [string]: any }
 	end
 	local creature = profile.creatures[uid]
 	if not creature then
-		return fail("You don't own that creature.")
+		return fail("You don't own that fish.")
 	end
 	if creature.locked == true then
-		return fail("Unlock this creature before selling it.")
+		return fail("Unlock this fish before selling it.")
 	end
 	if findSlotOf(profile, uid) then
 		return fail("Remove it from your pond before selling.")
@@ -621,7 +621,7 @@ local function handleToggleLock(player: Player, uid: any): { [string]: any }
 	end
 	local creature = profile.creatures[uid]
 	if not creature then
-		return fail("You don't own that creature.")
+		return fail("You don't own that fish.")
 	end
 
 	if creature.keepsake == true then
@@ -684,9 +684,9 @@ local function handleSellBulk(player: Player, uids: any): { [string]: any }
 	local soldCount = #soldUids
 	if soldCount == 0 then
 		if skippedLocked > 0 then
-			return fail("All selected creatures are locked.")
+			return fail("All selected fish are locked.")
 		end
-		return fail("No sellable creatures selected.")
+		return fail("No sellable fish selected.")
 	end
 
 	for _, uid in soldUids do

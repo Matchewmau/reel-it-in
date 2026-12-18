@@ -179,6 +179,11 @@ export type Settings = {
 	retention: boolean, -- guided: Logbook, Expeditions and the Secret Compass (Group C)
 	pity: boolean, -- guided + retention: the Secret Compass (Creatures.SecretPity)
 	challenge: string?, -- a Prestige.ChallengeTides rule id for every run (nil = none)
+	-- guided (2026-12-19, 14-slot pond): once the next Gold slot costs more than splitMinutes of
+	-- pond income, this share of every Gold income goes to rod pulls while the rest saves for the
+	-- slot (0 = the old slots-first buyer: no paid pull before the last Gold slot)
+	pullShare: number,
+	splitMinutes: number,
 }
 
 function Model.DefaultSettings(): Settings
@@ -206,6 +211,13 @@ function Model.DefaultSettings(): Settings
 		retention = true,
 		pity = true,
 		challenge = nil,
+		-- Half to the Shrine, half to the pond, once the next slot is more than 30 min of income
+		-- away: the NEXT GOAL card always shows the slot (GoalTracker), but at 35M a pull is minutes
+		-- of income from hour ~1, so a slots-only player (pullShare 0) is not a real one: with 14
+		-- Gold slots they would make no paid pull for 10+ hours. A judgement call, not live data;
+		-- longhorizon.luau reports --pullshare 0 / 0.25 / 0.75 and --cheapest beside it.
+		pullShare = 0.5,
+		splitMinutes = 30,
 	}
 end
 
@@ -213,7 +225,7 @@ end
 
 export type Carry = {
 	owned: { [string]: { stars: number, shards: number } },
-	pity: number,
+	pity: any, -- Rods.RodPity: Gold pulls' Epic / Legendary / Mythic counters
 	pullsBought: number,
 	discovered: { [string]: boolean },
 	discoveredCount: number,
@@ -255,7 +267,7 @@ function Model.NewCarry(rng: any, settings: Settings): Carry
 	end
 	return {
 		owned = { [Rods.Starter] = { stars = 1, shards = 0 } },
-		pity = 0,
+		pity = Rods.NewPity(),
 		pullsBought = 0,
 		discovered = {},
 		discoveredCount = 0,
@@ -303,6 +315,7 @@ export type RunResult = {
 	cheapestItem: { [number]: number? }, -- checkpoint -> seconds of income (nil = nothing left)
 	pullSeconds: { [number]: number? }, -- checkpoint -> one Gold pull in seconds of income
 	pulls: number,
+	mythicPulls: number?, -- pulls made (this run) when the Mythic rod landed
 	casts: number,
 	catches: number,
 	perfects: number,
@@ -327,7 +340,8 @@ export type RunResult = {
 export type Limits = {
 	horizon: number, -- run length cap (seconds)
 	checkpoints: { number }?,
-	stopAfterSlot8: number?, -- end the run this many seconds after the last Gold slot
+	stopAfterSlot8: number?, -- end the run this many seconds after `stopSlot` is bought
+	stopSlot: number?, -- the slot that starts that clock (default the Tide Reset requirement)
 	-- Tide Reset state for this run (prestige.luau): Rising Tide etc. read carry.prestige.
 }
 
@@ -389,6 +403,9 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 	local crateRotation, cratesOpened = -1, 0
 	local stockChase: { [string]: number } = { StarlightRoe = 0, PhoenixEmber = 0, AmethystLure = 0 }
 	local now = 0 -- second of the run
+	-- Split buying (settings.pullShare): Gold set aside for rod pulls while saving for a far slot.
+	local pullBank = 0
+	local splitting = false
 
 	local fireEarn: (number) -> () = function(_amount: number) end
 	local function addGold(amount: number, source: string, earned: boolean?)
@@ -396,6 +413,9 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 			return
 		end
 		gold += amount
+		if splitting then
+			pullBank += amount * settings.pullShare
+		end
 		result.goldBy[source] = (result.goldBy[source] or 0) + amount
 		if earned == false then
 			result.unearned += amount
@@ -409,6 +429,7 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 	end
 	local function spend(amount: number, sink: string)
 		gold -= amount
+		pullBank = math.min(pullBank, math.max(0, gold))
 		result.spentBy[sink] = (result.spentBy[sink] or 0) + amount
 	end
 	local function addBait(id: string, amount: number)
@@ -477,6 +498,9 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 	local function pullOnce(time: number, minRarity: any)
 		result.pulls += 1
 		local rodId, newPity = Rods.RollPull(rng, carry.pity, nil, minRarity)
+		if Rods.Defs[rodId].rarity == "Mythic" then
+			result.mythicPulls = result.mythicPulls or result.pulls
+		end
 		carry.pity = newPity
 		local state = carry.owned[rodId]
 		if state then
@@ -1012,7 +1036,8 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 	local horizon = limits.horizon
 	local nextCast = settings.cycle
 	local dayLength = settings.daily * 3600
-	local slot8At: number? = nil
+	local slot8At: number? = nil -- when limits.stopSlot was bought (prestige.luau's reset clock)
+	local stopSlot = limits.stopSlot or Prestige.Requirement.GoldSlots
 	for time = 1, horizon do
 		now = time
 		carry.playTime += 1
@@ -1070,32 +1095,64 @@ function Model.Run(rng: any, settings: Settings, carry: Carry, limits: Limits): 
 			fire("RodPull", 1)
 		end
 
-		-- Spend greedily on the next ladder item.
-		while true do
-			local kind, cost = nextPurchase()
-			if not kind or gold < cost then
-				break
-			end
-			if kind == "slot" then
-				spend(cost, "slots")
-				slots += 1
-				result.slots[slots] = time
-				if slots == PondConfig.MaxGoldSlots then
-					slot8At = time
-				end
-				fire("BuySlot", 1)
-				recomputeIncome()
-			elseif kind == "pull" then
+		-- Split buying: while the next Gold slot is far (more than splitMinutes of income) and a
+		-- rod is still missing, pullShare of every Gold income is set aside for the Shrine.
+		local function buyPulls(budget: number)
+			while not allRodsOwned() do
 				local welcome = Rods.IsWelcomePull(carry.pullsBought, 1)
+				local single = Rods.GetPullCost(carry.pullsBought)
 				local multiCost = Rods.GetMultiCost(carry.pullsBought)
-				local count = if not welcome and gold >= multiCost then Rods.Gacha.MultiCount else 1
-				spend(if count == 1 then cost else multiCost, "pulls")
+				local count = if not welcome
+						and budget >= multiCost
+						and gold >= multiCost
+					then Rods.Gacha.MultiCount
+					else 1
+				local cost = if count == 1 then single else multiCost
+				if budget < cost or gold < cost then
+					return budget
+				end
+				spend(cost, "pulls")
+				budget -= cost
 				carry.pullsBought += count
 				for index = 1, count do
 					pullOnce(time, if welcome and index == 1 then Rods.WelcomeMinRarity() else nil)
 				end
 				fire("RodPull", count)
 				refreshBestRod()
+			end
+			return budget
+		end
+		if guided and settings.pullShare > 0 then
+			local nextSlotCost = PondConfig.SlotCosts[slots + 1]
+			splitting = nextSlotCost ~= nil
+				and not allRodsOwned()
+				and carry.pullsBought > 0
+				and nextSlotCost > settings.splitMinutes * 60 * income
+			if not splitting then
+				pullBank = 0
+			elseif pullBank > 0 then
+				pullBank = math.max(0, buyPulls(math.min(pullBank, gold)))
+			end
+		end
+
+		-- Spend greedily on the next ladder item (the pull bank is not the slot's money).
+		while true do
+			local kind, cost = nextPurchase()
+			if not kind or gold - (if kind == "slot" then pullBank else 0) < cost then
+				break
+			end
+			if kind == "slot" then
+				spend(cost, "slots")
+				slots += 1
+				result.slots[slots] = time
+				if slots == stopSlot then
+					slot8At = time
+				end
+				fire("BuySlot", 1)
+				recomputeIncome()
+			elseif kind == "pull" then
+				pullBank = 0
+				buyPulls(gold)
 			else
 				spend(cost, "fusion")
 				local fuseId = cheapestFusion()
