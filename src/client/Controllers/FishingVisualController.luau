@@ -32,6 +32,7 @@ local CastPose = require(Shared.Config.CastPose)
 local Performance = require(Shared.Config.Performance)
 local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
+local GearStyles = require(Shared.Config.GearStyles)
 
 local Effects = require(script.Parent.Parent.Visual.Effects)
 local FinishFx = require(script.Parent.Parent.Visual.FinishFx)
@@ -42,6 +43,7 @@ local AudioController = require(script.Parent.AudioController)
 type Visual = {
 	rodId: string,
 	skinId: string, -- "" = no finish
+	styleKey: string, -- worn bobber + line styles (Config/GearStyles); a change rebuilds the visual
 	folder: Folder,
 	rod: Model, -- parented to `folder` while shown
 	handle: BasePart, -- the anchored part we position each frame
@@ -254,6 +256,34 @@ local function buildRod(rodId: string, skinId: string): (Model, BasePart, Attach
 	return model, fallbackHandle, fallbackTip, nil, false
 end
 
+-- Worn gear styles (Config/GearStyles, Player attributes): the key the rebuild check compares.
+local function styleKeyOf(player: Player): string
+	local bobber = GearStyles.FromAttribute(player, "Bobber")
+	local line = GearStyles.FromAttribute(player, "Line")
+	return `{if bobber then bobber.id else ""},{if line then line.id else ""}`
+end
+
+-- Bobber parts a style recolours: the top float takes colors[1], the bottom colors[2]. Names
+-- from tools/studio/BuildGear.luau BOBBER_DESIGN, plus the stand-in's Top / RootPart.
+local BOBBER_STYLE_PARTS: { [string]: number } = {
+	FloatRed = 1,
+	FloatRedCap = 1,
+	Antenna = 1,
+	Top = 1,
+	FloatWhite = 2,
+	FloatWhiteCap = 2,
+	RootPart = 2,
+}
+
+local function styleBobber(bobber: Model, style: GearStyles.StyleDef)
+	for _, part in bobber:GetDescendants() do
+		local slot = if part:IsA("BasePart") then BOBBER_STYLE_PARTS[part.Name] else nil
+		if slot and part:IsA("BasePart") then
+			part.Color = style.colors[slot] or style.colors[1]
+		end
+	end
+end
+
 -- Returns the bobber model, its root and the attachment the line ties to.
 local function buildBobber(): (Model, BasePart, Attachment)
 	local authored = assetModel("Props", "Bobber")
@@ -460,6 +490,11 @@ local function build(player: Player, rodId: string, skinId: string): Visual
 
 	local rod, handle, tip, reel, isFinishModel = buildRod(rodId, skinId)
 	local bobber, bobberRoot, lineEnd = buildBobber()
+	local bobberStyle = GearStyles.FromAttribute(player, "Bobber")
+	if bobberStyle then
+		styleBobber(bobber, bobberStyle)
+	end
+	local lineStyle = GearStyles.FromAttribute(player, "Line")
 
 	local rodDef = Rods.Get(rodId)
 	local skin = Monetization.GetRodSkin(skinId)
@@ -503,7 +538,7 @@ local function build(player: Player, rodId: string, skinId: string): Visual
 	line.Width1 = 0.06
 	line.FaceCamera = true
 	line.Segments = 12
-	line.Color = ColorSequence.new(Color3.fromRGB(240, 240, 240))
+	line.Color = ColorSequence.new(if lineStyle then lineStyle.colors[1] else Color3.fromRGB(240, 240, 240))
 	line.Transparency = NumberSequence.new(0.2)
 	line.LightInfluence = 0
 	line.Enabled = false
@@ -560,6 +595,7 @@ local function build(player: Player, rodId: string, skinId: string): Visual
 	return {
 		rodId = rodId,
 		skinId = skinId,
+		styleKey = styleKeyOf(player),
 		folder = folder,
 		rod = rod,
 		handle = handle,
@@ -957,7 +993,12 @@ function FishingVisualController.Start()
 				local rawSkin = player:GetAttribute("RodSkin")
 				local skinId = if type(rawSkin) == "string" then rawSkin else ""
 				local existing: Visual? = visuals[player]
-				if existing and existing.rodId == rodId and existing.skinId == skinId then
+				if
+					existing
+					and existing.rodId == rodId
+					and existing.skinId == skinId
+					and existing.styleKey == styleKeyOf(player)
+				then
 					update(player, existing, now, dt)
 				else
 					destroy(player)

@@ -226,6 +226,12 @@ local function sourceFor(name: string, amount: number, context: { [string]: any 
 	elseif name == "ShoalHaul" then
 		-- F4 Shoal Runs (Group A): the server-wide shoal goal filled; one haul per player per shoal.
 		return TX_GAMEPLAY, "ShoalHaul"
+	elseif name == "LogbookPage" then
+		-- F3 Angler's Logbook (Group C): a page of the season track paid out.
+		return TX_GAMEPLAY, "LogbookPage"
+	elseif name == "ExpeditionStep" then
+		-- F5 Expeditions (Group C): one SKU per chain, so each water's chain reads on its own.
+		return TX_GAMEPLAY, "Expedition_" .. tostring(context.chainId or "Unknown")
 	elseif name == "AdminGrant" then
 		-- Gold an admin command added (AdminService). Logged so the Gold total reconciles;
 		-- filter the SKU out of the Economy dashboard to see player-earned Gold only.
@@ -380,6 +386,21 @@ local function onEvent(player: Player, name: string, amount: number, context: { 
 			tostring(context.key or "Unknown"),
 			tostring(context.category or "Unknown"),
 		})
+	-- Retention build (F3 Logbook, F5 Secret Compass, F6 Challenge Tides; Group C). Their Gold
+	-- (LogbookPage, ExpeditionStep) is in sourceFor above; these are the non-Gold beats.
+	elseif name == "WeeklyGoal" then
+		logCustom(player, "LogbookWeeklyGoal", 1, { tostring(context.goalId or "Unknown") })
+	elseif name == "SecretPity" then
+		logCustom(player, "SecretCompass", 1, { tostring(context.biome or "Unknown") })
+	elseif name == "ChallengeTideStart" then
+		logCustom(player, "ChallengeTideStart", 1, { tostring(context.ruleId or "Unknown") })
+	elseif name == "ChallengeTideComplete" then
+		logCustom(
+			player,
+			"ChallengeTideComplete",
+			if type(context.level) == "number" then context.level else 1,
+			{ tostring(context.ruleId or "Unknown") }
+		)
 	end
 end
 

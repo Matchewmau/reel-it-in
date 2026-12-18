@@ -42,6 +42,8 @@ local Format = require(Shared.Util.Format)
 local Quests = require(Shared.Config.Quests)
 local Onboarding = require(Shared.Config.Onboarding)
 local Glossary = require(Shared.Config.Glossary)
+local Logbook = require(Shared.Config.Logbook)
+local Expeditions = require(Shared.Config.Expeditions)
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local AudioController = require(script.Parent.AudioController)
@@ -49,6 +51,8 @@ local SocialController = require(script.Parent.SocialController)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
+local LogbookPage = require(script.Parent.Parent.UI.LogbookPage)
+local ExpeditionPage = require(script.Parent.Parent.UI.ExpeditionPage)
 
 type Action = GoalTracker.Action
 type Goal = GoalTracker.Goal
@@ -179,6 +183,10 @@ local goalsPanel: Frame
 local goalsList: Frame
 local goalRows: { GoalRow } = {}
 local goalSignature = ""
+-- LOGBOOK & EXPEDITIONS section (Group C's long loops; shown once the guide is done)
+local longPanel: Frame
+local logbookRow: GoalRow
+local expeditionRow: GoalRow
 
 local compact = false
 local hudMode: HudQuestsMode = "Popup"
@@ -193,18 +201,6 @@ local previousGuideDone: number? = nil
 
 local handlers: Handlers? = nil
 
--- Group C's pages (UI/LogbookPage, UI/ExpeditionPage) land on another branch: looked up by name
--- and opened through a guarded require; a missing page opens the Quests pop-up instead.
-local function openOptionalPage(moduleName: string): boolean
-	local module = script.Parent.Parent.UI:FindFirstChild(moduleName)
-	if not module or not module:IsA("ModuleScript") then
-		return false
-	end
-	local ok, page = pcall(require, module)
-	local open = if ok and type(page) == "table" then (page :: any).Open else nil
-	return type(open) == "function" and (pcall(open))
-end
-
 local function runAction(action: Action?)
 	if not action then
 		return
@@ -212,11 +208,11 @@ local function runAction(action: Action?)
 	if action.kind == "Quests" then
 		SidebarController.Open()
 		return
-	elseif action.kind == "Logbook" or action.kind == "Expedition" then
-		local page = if action.kind == "Logbook" then "LogbookPage" else "ExpeditionPage"
-		if not openOptionalPage(page) then
-			SidebarController.Open()
-		end
+	elseif action.kind == "Logbook" then
+		LogbookPage.Open()
+		return
+	elseif action.kind == "Expedition" then
+		ExpeditionPage.Open()
 		return
 	end
 	local current = handlers
@@ -743,8 +739,8 @@ end
 
 -- Next goals (after the guide) -------------------------------------------------------
 
-local function buildGoalRow(index: number): GoalRow
-	local row = rowCard(goalsList, index, C.Brass:Lerp(C.Ink, 0.35))
+local function buildGoalRow(parent: Frame, index: number): GoalRow
+	local row = rowCard(parent, index, C.Brass:Lerp(C.Ink, 0.35))
 	row.Name = "Goal" .. index
 	Kit.Padding(row, 10, T.Space.S)
 	Kit.List(row, Enum.FillDirection.Vertical, T.Space.XS)
@@ -870,7 +866,7 @@ local function renderGoals(snapshot: Types.Snapshot?)
 		end
 		table.clear(goalRows)
 		for index, goal in goals do
-			local row = buildGoalRow(index)
+			local row = buildGoalRow(goalsList, index)
 			local goalAction = goal.action
 			row.button.Activated:Connect(function()
 				-- Rows are rebuilt whenever the goal set changes, so this action stays current.
@@ -884,6 +880,55 @@ local function renderGoals(snapshot: Types.Snapshot?)
 		if row then
 			fillGoalRow(row, goal)
 		end
+	end
+end
+
+-- LOGBOOK & EXPEDITIONS: one row each, opening Group C's pages. Text comes from the snapshot
+-- fields LogbookService / ExpeditionService send (`logbook`, `expeditions`, `prestige.level`)
+-- through the same pure helpers GoalTracker uses. Hidden until the guide is done, like NEXT GOALS.
+local function renderLongLoops(snapshot: Types.Snapshot?)
+	if not longPanel then
+		return
+	end
+	local view = if snapshot then snapshot.logbook else nil
+	longPanel.Visible = snapshot ~= nil and GoalTracker.GuideComplete(snapshot) and view ~= nil
+	if not longPanel.Visible then
+		return
+	end
+
+	-- Logbook: pages filled (count), stamps toward the next page (bar), this week's goals (detail).
+	local stamps = if view and type(view.stamps) == "number" then view.stamps else 0
+	local filled = Logbook.PagesFor(stamps)
+	local count = stamps % Logbook.StampsPerPage
+	local weeklyDone, weeklyTotal = 0, 0
+	local weekly: { Types.QuestView } = if view and type(view.weekly) == "table" then view.weekly else {}
+	for _, goal in weekly do
+		weeklyTotal += 1
+		if goal.done then
+			weeklyDone += 1
+		end
+	end
+	local pageLine = if filled >= Logbook.Pages
+		then `{count} / {Logbook.StampsPerPage} stamps to a bonus page`
+		else `{count} / {Logbook.StampsPerPage} stamps to page {filled + 1}`
+	logbookRow.title.Text = Glossary.Logbook
+	logbookRow.detail.Text = `{pageLine} · weekly goals {weeklyDone}/{weeklyTotal}`
+	logbookRow.percent.Text = `{math.min(filled, Logbook.Pages)}/{Logbook.Pages}`
+	local logbookProgress = count / Logbook.StampsPerPage
+	if logbookRow.frame:GetAttribute("Progress") ~= logbookProgress then
+		logbookRow.frame:SetAttribute("Progress", logbookProgress)
+		logbookRow.bar.set(logbookProgress)
+	end
+
+	-- Expeditions: the open step nearest to done; every open chain finished reads DONE.
+	local step = Expeditions.NextStep(snapshot)
+	expeditionRow.title.Text = Glossary.Expeditions
+	expeditionRow.detail.Text = if step then `{step.title} · {step.detail}` else "Every open expedition is finished."
+	expeditionRow.percent.Text = if step then `{math.floor(step.progress * 100)}%` else "DONE"
+	local expeditionProgress = if step then step.progress else 1
+	if expeditionRow.frame:GetAttribute("Progress") ~= expeditionProgress then
+		expeditionRow.frame:SetAttribute("Progress", expeditionProgress)
+		expeditionRow.bar.set(expeditionProgress)
 	end
 end
 
@@ -1234,6 +1279,23 @@ local function buildSections()
 		LayoutOrder = 3,
 		Parent = content,
 	})
+
+	-- LOGBOOK & EXPEDITIONS: one OPEN row per long loop (Lagoon: they only navigate).
+	local long, longRows = section(sectionsHost, "LongLoops", "LOGBOOK & EXPEDITIONS", 4, C.Brass)
+	longPanel = long
+	longPanel.Visible = false
+	logbookRow = buildGoalRow(longRows, 1)
+	logbookRow.frame.Name = "Logbook"
+	logbookRow.button.Text = "OPEN"
+	logbookRow.button.Activated:Connect(function()
+		runPopupAction({ kind = "Logbook", target = "", label = "OPEN" })
+	end)
+	expeditionRow = buildGoalRow(longRows, 2)
+	expeditionRow.frame.Name = "Expeditions"
+	expeditionRow.button.Text = "OPEN"
+	expeditionRow.button.Activated:Connect(function()
+		runPopupAction({ kind = "Expedition", target = "", label = "OPEN" })
+	end)
 end
 
 local function buildPopup()
@@ -1468,6 +1530,7 @@ function SidebarController.Start()
 		renderQuests(snapshot)
 		renderGoals(snapshot)
 		renderNextCard(snapshot)
+		renderLongLoops(snapshot)
 		refreshStoreRow(snapshot)
 		refreshReset()
 	end)

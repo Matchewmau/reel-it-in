@@ -10,8 +10,8 @@
 -- F4 Shoal Runs (retention build): the chip also carries the shoal, from ShoalController.ChipInfo.
 -- A running shoal wins over everything (it lasts 3 min, a live event days) and adds the shared
 -- haul bar under its two lines; a shoal forecast wins over the quiet "Next ..." countdowns but not
--- over a running event or boost. This controller drives ShoalController.Init / Start (the chip is
--- its only HUD), so init.client.luau is unchanged.
+-- over a running event or boost. init.client.luau runs ShoalController.Init / Start (before this
+-- controller), like every other controller.
 
 local Players = game:GetService("Players")
 local TextService = game:GetService("TextService")
@@ -310,11 +310,9 @@ end
 
 function LiveEventController.Init()
 	build()
-	ShoalController.Init()
 end
 
 function LiveEventController.Start()
-	ShoalController.Start()
 	for _, name in ATTRIBUTES do
 		Workspace:GetAttributeChangedSignal(name):Connect(refresh)
 	end

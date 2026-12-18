@@ -49,6 +49,7 @@ local Format = require(Shared.Util.Format)
 local Rarities = require(Shared.Config.Rarities)
 local Baits = require(Shared.Config.Baits)
 local Social = require(Shared.Config.Social)
+local Onboarding = require(Shared.Config.Onboarding)
 
 local ClientSettings = require(script.Parent.Parent.ClientSettings)
 local ClientState = require(script.Parent.Parent.ClientState)
@@ -560,9 +561,10 @@ local function onOptInMoment(data: { [string]: any })
 	local delay = if type(data.delay) == "number" then data.delay else Social.Notifications.PromptDelaySeconds
 	task.spawn(function()
 		task.wait(delay)
-		-- Never interrupt a cast or a reel: wait for the line to come in.
+		-- Never interrupt a cast or a reel (wait for the line to come in), and never show over a
+		-- pre-roll ad (the server already waited for Presence; this covers a late replication).
 		local waited = 0
-		while isFishing() do
+		while isFishing() or not Onboarding.IsPresent(player) do
 			if waited >= OPT_IN_MAX_WAIT then
 				return
 			end

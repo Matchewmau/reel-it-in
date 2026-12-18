@@ -41,6 +41,7 @@ local Rarities = require(Shared.Config.Rarities)
 local Rods = require(Shared.Config.Rods)
 local Baits = require(Shared.Config.Baits)
 local Audio = require(Shared.Config.Audio)
+local Glossary = require(Shared.Config.Glossary)
 
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ModelPreview = require(script.Parent.Parent.UI.ModelPreview)
@@ -1537,7 +1538,7 @@ local function revealSingleRod(entry: RodEntry)
 	local focus = at(0, FOCUS_Y)
 	local frame = newScene()
 
-	addHeader(frame, "ROD GACHA SHRINE")
+	addHeader(frame, string.upper(Glossary.RodShrine)) -- was "ROD GACHA SHRINE" (Glossary: never "gacha")
 	startFlamePulse(color)
 
 	-- Build-up: the sealed crystal shakes and its glow climbs toward the rarity.
@@ -1654,7 +1655,7 @@ local function revealRodGrid(entries: { RodEntry })
 	local bestColor = Kit.RarityColor(bestRarity)
 	local frame = newScene()
 
-	addHeader(frame, `ROD GACHA SHRINE  ·  {count} PULLS`)
+	addHeader(frame, `{string.upper(Glossary.RodShrine)}  ·  {count} PULLS`)
 	startFlamePulse(bestColor)
 
 	-- Deal the cards face-down.

@@ -44,6 +44,7 @@ local Rarities = require(Shared.Config.Rarities)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
 local Social = require(Shared.Config.Social)
+local Onboarding = require(Shared.Config.Onboarding)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
@@ -80,7 +81,13 @@ local function offerOptIn(player: Player, reason: string)
 		return
 	end
 	promptStage[player] = "Offered"
-	Net.Event("Social"):FireClient(player, "OptInMoment", { reason = reason, delay = cfg.PromptDelaySeconds })
+	-- Never during a pre-roll ad (Player.Presence, F2): the offline payout fires on join, before
+	-- the player can see anything. A player who never becomes present is not offered this session.
+	task.spawn(function()
+		if Onboarding.WaitForPresence(player) then
+			Net.Event("Social"):FireClient(player, "OptInMoment", { reason = reason, delay = cfg.PromptDelaySeconds })
+		end
+	end)
 end
 
 local function handleOptIn(player: Player, action: any): { [string]: any }

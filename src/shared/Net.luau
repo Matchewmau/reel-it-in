@@ -99,6 +99,10 @@ Net.Functions = {
 	--   (Tide 3+, nothing armed, line in). It starts now on a fresh run, else at the next Tide
 	--   Reset. Casts and rod equips a rule refuses answer reason "ChallengeRule".
 	"ChooseChallengeTide",
+	-- Gear styles (LogbookService; Config/GearStyles): (kind: "Bobber" | "Line" | "PondTrim",
+	--   styleId: string) -> { ok, kind, equipped } wear an owned Logbook piece or Challenge trim;
+	--   "" takes it off. Sets the Player attribute GearStyles.Attributes[kind].
+	"EquipStyle",
 	-- F6 (PrestigeService): () -> { ok, challenge } drop the current Challenge Tide rule (no reward, no penalty).
 	"AbandonChallengeTide",
 }

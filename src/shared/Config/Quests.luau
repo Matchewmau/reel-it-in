@@ -131,7 +131,7 @@ Quests.Guide = {
 Quests.Daily = {
 	{
 		id = "DailyCatch",
-		title = "Catch 10 creatures",
+		title = "Catch 10 fish",
 		event = "Catch",
 		goal = 10,
 		rewardGold = 5_000,
@@ -139,7 +139,7 @@ Quests.Daily = {
 	},
 	{
 		id = "DailyFreshwater",
-		title = "Catch 6 freshwater creatures",
+		title = "Catch 6 freshwater fish",
 		event = "Catch",
 		goal = 6,
 		filter = { biome = "Freshwater" },
@@ -148,7 +148,7 @@ Quests.Daily = {
 	},
 	{
 		id = "DailySaltwater",
-		title = "Catch 6 saltwater creatures",
+		title = "Catch 6 saltwater fish",
 		event = "Catch",
 		goal = 6,
 		filter = { biome = "Saltwater" },
@@ -176,7 +176,7 @@ Quests.Daily = {
 	},
 	{
 		id = "DailyMutation",
-		title = "Catch a mutated creature",
+		title = "Catch a mutated fish",
 		event = "Catch",
 		goal = 1,
 		filter = { mutated = true },
@@ -186,7 +186,7 @@ Quests.Daily = {
 	},
 	{
 		id = "DailyHeavy",
-		title = "Catch 2 creatures at 2x weight or more",
+		title = "Catch 2 fish at 2x weight or more",
 		event = "Catch",
 		goal = 2,
 		filter = { minRatio = 2 },
@@ -195,7 +195,7 @@ Quests.Daily = {
 	},
 	{
 		id = "DailySell",
-		title = "Sell 5 creatures",
+		title = "Sell 5 fish",
 		event = "Sell",
 		goal = 5,
 		rewardGold = 4_000,
