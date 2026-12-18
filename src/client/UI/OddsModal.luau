@@ -35,7 +35,9 @@ export type OddsLine = {
 export type PityInfo = {
 	current: number, -- pulls since the last Epic+
 	threshold: number, -- the pull that is guaranteed Epic+
-	unit: string?, -- what is counted: "pull" (nil) or "crate"
+	unit: string?, -- what is counted: "pull" (nil), "crate" or "cast"
+	reward: string?, -- what is guaranteed: "Epic+" (nil) or e.g. "A Secret" (the Secret Compass)
+	color: Color3?, -- bar and rim colour (nil = the Epic rarity colour)
 }
 
 export type OddsSheet = {
@@ -235,6 +237,8 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 	-- Pity on a Shoal card at the top of the table: the sentence plus a bar toward Epic+.
 	local function addPityMeter(pity: PityInfo, order: number)
 		local untilPity = math.max(1, pity.threshold - pity.current)
+		local reward = pity.reward or "Epic+"
+		local tint = pity.color or Kit.RarityColor("Epic")
 		local card = Kit.Frame({
 			Name = "PityMeter",
 			BackgroundColor3 = C.Shoal,
@@ -244,11 +248,11 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 			Parent = scroll,
 		})
 		Kit.Corner(card, T.Radius.S)
-		Kit.Stroke(card, Kit.RarityColor("Epic"), T.Stroke.Hairline)
+		Kit.Stroke(card, tint, T.Stroke.Hairline)
 		local headline = Kit.Label({
 			Text = if untilPity <= 1
-				then `Epic+ guaranteed on your next {pity.unit or "pull"}`
-				else `Epic+ guaranteed in {untilPity} {pity.unit or "pull"}s`,
+				then `{reward} guaranteed on your next {pity.unit or "pull"}`
+				else `{reward} guaranteed in {untilPity} {pity.unit or "pull"}s`,
 			Font = Kit.FontHeavy,
 			TextSize = 16,
 			TextColor3 = C.Foam,
@@ -277,7 +281,7 @@ function OddsModal.Create(parentGui: ScreenGui): Handle
 			Size = UDim2.new(1, -20, 0, 10),
 			ZIndex = 54,
 			Parent = card,
-		}, Kit.RarityColor("Epic"))
+		}, tint)
 		bar.set(pity.current / math.max(1, pity.threshold), true)
 	end
 

@@ -26,6 +26,7 @@ local Monetization = require(Shared.Config.Monetization)
 local Mutations = require(Shared.Config.Mutations)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
+local Titles = require(Shared.Config.Titles)
 local Travel = require(Shared.Config.Travel)
 
 local Net = require(Shared.Net)
@@ -300,6 +301,95 @@ local function resetButton(view: Types.PrestigeView, ctx: Context): ManagementPa
 	})
 end
 
+-- Owned title ids, from the Fish Index view (IndexService sends every title with `owned`).
+local function ownedTitles(snapshot: Snapshot): { [string]: boolean }
+	local owned: { [string]: boolean } = {}
+	local index = snapshot.index
+	if index and index.titles then
+		for _, title in index.titles do
+			if title.owned then
+				owned[title.id] = true
+			end
+		end
+	end
+	return owned
+end
+
+-- F6 Challenge Tides rows (appended to `rows`). The server decides everything (eligibility,
+-- when the rule starts, what it refuses); these rows only show the state and send intents.
+function TidePage.ChallengeRows(snapshot: Snapshot, ctx: Context, rows: { Row })
+	local view = snapshot.prestige
+	if not view then
+		return
+	end
+	local config = Prestige.ChallengeTides
+	local challenge = view.challenge
+	local active = Prestige.ActiveChallenge(challenge)
+	local pendingRule = if Prestige.ChallengePending(challenge) and challenge
+		then Prestige.GetChallenge(challenge.ruleId)
+		else nil
+	local unlocked = view.level >= config.UnlockTide
+	local headerText = if not unlocked
+		then `Optional harder runs for a title and a pond trim. Open at Tide level {config.UnlockTide}.`
+		elseif active then `This run: {active.name}. Buy every Gold slot and do a Tide Reset to earn its reward.`
+		elseif pendingRule then `{pendingRule.name} starts at your next Tide Reset.`
+		else "Pick one rule for a whole run. Chosen at the start of a run it starts now; later, it starts at your next reset."
+	local headerButtons: { ManagementPanel.Action } = {}
+	if active or pendingRule then
+		table.insert(
+			headerButtons,
+			roleAction("Coral", {
+				text = "Drop",
+				onClick = function()
+					pearlRequest(ctx, "AbandonChallengeTide")
+				end,
+			})
+		)
+	end
+	table.insert(rows, {
+		title = "Challenge Tides",
+		quality = if active then "ACTIVE" elseif pendingRule then "NEXT RUN" else nil,
+		color = if unlocked then PEARL_COLOR else LOCKED_COLOR,
+		silhouette = not unlocked,
+		subtitle = `{headerText}\nPearls are paid as normal; the reward is a title and a pond trim, never power. Dropping a rule costs nothing.`,
+		buttons = headerButtons,
+	})
+	if not unlocked then
+		return
+	end
+	local owned = ownedTitles(snapshot)
+	local busy = active ~= nil or pendingRule ~= nil
+	for _, rule in config.Rules do
+		local title = Titles.Get(rule.titleId)
+		local earned = owned[rule.titleId] == true
+		local waterOpen = rule.water == nil or Prestige.IsBiomeUnlocked(view.level, rule.water)
+		local isCurrent = (active and active.id == rule.id) or (pendingRule and pendingRule.id == rule.id)
+		local ruleId = rule.id
+		local buttons: { ManagementPanel.Action } = {}
+		if not isCurrent then
+			local can = not busy and waterOpen
+			table.insert(
+				buttons,
+				roleAction(if can then "Pearl" else "Disabled", {
+					text = "Choose",
+					disabled = not can,
+					onClick = function()
+						pearlRequest(ctx, "ChooseChallengeTide", ruleId)
+					end,
+				})
+			)
+		end
+		table.insert(rows, {
+			title = rule.name,
+			quality = if isCurrent then (if active then "ACTIVE" else "NEXT RUN") elseif earned then "EARNED" else nil,
+			color = if waterOpen then PEARL_COLOR else LOCKED_COLOR,
+			silhouette = not waterOpen,
+			subtitle = `{rule.description}\nReward: the "{if title then title.name else rule.titleId}" title and the {rule.trimName}.`,
+			buttons = buttons,
+		})
+	end
+end
+
 function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 	local view = snapshot.prestige
 	if not view then
@@ -407,6 +497,9 @@ function TidePage.Rows(snapshot: Snapshot, ctx: Context): ({ Row }, string)
 			buttons = { button },
 		})
 	end
+
+	-- F6 Challenge Tides (Prestige.ChallengeTides): optional rules from Tide 3, title + trim only.
+	TidePage.ChallengeRows(snapshot, ctx, rows)
 
 	-- The Tidekeeper's Exchange: shelves that open by Tide level (Config/Prestige.luau).
 	table.insert(rows, {

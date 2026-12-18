@@ -27,6 +27,7 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	require(Services.MonetizationService), -- after Pond/Gacha: owns ProcessReceipt and passes
 	require(Services.TravelService),
 	require(Services.QuestService),
+	require(Services.LogbookService), -- F3 Angler's Logbook (retention build; stamps from QuestReward)
 	require(Services.DailyRewardService),
 	require(Services.BestCatchService),
 	require(Services.LeaderboardService),

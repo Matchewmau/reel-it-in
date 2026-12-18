@@ -29,6 +29,8 @@
 --          --noindex    leave out permanent Index Luck (the pre-Phase 2.1 model)
 --          --norotate   every species is always in season (the rotation's effect)
 --          --uniform    pick species uniformly within a tier (default: the server's discovery weighting)
+--          --noretention  guided without the retention build's long loops (Logbook, Expeditions, the
+--                       Secret Compass); --nopity keeps the Logbook and Expeditions but drops the Compass
 --          free chase bait (baseline: its only chase bait; guided / payer: extra supply on top of the
 --          crate and rewards, for the supply-ceiling sweep behind economy.luau's SUPPLY_CEILING):
 --          --amethyst N  --phoenix N  --roe N   units per hour of play
@@ -67,6 +69,10 @@ local TARGETS = {
 	-- ECO-6 (audit): no long dead zone in the first hour. The median wait from one Gold slot to
 	-- the next, for slots 5-7, stays under this (a median first session is 17-35 min).
 	MaxSlotGapMinutes = 25,
+	-- F5 (retention build, Group C): the Secret Compass exists to cut the Secret Keeper tail. Judged
+	-- only on runs of at least SecretKeeperHorizonHours (the 10 h --strict run cannot see it).
+	SecretKeeperP90MaxHours = 20,
+	SecretKeeperHorizonHours = 20,
 }
 
 -- Arguments ------------------------------------------------------------------------
@@ -106,6 +112,8 @@ local flags = {
 	baseline = false,
 	payer = false,
 	nooffline = false,
+	noretention = false,
+	nopity = false,
 }
 do
 	local args = process.args
@@ -145,6 +153,8 @@ settings.clear = flags.clear
 settings.noindex = flags.noindex
 settings.norotate = flags.norotate
 settings.uniform = flags.uniform
+settings.retention = not flags.noretention
+settings.pity = not flags.nopity
 settings.chaseRate = { StarlightRoe = options.roe, PhoenixEmber = options.phoenix, AmethystLure = options.amethyst }
 settings.chaseLump =
 	{ StarlightRoe = options.roestart, PhoenixEmber = options.phoenixstart, AmethystLure = options.amethyststart }
@@ -288,6 +298,46 @@ end)
 row("Gold ladder finished (all bought)", function(run)
 	return run.ladderDone
 end)
+local secretKeeperP90: number? = nil
+if settings.archetype ~= "baseline" and settings.retention then
+	-- Retention build (Group C): Expeditions and the Secret Compass.
+	for _, chainId in { "River", "Abyss" } do
+		row(`{chainId} Expedition finished (Compass)`, function(run)
+			return run.expeditionDone[chainId]
+		end)
+	end
+	local values = milestoneTimes(function(run)
+		return run.allSecrets
+	end)
+	secretKeeperP90 = percentile(table.clone(values), 0.9)
+	print(
+		string.format(
+			"    Secret Keeper spread: p25 %s / p50 %s / p75 %s / p90 %s",
+			formatTime(percentile(table.clone(values), 0.25)),
+			formatTime(percentile(table.clone(values), 0.5)),
+			formatTime(percentile(table.clone(values), 0.75)),
+			formatTime(secretKeeperP90)
+		)
+	)
+	local fired, pitySecrets, pages, weeklyDone, weeklyRolled = 0, 0, 0, 0, 0
+	for _, run in results do
+		fired += run.pityFired
+		pitySecrets += run.pitySecrets
+		pages += run.logbookPages
+		weeklyDone += run.weeklyDone
+		weeklyRolled += run.weeklyRolled
+	end
+	print(
+		string.format(
+			"    Secret Compass: %.2f guaranteed casts a run (%.2f landed); Logbook: %.1f pages a run, %d/%d weekly goals done",
+			fired / options.runs,
+			pitySecrets / options.runs,
+			pages / options.runs,
+			weeklyDone,
+			weeklyRolled
+		)
+	)
+end
 if mythicRodId then
 	local values = milestoneTimes(function(run)
 		return run.rods[mythicRodId :: string]
@@ -492,6 +542,13 @@ target(
 	#itemFailures == 0,
 	if #itemFailures == 0 then "" else `(missed at {table.concat(itemFailures, ", ")})`
 )
+if secretKeeperP90 ~= nil and options.hours >= TARGETS.SecretKeeperHorizonHours and settings.pity then
+	target(
+		`Secret Keeper p90 under {TARGETS.SecretKeeperP90MaxHours} h (the Secret Compass cuts the tail)`,
+		secretKeeperP90 <= TARGETS.SecretKeeperP90MaxHours * 3600,
+		`(p90 {formatTime(secretKeeperP90)})`
+	)
+end
 
 if missed == 0 then
 	print("\nAll pacing targets met.")

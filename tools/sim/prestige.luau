@@ -4,6 +4,7 @@
 -- Called from economy.luau (`lune run tools/sim/economy.luau`), so the standard command
 -- list runs it. Can also be run on its own for a longer report:
 --   lune run tools/sim/prestige.luau --standalone [--players N (40)] [--resets R (5)] [--wait M (30)] [--seed S (1)]
+--                                                 [--noretention]
 --
 -- The player model is longhorizon.luau's (a cast every 22 s, 85% reel success, 30%
 -- Perfect, real weather + day/night, permanent Index Luck, best fish slotted and the
@@ -23,6 +24,10 @@
 --     24-36 min)
 --   * a control row runs the same resets with the Pearls never spent, to show how much
 --     of the speed-up comes from kept rods and Index Luck rather than from Pearls
+--   * F6 Challenge Tides (retention build, Group C): players are played to Tide 3
+--     (Prestige.ChallengeTides.UnlockTide), then the same saved state plays one more run
+--     normally and once under each rule (model.luau --challenge); the challenge run's slot-8
+--     time over the normal run's must sit in Prestige.ChallengeTides.TargetRunRatio
 -- Like longhorizon, it leaves out quests, dailies, Index Gold, bait and offline pay.
 --
 -- This file is tooling only: it is not under src/, so Rojo never syncs it.
@@ -56,9 +61,14 @@ local TARGETS = {
 	-- Later runs keep getting faster, but stay at least this long (a run should still be
 	-- a play session or two, not a click-through).
 	RunMinMinutes = 30,
+	-- F6: players in the Challenge Tide trial (each plays to Tide 3, then one run per rule).
+	ChallengePlayers = 16,
+	ChallengeRunCapSeconds = 30 * 3600, -- a challenge run that never reaches slot 8 stops here
 }
 
 local RUN_CAP_SECONDS = 12 * 3600 -- a run that never reaches slot 8 stops here
+-- --noretention (standalone): play without the retention build's long loops (model.luau).
+local retentionOn = true
 
 local function median(values: { number }): number
 	local sorted = table.clone(values)
@@ -122,9 +132,10 @@ local function simulatePlayer(
 	waitSeconds: number,
 	spendPearls: boolean,
 	archetype: string
-): { RunStats }
+): ({ RunStats }, any)
 	local settings = Model.DefaultSettings()
 	settings.archetype = archetype
+	settings.retention = retentionOn
 	-- Carried over between runs (PrestigeService keeps these): rods, stars, pity, pulls bought,
 	-- discovered species, both Indexes and claimed milestones, baits, the guide, the login
 	-- ladder, the calendar and the server's weather.
@@ -191,7 +202,19 @@ local function simulatePlayer(
 		buyUpgrades()
 		table.insert(stats, runStats)
 	end
-	return stats
+	return stats, carry
+end
+
+-- A deep copy of a model Carry, so one saved state can play several futures.
+local function deepCopy(value: any): any
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for key, item in value do
+		copy[key] = deepCopy(item)
+	end
+	return copy
 end
 
 local function run(options: { players: number, resets: number, wait: number, archetype: string? }?): number
@@ -472,8 +495,8 @@ local function run(options: { players: number, resets: number, wait: number, arc
 	local spent: { { RunStats } } = {}
 	local control: { { RunStats } } = {}
 	for _ = 1, players do
-		table.insert(spent, simulatePlayer(rng, resets, waitSeconds, true, archetype))
-		table.insert(control, simulatePlayer(rng, resets, waitSeconds, false, archetype))
+		table.insert(spent, (simulatePlayer(rng, resets, waitSeconds, true, archetype)))
+		table.insert(control, (simulatePlayer(rng, resets, waitSeconds, false, archetype)))
 	end
 
 	local function column(set: { { RunStats } }, index: number, pick: (RunStats) -> number): number
@@ -562,6 +585,71 @@ local function run(options: { players: number, resets: number, wait: number, arc
 	end
 	check("Pearls per reset do not shrink run over run", pearlsGrow)
 	check(`every run still takes at least {TARGETS.RunMinMinutes} min to reach slot 8`, stillPlayed)
+
+	-- 3. F6 Challenge Tides ---------------------------------------------------------------------
+	local config = Prestige.ChallengeTides
+	local trialRules = { "BareHook", "StarterRod", "OneWaterFreshwater", "OneWaterSaltwater" }
+	print(
+		string.format(
+			"\n== Challenge Tides (F6): %d players played to Tide %d, then one normal run and one run per rule ==",
+			TARGETS.ChallengePlayers,
+			config.UnlockTide
+		)
+	)
+	local normalTimes: { number } = {}
+	local ruleTimes: { [string]: { number } } = {}
+	local ruleRatios: { [string]: { number } } = {}
+	for _, ruleId in trialRules do
+		ruleTimes[ruleId], ruleRatios[ruleId] = {}, {}
+	end
+	for _ = 1, TARGETS.ChallengePlayers do
+		-- UnlockTide resets = UnlockTide runs; the state after them is a fresh Tide-3 run.
+		local _, saved = simulatePlayer(rng, config.UnlockTide - 1, waitSeconds, true, archetype)
+		assert(saved.prestige.level == config.UnlockTide, "challenge trial: wrong Tide level")
+		local normalSettings = Model.DefaultSettings()
+		normalSettings.archetype = archetype
+		local normal = Model.Run(
+			rng,
+			normalSettings,
+			deepCopy(saved),
+			{ horizon = TARGETS.ChallengeRunCapSeconds, stopAfterSlot8 = 0 }
+		)
+		local normalSlot8 = normal.slots[PondConfig.MaxGoldSlots] or math.huge
+		table.insert(normalTimes, normalSlot8)
+		for _, ruleId in trialRules do
+			local settings = Model.DefaultSettings()
+			settings.archetype = archetype
+			settings.challenge = ruleId
+			local result = Model.Run(
+				rng,
+				settings,
+				deepCopy(saved),
+				{ horizon = TARGETS.ChallengeRunCapSeconds, stopAfterSlot8 = 0 }
+			)
+			local slot8 = result.slots[PondConfig.MaxGoldSlots] or math.huge
+			table.insert(ruleTimes[ruleId], slot8)
+			table.insert(ruleRatios[ruleId], slot8 / normalSlot8)
+		end
+	end
+	print(`  normal Tide-{config.UnlockTide} run: slot 8 at {formatTime(median(normalTimes))} (median)`)
+	local band = config.TargetRunRatio
+	for _, ruleId in trialRules do
+		local ratio = median(ruleRatios[ruleId])
+		local rule = Prestige.GetChallenge(ruleId)
+		print(
+			string.format(
+				"  %-28s slot 8 at %9s   ratio %.2f (median of per-player ratios)",
+				if rule then rule.name else ruleId,
+				formatTime(median(ruleTimes[ruleId])),
+				ratio
+			)
+		)
+		check(
+			`{ruleId}: a challenge run takes {band.min}-{band.max}x the normal run`,
+			ratio >= band.min and ratio <= band.max,
+			`({string.format("%.2f", ratio)})`
+		)
+	end
 	return failures
 end
 
@@ -582,6 +670,8 @@ if isMain then
 		local name = string.match(args[index], "^%-%-(%a+)$")
 		if name == "baseline" or name == "payer" then
 			options.archetype = name
+		elseif name == "noretention" then
+			retentionOn = false
 		elseif name and name ~= "standalone" and options[name] ~= nil then
 			options[name] = assert(tonumber(args[index + 1]), `--{name} needs a number`)
 			index += 1

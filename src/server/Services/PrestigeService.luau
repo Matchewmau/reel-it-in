@@ -31,9 +31,18 @@
 -- purchases too, with `shop = true`).
 -- Replicates: Player attribute `TideLevel`; `snapshot.prestige` (Types.PrestigeView).
 --
--- F6 Challenge Tides (retention build, Group C). Step 0 (2026-12-19) landed the neutral shape:
--- ChallengeAllows allows everything, ChooseChallengeTide / AbandonChallengeTide answer "Not
--- available yet.", and snapshot.prestige.challenge mirrors profile.challenge.
+-- F6 Challenge Tides (retention build, Group C; rules in Prestige.ChallengeTides). From Tide 3 a
+-- run can be played under one rule (no bait, the starter rod only, or one water):
+--   * ChooseChallengeTide(ruleId): at the very start of a run (Prestige.IsFreshRun) the rule
+--     starts now; later in a run it is armed and starts at the next Tide Reset, so a rule always
+--     covers a whole run. One rule at a time; refused while a line is out.
+--   * AbandonChallengeTide(): drops an active or armed rule. No penalty: nothing earned is lost.
+--   * ChallengeAllows (registered with FishingService.SetChallengeGate) refuses the forbidden
+--     bait / rod / water at every cast and rod equip (reason "ChallengeRule").
+--   * A Tide Reset under an active rule completes it: Pearls as normal plus the rule's title
+--     (IndexService.GrantTitle) and pond trim (owned with the title). No extra Pearls, Gold,
+--     Luck or odds. An armed rule becomes active at that reset.
+-- Events: ChallengeTideStart { ruleId }, ChallengeTideComplete { ruleId, level }.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -44,11 +53,13 @@ local Net = require(Shared.Net)
 local Format = require(Shared.Util.Format)
 local PondConfig = require(Shared.Config.PondConfig)
 local Prestige = require(Shared.Config.Prestige)
+local Titles = require(Shared.Config.Titles)
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
 local FishingService = require(script.Parent.FishingService)
 local MonetizationService = require(script.Parent.MonetizationService)
+local IndexService = require(script.Parent.IndexService)
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
@@ -62,7 +73,8 @@ local TOGGLE_RATE_SECONDS = 0.25
 local PENDING_CHECK_SECONDS = 5
 -- F6: seconds between ChooseChallengeTide / AbandonChallengeTide requests per player.
 local CHALLENGE_RATE_SECONDS = 1
-local CHALLENGE_NOT_READY = "Not available yet."
+-- Longest rule id accepted from a client (Prestige asserts every id fits; DataService's limit).
+local MAX_RULE_ID_LENGTH = 32
 
 local PrestigeService = {}
 
@@ -103,6 +115,44 @@ local function countCreatures(profile: Profile): number
 		count += 1
 	end
 	return count
+end
+
+-- F6: what a rule does the moment it starts. Starter Rod puts the allowed rod in hand (the cast
+-- would refuse any other); the other rules only refuse at the next cast.
+local function applyChallengeStart(player: Player, profile: Profile, rule: Prestige.ChallengeRuleDef)
+	profile.challenge.startedAt = os.time()
+	if rule.allowRod and profile.rods[rule.allowRod] then
+		profile.equippedRod = rule.allowRod
+		player:SetAttribute("RodId", rule.allowRod)
+	end
+	GameEvents.Fire(player, "ChallengeTideStart", 1, { ruleId = rule.id })
+end
+
+-- F6: a Tide Reset finished the run. Pays an active rule (title + trim) and starts an armed one.
+-- Returns the line for the reset toast ("" = nothing to say).
+local function settleChallengeOnReset(player: Player, profile: Profile): string
+	local challenge = profile.challenge
+	local active = Prestige.ActiveChallenge(challenge)
+	if active then
+		local title = Titles.Get(active.titleId)
+		local isNew = title ~= nil and IndexService.GrantTitle(player, active.titleId)
+		challenge.ruleId = ""
+		challenge.startedAt = 0
+		GameEvents.Fire(player, "ChallengeTideComplete", 1, { ruleId = active.id, level = profile.prestige.level })
+		if title and isNew then
+			return ` Challenge Tide complete: "{title.name}" title and the {active.trimName}!`
+		end
+		return ` Challenge Tide "{active.name}" complete again!`
+	end
+	if Prestige.ChallengePending(challenge) then
+		local rule = Prestige.GetChallenge(challenge.ruleId)
+		if rule then
+			applyChallengeStart(player, profile, rule)
+			return ` Challenge Tide "{rule.name}" starts now.`
+		end
+		challenge.ruleId = ""
+	end
+	return ""
 end
 
 local function handleReset(player: Player, confirm: any, expectedLevel: any): { [string]: any }
@@ -162,6 +212,8 @@ local function handleReset(player: Player, confirm: any, expectedLevel: any): { 
 	prestige.totalCurrencyEarned += pearls
 	prestige.lifetimeSinceReset = 0
 	prestige.lastResetAt = os.time()
+	-- F6: an active Challenge Tide is complete; an armed one starts with the new run.
+	local challengeText = settleChallengeOnReset(player, profile)
 
 	-- Replication and side effects, after the state is consistent.
 	player:SetAttribute("Gold", math.floor(profile.gold))
@@ -191,7 +243,7 @@ local function handleReset(player: Player, confirm: any, expectedLevel: any): { 
 	local unlockText = if #unlocked > 0 then ` New water unlocked: {table.concat(unlocked, ", ")}!` else ""
 	Net.Event("Notify"):FireClient(
 		player,
-		`The tide turns! Tide level {prestige.level}: +{pearls} {Prestige.CurrencyName}.{unlockText}`,
+		`The tide turns! Tide level {prestige.level}: +{pearls} {Prestige.CurrencyName}.{unlockText}{challengeText}`,
 		"good"
 	)
 	return { ok = true, pearls = pearls, level = prestige.level, currency = prestige.currency }
@@ -304,34 +356,85 @@ end
 -- Whether the player's Challenge Tide rule allows `id` of `kind` ("Bait" = a bait id about to be
 -- spent, "Rod" = a rod id, "Biome" = a water). Returns (allowed, message for a refusal).
 -- FishingService calls it at every cast and rod equip (registered in Init: SetChallengeGate).
--- Step 0: no rule exists yet, so everything is allowed.
-function PrestigeService.ChallengeAllows(_player: Player, _kind: ChallengeKind, _id: string): (boolean, string?)
-	return true, nil
+-- Only an active rule refuses anything; an armed one waits for the next reset.
+function PrestigeService.ChallengeAllows(player: Player, kind: ChallengeKind, id: string): (boolean, string?)
+	local profile = DataService.Get(player)
+	if not profile then
+		return true, nil
+	end
+	return Prestige.ChallengeAllows(Prestige.ActiveChallenge(profile.challenge), kind, id)
 end
 
--- ChooseChallengeTide(ruleId: string) -> { ok, challenge } (Group C builds it).
+-- ChooseChallengeTide(ruleId: string) -> { ok, challenge, started }
 local function handleChooseChallenge(player: Player, ruleId: any): { [string]: any }
 	if not RateLimiter.Check(player, "ChooseChallengeTide", CHALLENGE_RATE_SECONDS) then
 		return fail("Slow down!")
 	end
-	if not DataService.Get(player) then
+	local profile = DataService.Get(player)
+	if not profile then
 		return fail("Still loading your data...")
 	end
-	if type(ruleId) ~= "string" then
+	if type(ruleId) ~= "string" or #ruleId == 0 or #ruleId > MAX_RULE_ID_LENGTH then
 		return fail("Invalid request.")
 	end
-	return fail(CHALLENGE_NOT_READY)
+	local rule = Prestige.GetChallenge(ruleId)
+	if not rule then
+		return fail("Unknown Challenge Tide.")
+	end
+	local prestige = profile.prestige
+	local unlockTide = Prestige.ChallengeTides.UnlockTide
+	if prestige.level < unlockTide then
+		return fail(`Challenge Tides open at Tide level {unlockTide}.`)
+	end
+	if rule.water and not Prestige.IsBiomeUnlocked(prestige.level, rule.water) then
+		return fail("That water isn't open to you yet.")
+	end
+	if profile.challenge.ruleId ~= "" then
+		return fail("Drop your current Challenge Tide first.")
+	end
+	if FishingService.IsFishing(player) or player:GetAttribute("FishingState") ~= "Idle" then
+		return fail("Reel in your line first.")
+	end
+
+	profile.challenge.ruleId = rule.id
+	profile.challenge.startedAt = 0
+	local started = Prestige.IsFreshRun(prestige, profile.slotsUnlocked, prestige.lifetimeSinceReset)
+	if started then
+		applyChallengeStart(player, profile, rule)
+	end
+	DataService.MarkDirty(player)
+	Net.Event("Notify"):FireClient(
+		player,
+		if started
+			then `Challenge Tide "{rule.name}" is on for this run. Buy every Gold slot and reset to earn its title.`
+			else `Challenge Tide "{rule.name}" starts at your next Tide Reset.`,
+		"good"
+	)
+	return { ok = true, challenge = table.clone(profile.challenge), started = started }
 end
 
--- AbandonChallengeTide() -> { ok } (Group C builds it).
+-- AbandonChallengeTide() -> { ok }. Always allowed: the run, its Gold and its fish are untouched.
 local function handleAbandonChallenge(player: Player): { [string]: any }
 	if not RateLimiter.Check(player, "AbandonChallengeTide", CHALLENGE_RATE_SECONDS) then
 		return fail("Slow down!")
 	end
-	if not DataService.Get(player) then
+	local profile = DataService.Get(player)
+	if not profile then
 		return fail("Still loading your data...")
 	end
-	return fail(CHALLENGE_NOT_READY)
+	local rule = Prestige.GetChallenge(profile.challenge.ruleId)
+	if profile.challenge.ruleId == "" then
+		return fail("No Challenge Tide to drop.")
+	end
+	profile.challenge.ruleId = ""
+	profile.challenge.startedAt = 0
+	DataService.MarkDirty(player)
+	Net.Event("Notify"):FireClient(
+		player,
+		`Challenge Tide{if rule then ` "{rule.name}"` else ""} dropped. Play on as normal: nothing was lost.`,
+		"info"
+	)
+	return { ok = true, challenge = table.clone(profile.challenge) }
 end
 
 -- DevService (Studio only): set the Tide level and/or grant Pearls for QA.
