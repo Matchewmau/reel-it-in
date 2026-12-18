@@ -49,4 +49,15 @@ Admin.LiveCommands = {
 	SetOffline = true,
 } :: { [string]: boolean }
 
+-- Retention build QA commands (Step 0, 2026-12-19; DevService runRetention). Live servers may
+-- run these four: they touch one player's save (or start a Shoal, like SetWeather) and none is
+-- Robux-related. SetWeekOffset stays Studio-only: it moves the Logbook week for the whole
+-- server, out of step with every other server.
+for _, command in { "StartShoal", "SetSecretPity", "CompleteGuide", "ResetPrompts" } do
+	Admin.LiveCommands[command] = true
+end
+Admin.MaxZoneNameLength = 64 -- StartShoal: longer than any FishingZones part name
+Admin.MaxSecretPityCasts = 100000 -- SetSecretPity: far above any pity threshold
+Admin.MaxWeekOffset = 52 -- SetWeekOffset: a year either way
+
 return Admin

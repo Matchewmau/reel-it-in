@@ -1060,6 +1060,9 @@ export type RollFactors = {
 	liveLuck: number, -- LiveConfigService.GetLuckMultiplier
 	pondRarePlusBonus: number, -- pond aura Rare+ bonus (additive)
 	weatherRarePlusBonus: number, -- WeatherService.GetRarePlusBonus (additive)
+	-- F5 Secret bad-luck protection (ExpeditionService.SecretPityReady, retention build Step 0).
+	-- Ignored here until Group C wires it into ComposeRollContext / GetCatchOddsReport.
+	secretPityReady: boolean?,
 }
 
 -- The rarity roll context for one cast. The multiplication order is the one the

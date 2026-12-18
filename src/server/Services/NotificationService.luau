@@ -10,6 +10,8 @@
 --     says the player can be prompted: that call is where Roblox applies the 13+ rule,
 --     "already opted in" and its own 30-day limit. The card reports back through the
 --     NotifyOptIn remote (rate-limited, validated) so the cooldown is persisted.
+--   * SocialAction remote (F1, retention build): invite / favorite / share prompt reports,
+--     recorded in profile.prompts and fired as GameEvents "SocialAction" (Social.Actions).
 --   * launchData routing: a join from one of our notifications carries
 --     "<prefix>:pond" or "<prefix>:zone:<Biome>" (Social.ParseLaunchData). The client is
 --     told the destination and asks TravelService for it through the normal Teleport remote.
@@ -108,6 +110,53 @@ local function handleOptIn(player: Player, action: any): { [string]: any }
 end
 
 -- launchData routing --------------------------------------------------------------------
+
+-- SocialAction(kind, result, context?) -> { ok } (F1, retention build Step 0). Validates the
+-- report against Social.Actions, records it in profile.prompts and fires GameEvents
+-- "SocialAction". The favorite card is answered once per account; its Roblox result only after a
+-- "Yes". Nothing here is rewarded.
+local function handleSocialAction(player: Player, kind: any, result: any, context: any): { [string]: any }
+	local cfg = Social.Actions
+	if not RateLimiter.Check(player, "SocialAction", cfg.RateLimitSeconds) then
+		return { ok = false, error = "Slow down!" }
+	end
+	local profile = DataService.Get(player)
+	if not profile then
+		return { ok = false, error = "Still loading your data..." }
+	end
+	if type(kind) ~= "string" or type(result) ~= "string" then
+		return { ok = false, error = "Invalid request." }
+	end
+	local results = cfg.Kinds[kind]
+	if not results or results[result] ~= true then
+		return { ok = false, error = "Invalid request." }
+	end
+	if
+		context ~= nil
+		and (type(context) ~= "string" or #context > cfg.MaxContextLength or string.find(context, "[^%w_]") ~= nil)
+	then
+		return { ok = false, error = "Invalid request." }
+	end
+
+	local prompts = profile.prompts
+	if kind == "FavoriteAsk" then
+		if prompts.favoriteAskedAt > 0 then
+			return { ok = false, error = "Already answered." }
+		end
+		prompts.favoriteAskedAt = os.time()
+		prompts.favoriteResult = result
+	elseif kind == "FavoriteResult" then
+		if prompts.favoriteResult ~= "Yes" then
+			return { ok = false, error = "Nothing to answer." }
+		end
+		prompts.favoriteResult = result
+	elseif kind == "ShareResult" and result == "Shared" then
+		prompts.shareCount += 1
+	end
+	DataService.MarkDirty(player)
+	GameEvents.Fire(player, "SocialAction", 1, { kind = kind, result = result, context = context })
+	return { ok = true }
+end
 
 local function routeFromLaunchData(player: Player)
 	local ok, joinData = pcall(function(): any
@@ -288,6 +337,7 @@ end
 
 function NotificationService.Init()
 	Net.Handle("NotifyOptIn", handleOptIn)
+	Net.Handle("SocialAction", handleSocialAction)
 
 	DataService.OnProfileLoaded(function(player: Player, _profile: Profile)
 		cancelVault(player)

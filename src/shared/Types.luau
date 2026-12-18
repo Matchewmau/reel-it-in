@@ -231,6 +231,7 @@ export type PrestigeView = {
 	canReset: boolean, -- the requirement is met (the server re-checks on the request)
 	requirement: string, -- plain-words requirement
 	nextPearlAt: number, -- lifetimeSinceReset at which `pending` goes up by one
+	challenge: ChallengeState?, -- F6 Challenge Tide of the current run (ruleId "" = none)
 }
 
 -- Phase 3.3: cosmetic choices. The rod skin is only worn while the player is
@@ -255,6 +256,56 @@ export type LastOfflineState = {
 	at: number, -- os.time() of the payout; 0 = none
 	doubled: boolean,
 }
+
+-- Retention build (2026-12-19, research_notes "Reel It In retention build plan" section 2).
+-- Step 0 lands these shapes with neutral defaults; each feature group fills its own service.
+
+-- F1 (Group A): social prompts the player answered (SocialAction remote). Never rewarded.
+export type PromptState = {
+	favoriteAskedAt: number, -- os.time() the favorite card was answered; 0 = never asked
+	favoriteResult: string, -- last favorite answer ("" = none): card answer, then Roblox's prompt result
+	shareCount: number, -- captures shared (ShareResult "Shared"), lifetime
+}
+
+-- F3 (Group C): Angler's Logbook, a free weekly goal board on a 4-week season.
+export type LogbookState = {
+	season: number, -- season number the stamps belong to (0 = none yet)
+	stamps: number, -- stamps earned this season
+	pagesClaimed: number, -- pages already paid out this season
+	week: number, -- week number the `weekly` goals were rolled for (0 = none yet)
+	weekly: { QuestProgress }, -- this week's goals
+}
+
+-- What the owning client receives as `snapshot.logbook`. DataService sends the state with an
+-- empty `weekly`; LogbookService (Group C) replaces it with the full view.
+export type LogbookView = {
+	season: number,
+	seasonEndsAt: number?, -- os.time() the season ends
+	week: number,
+	weekEndsAt: number?, -- os.time() the week's goals reroll
+	stamps: number,
+	pagesClaimed: number,
+	weekly: { QuestView },
+}
+
+-- F5 (Group C): one Expedition chain's progress.
+export type ExpeditionProgress = {
+	step: number, -- the step being worked on (1-based); past the last step = finished
+	progress: number, -- progress on that step
+}
+export type ExpeditionState = { [string]: ExpeditionProgress } -- chainId -> progress
+
+-- F5 (Group C): Secret bad-luck protection, validated casts per water since the last Secret bite.
+export type SecretPityState = { [Biome]: number }
+
+-- F6 (Group C): the Challenge Tide rule the current run is under.
+export type ChallengeState = {
+	ruleId: string, -- Prestige.ChallengeTides rule id; "" = no challenge
+	startedAt: number, -- os.time() the rule was chosen; 0 = none
+}
+
+-- What a Challenge Tide rule can refuse (PrestigeService.ChallengeAllows): a bait, a rod or a water.
+export type ChallengeKind = "Bait" | "Rod" | "Biome"
 
 -- What the Store needs from the snapshot (MonetizationService). Prices and items
 -- come from the GetStore remote; this is the small, frequently-changing part.
@@ -317,6 +368,12 @@ export type Profile = {
 	-- throttle on the chase baits.
 	merchant: MerchantState,
 	crate: CrateState,
+	-- Retention build (2026-12-19); reconciled field by field in DataService
+	prompts: PromptState, -- F1
+	logbook: LogbookState, -- F3
+	expeditions: ExpeditionState, -- F5
+	secretPity: SecretPityState, -- F5
+	challenge: ChallengeState, -- F6 (sent to the client as snapshot.prestige.challenge)
 }
 
 -- What the owning client receives over StateSync (profile + derived values).
@@ -355,6 +412,11 @@ export type Snapshot = {
 	prestige: PrestigeView?,
 	-- Added by MonetizationService (Phase 3.3)
 	store: StoreView?,
+	-- Retention build (2026-12-19): sent by DataService; nil only from an older server
+	prompts: PromptState?, -- F1
+	logbook: LogbookView?, -- F3 (LogbookService replaces DataService's state-only view)
+	expeditions: ExpeditionState?, -- F5
+	secretPity: SecretPityState?, -- F5
 }
 
 -- All-time leaderboards (LeaderboardService). `value` is in display units:

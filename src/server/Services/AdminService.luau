@@ -25,6 +25,7 @@ local Creatures = require(Shared.Config.Creatures)
 local Baits = require(Shared.Config.Baits)
 local Mutations = require(Shared.Config.Mutations)
 local Format = require(Shared.Util.Format)
+local Biomes = require(Shared.Config.Biomes) -- retention QA: secretpity <biome>
 
 local DevService = require(script.Parent.DevService)
 
@@ -38,6 +39,10 @@ local HELP = "Admin: gold <amount> | fish <species> [weight x] [mutation[+mutati
 
 local SUFFIX: { [string]: number } = { k = 1e3, m = 1e6, b = 1e9, t = 1e12 }
 local WEATHER = { "Clear", "Rain", "Storm" }
+
+-- Retention build QA (Step 0, 2026-12-19): sent as a second help line.
+local HELP_RETENTION = "QA: shoal <zone> | secretpity <biome> <casts> | completeguide | resetprompts"
+	.. " | weekoffset <weeks> (Studio only)."
 
 local admins: { [Player]: boolean } = {}
 local lastCommandAt: { [Player]: number } = {}
@@ -92,6 +97,10 @@ local mutationIds: { string } = {}
 for id in Mutations.Defs do
 	table.insert(mutationIds, id)
 end
+local biomeIds: { string } = {}
+for _, biome in Biomes.Order do
+	table.insert(biomeIds, biome)
+end
 
 -- A player in this server by username or display name: exact first, then a unique prefix.
 local function findPlayer(query: string): (Player?, string?)
@@ -112,6 +121,50 @@ local function findPlayer(query: string): (Player?, string?)
 		return nil, `More than one player matches "@{query}".`
 	end
 	return nil, `No player "@{query}" in this server.`
+end
+
+-- Retention build QA subcommands (Step 0); build() falls through to this.
+local function buildRetention(sub: string, args: { string }): (Built?, string?)
+	if sub == "shoal" then
+		local zone = args[1]
+		if not zone then
+			return nil, "Usage: shoal <zone>, e.g. shoal Abyss"
+		end
+		return {
+			command = "StartShoal",
+			options = { zone = zone },
+			describe = `Shoal at {zone} (whole server)`,
+		},
+			nil
+	elseif sub == "secretpity" then
+		local biome = matchId(args[1], biomeIds)
+		local casts = parseNumber(args[2])
+		if not biome or not casts then
+			return nil, `Usage: secretpity <{table.concat(biomeIds, "/")}> <casts>`
+		end
+		return {
+			command = "SetSecretPity",
+			options = { biome = biome, casts = casts },
+			describe = `{biome} Secret pity at {casts} casts`,
+		},
+			nil
+	elseif sub == "completeguide" then
+		return { command = "CompleteGuide", options = {}, describe = "guide completed (no rewards)" }, nil
+	elseif sub == "resetprompts" then
+		return { command = "ResetPrompts", options = {}, describe = "social prompts reset" }, nil
+	elseif sub == "weekoffset" then
+		local weeks = parseNumber(args[1])
+		if not weeks then
+			return nil, "Usage: weekoffset <weeks>"
+		end
+		return {
+			command = "SetWeekOffset",
+			options = { weeks = weeks },
+			describe = `Logbook week offset {weeks} (whole server)`,
+		},
+			nil
+	end
+	return nil, `Unknown admin command "{sub}". Type {Admin.Alias} help`
 end
 
 -- Chat words after the subcommand -> a DevService command, or an error to show.
@@ -213,7 +266,7 @@ local function build(sub: string, args: { string }): (Built?, string?)
 		},
 			nil
 	end
-	return nil, `Unknown admin command "{sub}". Type {Admin.Alias} help`
+	return buildRetention(sub, args)
 end
 
 local function onCommand(source: TextSource, text: string)
@@ -253,6 +306,7 @@ local function onCommand(source: TextSource, text: string)
 	local sub = string.lower(words[2] or "help")
 	if sub == "help" then
 		notify(player, HELP, "info")
+		notify(player, HELP_RETENTION, "info")
 		return
 	end
 

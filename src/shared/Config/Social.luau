@@ -150,6 +150,25 @@ Social.Notifications = {
 	} :: { [string]: MessageDef },
 }
 
+-- F1 social prompts (retention build Step 0, 2026-12-19): what the SocialAction remote accepts
+-- (NotificationService). The client reports a card it showed or Roblox's answer to a prompt;
+-- the server validates it against this table, records profile.prompts and fires GameEvents
+-- "SocialAction" for analytics. Nothing is ever rewarded. Group A owns these values.
+Social.Actions = {
+	RateLimitSeconds = 1, -- per player; every prompt is one tap, so 1/s is never reached by hand
+	MaxContextLength = 32, -- `context` names where the prompt opened ("hud", "storm", "shoal", ...)
+	-- kind -> the results it may report
+	Kinds = {
+		InvitePrompt = { Shown = true, Opened = true, Unavailable = true }, -- invite card / Roblox prompt
+		InviteClosed = { Sent = true, Closed = true }, -- GameInvitePromptClosed (any recipients = Sent)
+		-- The favorite card's answer: once per account (Yes then opens Roblox's prompt).
+		FavoriteAsk = { Yes = true, NotNow = true },
+		-- Roblox's favorite prompt result; only after FavoriteAsk "Yes", once.
+		FavoriteResult = { Favorited = true, NotFavorited = true, Failed = true },
+		ShareResult = { Shared = true, Closed = true, Failed = true }, -- capture share prompt
+	} :: { [string]: { [string]: boolean } },
+}
+
 -- launchData routes: "<prefix>:pond", "<prefix>:zone:<Biome>" (Freshwater, Saltwater, Thermal).
 -- Returns the Travel destination the client should request ("MyPond" or the biome's
 -- Travel id), or nil for anything that is not ours (invite prompts also carry launchData).

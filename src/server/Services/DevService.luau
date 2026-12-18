@@ -23,6 +23,12 @@
 --   Net.Invoke("DevCommand", "Receipt", { key = "GuaranteedEpicPull", purchaseId = "qa-1" })  -- twice = idempotency
 --   Net.Invoke("DevCommand", "SetOffline", { gold = 5000 }) then
 --   Net.Invoke("DevCommand", "Receipt", { key = "AdOfflineDouble", purchaseId = "qa-ad", viaAd = true })
+-- Retention build QA (Step 0, 2026-12-19; see runRetention):
+--   Net.Invoke("DevCommand", "StartShoal", { zone = "Abyss" })          -- F4: ShoalService.DevStart
+--   Net.Invoke("DevCommand", "SetSecretPity", { biome = "Saltwater", casts = 1999 })  -- F5
+--   Net.Invoke("DevCommand", "CompleteGuide")                            -- guide done, no rewards paid
+--   Net.Invoke("DevCommand", "ResetPrompts")                             -- F1: profile.prompts back to new
+--   Net.Invoke("DevCommand", "SetWeekOffset", { weeks = 1 })             -- F3: DevService.GetWeekOffset (Studio only)
 
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -36,18 +42,28 @@ local Creatures = require(Shared.Config.Creatures)
 local Baits = require(Shared.Config.Baits)
 local PondConfig = require(Shared.Config.PondConfig)
 local Mutations = require(Shared.Config.Mutations)
+local Biomes = require(Shared.Config.Biomes) -- retention QA: SetSecretPity
+local Quests = require(Shared.Config.Quests) -- retention QA: CompleteGuide
 
 local DataService = require(script.Parent.DataService)
 local PondService = require(script.Parent.PondService)
 local WeatherService = require(script.Parent.WeatherService)
 local PrestigeService = require(script.Parent.PrestigeService)
 local MonetizationService = require(script.Parent.MonetizationService)
+local ShoalService = require(script.Parent.ShoalService) -- retention QA: StartShoal
+local ExpeditionService = require(script.Parent.ExpeditionService) -- retention QA: SetSecretPity
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
 type MutationId = Types.MutationId
 type WeatherId = Types.WeatherId
+type Biome = Types.Biome
+type Profile = Types.Profile
 
 local DevService = {}
+
+-- Retention QA (F3): whole weeks added to the Logbook's week number on this server. Studio only
+-- (not an Admin.LiveCommands entry); LogbookService reads it through DevService.GetWeekOffset.
+local weekOffset = 0
 
 local function fail(message: string): { [string]: any }
 	return { ok = false, error = message }
@@ -79,6 +95,61 @@ local function toWeather(value: any): WeatherId?
 		return "Storm"
 	end
 	return nil
+end
+
+-- Retention build QA commands (Step 0, 2026-12-19). Returns nil when `command` is not one of
+-- them. StartShoal and SetSecretPity call the feature services, whose Step 0 stubs answer for
+-- them until Groups A and C build Shoals and Expeditions.
+local function runRetention(
+	player: Player,
+	profile: Profile,
+	command: string,
+	options: { [string]: any }
+): { [string]: any }?
+	if command == "StartShoal" then
+		local zone = options.zone
+		if type(zone) ~= "string" or #zone == 0 or #zone > Admin.MaxZoneNameLength then
+			return fail("zone must be a fishing zone name.")
+		end
+		local ok, message = ShoalService.DevStart(zone)
+		return if ok then { ok = true, message = message } else fail(message)
+	elseif command == "SetSecretPity" then
+		local biome: Biome? = Biomes.FromValue(options.biome)
+		if not biome then
+			return fail("Unknown biome.")
+		end
+		local casts = options.casts
+		if type(casts) ~= "number" or casts ~= math.floor(casts) or casts < 0 or casts > Admin.MaxSecretPityCasts then
+			return fail(`casts must be a whole number from 0 to {Admin.MaxSecretPityCasts}.`)
+		end
+		local ok, message = ExpeditionService.DevSetSecretPity(player, biome, casts)
+		return if ok then { ok = true, biome = biome, casts = casts, message = message } else fail(message)
+	elseif command == "CompleteGuide" then
+		-- Marks the guide finished without paying its rewards (no QuestReward fires): features
+		-- that wait for the guide read profile.quests.step > #Quests.Guide.
+		profile.quests.step = math.max(profile.quests.step, #Quests.Guide + 1)
+		DataService.MarkDirty(player)
+		return { ok = true, step = profile.quests.step }
+	elseif command == "ResetPrompts" then
+		profile.prompts.favoriteAskedAt = 0
+		profile.prompts.favoriteResult = ""
+		profile.prompts.shareCount = 0
+		DataService.MarkDirty(player)
+		return { ok = true }
+	elseif command == "SetWeekOffset" then
+		local weeks = options.weeks
+		if type(weeks) ~= "number" or weeks ~= math.floor(weeks) or math.abs(weeks) > Admin.MaxWeekOffset then
+			return fail(`weeks must be a whole number from -{Admin.MaxWeekOffset} to {Admin.MaxWeekOffset}.`)
+		end
+		weekOffset = weeks
+		return { ok = true, weeks = weekOffset }
+	end
+	return nil
+end
+
+-- Retention QA (F3): whole weeks LogbookService adds to the current week (0 outside QA).
+function DevService.GetWeekOffset(): number
+	return weekOffset
 end
 
 -- Runs one command on `player`'s save. `live` = called from an admin chat command, which
@@ -232,6 +303,10 @@ function DevService.Run(player: Player, command: any, args: any, live: boolean, 
 		return { ok = true }
 	end
 
+	local retention = runRetention(player, profile, command, options)
+	if retention then
+		return retention
+	end
 	return fail("Unknown command.")
 end
 

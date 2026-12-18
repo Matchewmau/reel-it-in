@@ -2887,6 +2887,53 @@ failures += require("./social").Run()
 -- 8. Tide Reset prestige (Phase 3.1) --------------------------------------------------------
 failures += require("./prestige").Run()
 
+-- 7. Retention build (research_notes "Reel It In retention build plan", 2026-12-19) ----------
+-- Step 0: the shared contracts every feature group builds on. Each group fills only its own
+-- section below (7a F1 and 7d F4: Group A; 7b F2: Group B; 7c F3, 7e F5, 7f F6: Group C).
+do
+	print("\n== 7. Retention build: Step 0 contracts ==")
+	for _, name in
+		{
+			"SaltwaterCatch",
+			"SocialAction",
+			"ShoalStart",
+			"ShoalCatch",
+			"ShoalHaul",
+			"WeeklyGoal",
+			"LogbookPage",
+			"ExpeditionStep",
+			"SecretPity",
+			"ChallengeTideStart",
+			"ChallengeTideComplete",
+		}
+	do
+		check(`{name} is a GameEvents name`, GameEvents.NAMES[name] == true)
+	end
+	local Social = requireNode(shared.Config.Social)
+	local actions = Social.Actions
+	check("Social.Actions has a rate limit of at least 0.5 s", actions.RateLimitSeconds >= 0.5)
+	for _, kind in { "InvitePrompt", "InviteClosed", "FavoriteAsk", "FavoriteResult", "ShareResult" } do
+		local results = actions.Kinds[kind]
+		check(`Social.Actions accepts {kind}`, results ~= nil and next(results) ~= nil)
+	end
+	check(
+		"FavoriteAsk can answer Yes (FavoriteResult is accepted only after it)",
+		actions.Kinds.FavoriteAsk.Yes == true
+	)
+end
+
+-- 7a. F1 social hooks (Group A) ----------------------------------------------------------------
+
+-- 7b. F2 first session and HUD (Group B) -------------------------------------------------------
+
+-- 7c. F3 Angler's Logbook (Group C) ------------------------------------------------------------
+
+-- 7d. F4 Shoal Runs (Group A) ------------------------------------------------------------------
+
+-- 7e. F5 Expeditions and Secret pity (Group C) -------------------------------------------------
+
+-- 7f. F6 Challenge Tides (Group C) -------------------------------------------------------------
+
 print(if failures == 0 then "\nAll config checks passed." else `\n{failures} config check(s) FAILED.`)
 if failures > 0 then
 	error("config self-test failed")

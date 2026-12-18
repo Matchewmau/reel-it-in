@@ -36,6 +36,7 @@ local Audio = require(Shared.Config.Audio) -- settings slider defaults
 local Mutations = require(Shared.Config.Mutations) -- stacking: old saves gain `mutations`
 local ServerGuards = require(Shared.Config.ServerGuards)
 local Titles = require(Shared.Config.Titles) -- renamed milestone ids keep their title
+local Biomes = require(Shared.Config.Biomes) -- secretPity keys
 
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local ProfileSessions = require(script.Parent.Parent.Util.ProfileSessions)
@@ -43,6 +44,7 @@ local ProfileSessions = require(script.Parent.Parent.Util.ProfileSessions)
 type Profile = Types.Profile
 type MutationId = Types.MutationId
 type PlayerSettings = Types.PlayerSettings
+type Biome = Types.Biome
 
 type Session = {
 	core: ProfileSessions.Session, -- lock token, released flag, last successful save
@@ -66,6 +68,9 @@ local USER_POLL_INTERVAL = 0.1
 local SHUTDOWN_BUDGET = 27
 local SYNC_INTERVAL = 0.25
 local MAX_PURCHASE_HISTORY = 100
+-- Retention build (2026-12-19) reconcile bounds: string ids longer than this are corrupt.
+local MAX_PROMPT_RESULT_LENGTH = 32 -- profile.prompts.favoriteResult
+local MAX_RULE_ID_LENGTH = 32 -- profile.challenge.ruleId
 local STUDIO_SAVES_ATTRIBUTE = "StudioSavesEnabled" -- opt-in switch for saving during Studio playtests
 
 -- Fish Index milestone ids renamed with the roster growth (Config/IndexRewards). A claim
@@ -164,7 +169,95 @@ local function defaultProfile(): Profile
 		lastOffline = { gold = 0, at = 0, doubled = false },
 		merchant = { rotationId = 0, bought = 0 },
 		crate = { rotationId = 0, opened = 0 },
+		-- Retention build (2026-12-19): neutral until each feature group fills its service
+		prompts = { favoriteAskedAt = 0, favoriteResult = "", shareCount = 0 }, -- F1 (Group A)
+		logbook = { season = 0, stamps = 0, pagesClaimed = 0, week = 0, weekly = {} }, -- F3 (Group C)
+		expeditions = {}, -- F5 (Group C): chainId -> { step, progress }
+		secretPity = {}, -- F5 (Group C): Biome -> validated casts since the last Secret bite
+		challenge = { ruleId = "", startedAt = 0 }, -- F6 (Group C)
 	}
+end
+
+-- A whole number >= 0 from saved data; anything else (NaN, inf, wrong type) becomes 0.
+local function savedCount(value: any): number
+	if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
+		return 0
+	end
+	return math.max(0, math.floor(value))
+end
+
+-- Retention build (2026-12-19): repairs prompts, logbook, expeditions, secretPity and challenge
+-- field by field. Unknown keys and malformed entries are dropped, never trusted.
+local function reconcileRetention(target: any)
+	local prompts: any = target.prompts
+	if type(prompts) ~= "table" then
+		prompts = {}
+		target.prompts = prompts
+	end
+	prompts.favoriteAskedAt = savedCount(prompts.favoriteAskedAt)
+	if type(prompts.favoriteResult) ~= "string" or #prompts.favoriteResult > MAX_PROMPT_RESULT_LENGTH then
+		prompts.favoriteResult = ""
+	end
+	prompts.shareCount = savedCount(prompts.shareCount)
+
+	local logbook: any = target.logbook
+	if type(logbook) ~= "table" then
+		logbook = {}
+		target.logbook = logbook
+	end
+	logbook.season = savedCount(logbook.season)
+	logbook.stamps = savedCount(logbook.stamps)
+	logbook.pagesClaimed = savedCount(logbook.pagesClaimed)
+	logbook.week = savedCount(logbook.week)
+	local weekly: { Types.QuestProgress } = {}
+	if type(logbook.weekly) == "table" then
+		for _, entry: any in logbook.weekly do
+			if type(entry) == "table" and type(entry.id) == "string" then
+				table.insert(weekly, {
+					id = entry.id,
+					progress = savedCount(entry.progress),
+					goal = math.max(1, savedCount(entry.goal)),
+					baseline = savedCount(entry.baseline),
+					done = entry.done == true,
+				})
+			end
+		end
+	end
+	logbook.weekly = weekly
+
+	local expeditions: { [string]: Types.ExpeditionProgress } = {}
+	if type(target.expeditions) == "table" then
+		for chainId, entry: any in target.expeditions do
+			if type(chainId) == "string" and type(entry) == "table" then
+				expeditions[chainId] = {
+					step = math.max(1, savedCount(entry.step)),
+					progress = savedCount(entry.progress),
+				}
+			end
+		end
+	end
+	target.expeditions = expeditions
+
+	local pity: { [Biome]: number } = {}
+	if type(target.secretPity) == "table" then
+		for key, value in target.secretPity do
+			local biome: Biome? = Biomes.FromValue(key)
+			if biome then
+				pity[biome] = savedCount(value)
+			end
+		end
+	end
+	target.secretPity = pity
+
+	local challenge: any = target.challenge
+	if type(challenge) ~= "table" then
+		challenge = {}
+		target.challenge = challenge
+	end
+	if type(challenge.ruleId) ~= "string" or #challenge.ruleId > MAX_RULE_ID_LENGTH then
+		challenge.ruleId = ""
+	end
+	challenge.startedAt = if challenge.ruleId == "" then 0 else savedCount(challenge.startedAt)
 end
 
 -- Fills in fields added since the profile was last saved. Only top-level keys
@@ -352,6 +445,7 @@ local function reconcile(profile: Profile)
 			lastOffline.doubled = false
 		end
 	end
+	reconcileRetention(target)
 	-- Migrations go here: if profile.version < 2 then ... end
 	profile.version = PROFILE_VERSION
 
@@ -526,6 +620,18 @@ local function buildSnapshot(player: Player, profile: Profile): { [string]: any 
 		stats = profile.stats,
 		discovered = profile.discovered,
 		settings = profile.settings,
+		-- Retention build (2026-12-19). `challenge` goes out as snapshot.prestige.challenge
+		-- (PrestigeService); LogbookService replaces this state-only logbook view.
+		prompts = profile.prompts,
+		logbook = {
+			season = profile.logbook.season,
+			week = profile.logbook.week,
+			stamps = profile.logbook.stamps,
+			pagesClaimed = profile.logbook.pagesClaimed,
+			weekly = {},
+		},
+		expeditions = profile.expeditions,
+		secretPity = profile.secretPity,
 	}
 	for _, extend in snapshotExtensions do
 		extend(player, snapshot)

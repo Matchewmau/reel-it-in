@@ -30,6 +30,10 @@
 -- Events (GameEvents): TideReset (amount = Pearls), PrestigeUpgrade (cost in Pearls; Exchange
 -- purchases too, with `shop = true`).
 -- Replicates: Player attribute `TideLevel`; `snapshot.prestige` (Types.PrestigeView).
+--
+-- F6 Challenge Tides (retention build, Group C). Step 0 (2026-12-19) landed the neutral shape:
+-- ChallengeAllows allows everything, ChooseChallengeTide / AbandonChallengeTide answer "Not
+-- available yet.", and snapshot.prestige.challenge mirrors profile.challenge.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -49,12 +53,16 @@ local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
 type Profile = Types.Profile
+type ChallengeKind = Types.ChallengeKind
 
 local UPGRADE_RATE_SECONDS = 0.25
 local TOGGLE_RATE_SECONDS = 0.25
 -- Passive income raises lifetime Gold every second without a StateSync; this often the
 -- service checks whether the Pearls a reset would pay changed, and only then syncs.
 local PENDING_CHECK_SECONDS = 5
+-- F6: seconds between ChooseChallengeTide / AbandonChallengeTide requests per player.
+local CHALLENGE_RATE_SECONDS = 1
+local CHALLENGE_NOT_READY = "Not available yet."
 
 local PrestigeService = {}
 
@@ -85,6 +93,7 @@ local function buildView(profile: Profile): Types.PrestigeView
 		canReset = met and pending > 0,
 		requirement = requirement,
 		nextPearlAt = math.ceil(Prestige.GoldForPearls(pending + 1)),
+		challenge = table.clone(profile.challenge), -- F6
 	}
 end
 
@@ -290,6 +299,41 @@ local function handleSetToggle(player: Player, itemId: any, enabled: any): { [st
 	return { ok = true, itemId = def.id, enabled = enabled }
 end
 
+-- F6 Challenge Tides ---------------------------------------------------------------------
+
+-- Whether the player's Challenge Tide rule allows `id` of `kind` ("Bait" = a bait id about to be
+-- spent, "Rod" = a rod id, "Biome" = a water). Returns (allowed, message for a refusal).
+-- FishingService calls it at every cast and rod equip (registered in Init: SetChallengeGate).
+-- Step 0: no rule exists yet, so everything is allowed.
+function PrestigeService.ChallengeAllows(_player: Player, _kind: ChallengeKind, _id: string): (boolean, string?)
+	return true, nil
+end
+
+-- ChooseChallengeTide(ruleId: string) -> { ok, challenge } (Group C builds it).
+local function handleChooseChallenge(player: Player, ruleId: any): { [string]: any }
+	if not RateLimiter.Check(player, "ChooseChallengeTide", CHALLENGE_RATE_SECONDS) then
+		return fail("Slow down!")
+	end
+	if not DataService.Get(player) then
+		return fail("Still loading your data...")
+	end
+	if type(ruleId) ~= "string" then
+		return fail("Invalid request.")
+	end
+	return fail(CHALLENGE_NOT_READY)
+end
+
+-- AbandonChallengeTide() -> { ok } (Group C builds it).
+local function handleAbandonChallenge(player: Player): { [string]: any }
+	if not RateLimiter.Check(player, "AbandonChallengeTide", CHALLENGE_RATE_SECONDS) then
+		return fail("Slow down!")
+	end
+	if not DataService.Get(player) then
+		return fail("Still loading your data...")
+	end
+	return fail(CHALLENGE_NOT_READY)
+end
+
 -- DevService (Studio only): set the Tide level and/or grant Pearls for QA.
 function PrestigeService.DevSet(player: Player, level: number?, pearls: number?): boolean
 	local profile = DataService.Get(player)
@@ -323,6 +367,9 @@ function PrestigeService.Init()
 	Net.Handle("BuyTideUpgrade", handleBuyUpgrade)
 	Net.Handle("BuyTideShopItem", handleBuyShopItem)
 	Net.Handle("SetTideToggle", handleSetToggle)
+	Net.Handle("ChooseChallengeTide", handleChooseChallenge)
+	Net.Handle("AbandonChallengeTide", handleAbandonChallenge)
+	FishingService.SetChallengeGate(PrestigeService.ChallengeAllows)
 end
 
 function PrestigeService.Start()

@@ -88,6 +88,18 @@ Net.Functions = {
 	"PurchaseIntent", -- (key: string) -> { ok, kind, id?, subscriptionId? } validated; the client then prompts
 	"EquipRodSkin", -- (skinId: string) -> { ok, rodSkin } "" = no finish
 	"WatchOfflineAd", -- () -> { ok, result } shows a rewarded video; the reward comes from the receipt
+	-- Retention build (2026-12-19). Logbook, Expedition and Shoal state ride on the snapshot and
+	-- Workspace attributes, so they need no remote.
+	-- F1 (NotificationService): (kind: string, result: string, context: string?) -> { ok }
+	--   reports a social prompt the client showed or Roblox answered (Social.Actions: kinds
+	--   "InvitePrompt" | "InviteClosed" | "FavoriteAsk" | "FavoriteResult" | "ShareResult"). Records
+	--   into profile.prompts and fires GameEvents "SocialAction". Never rewarded.
+	"SocialAction",
+	-- F6 (PrestigeService): (ruleId: string) -> { ok, challenge } start a Challenge Tide rule for
+	--   the current run; refusals carry reason "ChallengeRule". Not available until Group C builds it.
+	"ChooseChallengeTide",
+	-- F6 (PrestigeService): () -> { ok } drop the current Challenge Tide rule (no reward, no penalty).
+	"AbandonChallengeTide",
 }
 
 -- QA-only request, created by the server only when it is running inside Studio

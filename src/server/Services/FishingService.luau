@@ -12,6 +12,15 @@
 --     it is honoured only on a valid catch whose reel time fits a never-left-the-
 --     zone reel, settle included (Config/ReelMastery.PerfectWindow), and it pays a small, capped weight
 --     bump. The combo of consecutive Perfects lives in server memory.
+--
+-- Retention build hooks (Step 0, 2026-12-19). Each returns a neutral value until its group
+-- fills it, so feature groups never edit this file:
+--   * ShoalService.BiteDelayScale(player, zoneName) scales the bite delay (F4, Group A)
+--   * ExpeditionService.SecretPityReady(player, biome) -> RollFactors.secretPityReady (F5, Group C)
+--   * the Challenge Tide gate (F6, Group C): PrestigeService registers its ChallengeAllows with
+--     FishingService.SetChallengeGate (PrestigeService requires this module, so the call cannot
+--     go the other way); checked for the water, the rod and the bait at cast, and on rod equip
+--   * GameEvents "SaltwaterCatch" after a validated catch in Saltwater (F2 guide step, Group B)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -39,6 +48,8 @@ local IndexService = require(script.Parent.IndexService)
 local WeatherService = require(script.Parent.WeatherService)
 local SocialBonusService = require(script.Parent.SocialBonusService)
 local LiveConfigService = require(script.Parent.LiveConfigService)
+local ShoalService = require(script.Parent.ShoalService) -- F4 bite-delay hook
+local ExpeditionService = require(script.Parent.ExpeditionService) -- F5 Secret pity hook
 local RateLimiter = require(script.Parent.Parent.Util.RateLimiter)
 local GameEvents = require(script.Parent.Parent.Util.GameEvents)
 
@@ -47,6 +58,10 @@ type Biome = Types.Biome
 type MutationId = Types.MutationId
 type CreatureInstance = Types.CreatureInstance
 type WeatherId = Types.WeatherId
+type ChallengeKind = Types.ChallengeKind
+
+-- F6: (player, kind, id) -> (allowed, message?). PrestigeService.ChallengeAllows, once registered.
+export type ChallengeGate = (player: Player, kind: ChallengeKind, id: string) -> (boolean, string?)
 
 type Session = {
 	id: number,
@@ -54,6 +69,8 @@ type Session = {
 	creature: CreatureInstance,
 	rarity: Types.Rarity, -- the hooked species' rarity, for analytics
 	rodId: string, -- the rod that cast, for analytics
+	biome: Biome, -- the water the cast was in
+	zone: string?, -- the FishingZones part the cast was in (nil with no map)
 	baitId: string?, -- the bait unit spent on this cast; cleared once it is refunded
 	reel: Rarities.ReelDifficulty,
 	motion: ReelProfiles.ReelMotion, -- the species' movement personality, as sent to the client
@@ -70,6 +87,8 @@ local MIN_TIME_TOLERANCE = 0.85 -- latency allowance on the minimum reel time
 local ZONE_PADDING = 6 -- studs of slack around fishing zone volumes
 -- Seconds between ResetLine requests per player. Death and respawn reset without a request.
 local RESET_LINE_RATE = 1
+-- Shown when a Challenge Tide refuses something and its gate gave no message of its own.
+local CHALLENGE_DEFAULT_MESSAGE = "Your Challenge Tide doesn't allow that."
 
 local FishingService = {}
 
@@ -77,6 +96,10 @@ local rng = Random.new()
 local sessions: { [Player]: Session } = {}
 local combos: { [Player]: number } = {} -- consecutive validated Perfects (ReelMastery.Combo)
 local nextSessionId = 0
+-- F6 Challenge Tide gate; allows everything until PrestigeService registers ChallengeAllows.
+local challengeGate: ChallengeGate = function(_player: Player, _kind: ChallengeKind, _id: string): (boolean, string?)
+	return true, nil
+end
 
 -- Replicated to every client for rod / line / bobber visuals (FishingVisualController).
 local function setFishingState(player: Player, state: "Idle" | "Waiting" | "Biting")
@@ -103,6 +126,7 @@ type CastBlockReason =
 	| "NoZone"
 	| "BaitMismatch"
 	| "BiomeLocked"
+	| "ChallengeRule"
 
 local function castFail(reason: CastBlockReason, message: string, extra: { [string]: any }?): { [string]: any }
 	local response: { [string]: any } = { ok = false, error = message, reason = reason }
@@ -116,9 +140,9 @@ end
 
 -- Zones -----------------------------------------------------------------------------
 
--- Returns (biome, zonesExist). Fishing zones are parts under
--- Workspace.Map.FishingZones carrying a "Biome" attribute.
-local function getBiomeAt(position: Vector3): (Biome?, boolean)
+-- Returns (biome, zonesExist, zoneName). Fishing zones are parts under
+-- Workspace.Map.FishingZones carrying a "Biome" attribute; zoneName is that part's name.
+local function getBiomeAt(position: Vector3): (Biome?, boolean, string?)
 	local map = Workspace:FindFirstChild("Map")
 	local zones = map and map:FindFirstChild("FishingZones")
 	if not zones then
@@ -135,12 +159,12 @@ local function getBiomeAt(position: Vector3): (Biome?, boolean)
 			if inside then
 				local biome: Biome? = Biomes.FromValue(zone:GetAttribute("Biome"))
 				if biome then
-					return biome, true
+					return biome, true, zone.Name
 				end
 			end
 		end
 	end
-	return nil, true
+	return nil, true, nil
 end
 
 -- Bait ------------------------------------------------------------------------------
@@ -216,6 +240,8 @@ local function reportReel(player: Player, session: Session, outcome: string)
 		rarity = session.rarity,
 		rodId = session.rodId,
 		outcome = outcome,
+		biome = session.biome,
+		zone = session.zone,
 	})
 end
 
@@ -261,13 +287,13 @@ end
 -- The rarity roll context for a cast by `player` with `baitDef` (nil = bare hook): rod,
 -- pond aura + Blessing, Index Luck, friends / party / ride-along Luck, the live-event
 -- multiplier, the bait and the weather's Rare+ bonus. Used by Cast and by GetCatchOdds,
--- so the disclosed odds are the odds the roll uses. `biome` is part of the contract (no
--- modifier depends on the water today). Returns the context, the resolved factors and
--- the pond bonuses (the cast also needs their Weight bonus).
+-- so the disclosed odds are the odds the roll uses. `biome` feeds the Secret bad-luck
+-- protection (F5: ExpeditionService.SecretPityReady). Returns the context, the resolved
+-- factors and the pond bonuses (the cast also needs their Weight bonus).
 function FishingService.BuildRollContext(
 	player: Player,
 	profile: Profile,
-	_biome: Biome,
+	biome: Biome,
 	baitDef: Baits.BaitDef?
 ): (
 	Creatures.RarityRollContext,
@@ -288,6 +314,7 @@ function FishingService.BuildRollContext(
 		liveLuck = LiveConfigService.GetLuckMultiplier(),
 		pondRarePlusBonus = bonuses.rarePlusBonus,
 		weatherRarePlusBonus = WeatherService.GetRarePlusBonus(),
+		secretPityReady = ExpeditionService.SecretPityReady(player, biome),
 	}
 	return Creatures.ComposeRollContext(factors), factors, bonuses
 end
@@ -500,7 +527,7 @@ local function handleCast(player: Player): { [string]: any }
 
 	-- Locals holding string-literal unions are annotated explicitly: the analyzer
 	-- widens un-annotated call results to plain `string`.
-	local zoneBiome: Biome?, zonesExist: boolean = getBiomeAt(root.Position)
+	local zoneBiome: Biome?, zonesExist: boolean, zoneName: string? = getBiomeAt(root.Position)
 	local biome: Biome = "Freshwater"
 	if zoneBiome then
 		biome = zoneBiome
@@ -534,8 +561,21 @@ local function handleCast(player: Player): { [string]: any }
 		)
 	end
 
+	-- F6 Challenge Tide rules (PrestigeService.ChallengeAllows): the water, then the rod, then
+	-- the bait about to be spent. Checked before any bait is spent.
+	local waterAllowed, waterMessage = challengeGate(player, "Biome", biome)
+	if not waterAllowed then
+		GameEvents.Fire(player, "CastBlocked", 1, { reason = "ChallengeRule" })
+		return castFail("ChallengeRule", waterMessage or CHALLENGE_DEFAULT_MESSAGE, { biome = biome })
+	end
+
 	-- Loadout
 	local rodId, rodDef, rodStats = resolveRod(profile)
+	local rodAllowed, rodMessage = challengeGate(player, "Rod", rodId)
+	if not rodAllowed then
+		GameEvents.Fire(player, "CastBlocked", 1, { reason = "ChallengeRule" })
+		return castFail("ChallengeRule", rodMessage or CHALLENGE_DEFAULT_MESSAGE, { rodId = rodId })
+	end
 
 	local baitId: string? = nil
 	local baitDef: Baits.BaitDef? = nil
@@ -553,6 +593,16 @@ local function handleCast(player: Player): { [string]: any }
 				{ suggestedBait = suggested, biome = biome }
 			)
 		end
+		local baitAllowed, baitMessage = challengeGate(player, "Bait", equippedId)
+		if not baitAllowed then
+			GameEvents.Fire(player, "CastBlocked", 1, { reason = "ChallengeRule" })
+			-- suggestedBait "" offers the one-tap bare hook (Equip("Bait", "")).
+			return castFail(
+				"ChallengeRule",
+				baitMessage or CHALLENGE_DEFAULT_MESSAGE,
+				{ suggestedBait = "", biome = biome }
+			)
+		end
 		baitId = equippedId
 		baitDef = equippedDef
 		profile.baits[equippedId] -= 1
@@ -563,7 +613,7 @@ local function handleCast(player: Player): { [string]: any }
 	syncBaitAttribute(player, profile)
 
 	-- Modifiers (the same context GetCatchOdds discloses)
-	local rollContext, _, bonuses = FishingService.BuildRollContext(player, profile, biome, baitDef)
+	local rollContext, rollFactors, bonuses = FishingService.BuildRollContext(player, profile, biome, baitDef)
 	-- Rod and bait tiers both add weight, mutation chance and (rod) Colossal chance: the bait's
 	-- tier perks are on its def (Config/Baits TierPerks), the rod's in Rods.GetStats.
 	local baitWeightMult = if baitDef and baitDef.weightPowerMult then baitDef.weightPowerMult else 1
@@ -631,12 +681,19 @@ local function handleCast(player: Player): { [string]: any }
 	local biteMin = if profile.stats.catches == 0 then FIRST_CATCH_BITE_MIN else BITE_DELAY_MIN
 	local biteMax = if profile.stats.catches == 0 then FIRST_CATCH_BITE_MAX else BITE_DELAY_MAX
 	local biteDelay = rng:NextNumber(biteMin, biteMax) * rodStats.hookSpeed
+	-- F4 Shoal Runs: bites come sooner inside a running shoal (odds unchanged).
+	local shoalScale = ShoalService.BiteDelayScale(player, zoneName)
+	if type(shoalScale) == "number" and shoalScale > 0 and shoalScale < math.huge then
+		biteDelay *= shoalScale
+	end
 	local session: Session = {
 		id = sessionId,
 		state = "Waiting",
 		creature = creature,
 		rarity = species.rarity,
 		rodId = rodId,
+		biome = biome,
+		zone = zoneName,
 		baitId = baitId,
 		reel = reel,
 		motion = motion,
@@ -646,7 +703,12 @@ local function handleCast(player: Player): { [string]: any }
 	sessions[player] = session
 	setFishingState(player, "Waiting")
 	DataService.MarkDirty(player)
-	GameEvents.Fire(player, "Cast", 1, { biome = biome })
+	GameEvents.Fire(
+		player,
+		"Cast",
+		1,
+		{ biome = biome, zone = zoneName, secretPity = rollFactors.secretPityReady == true }
+	)
 
 	task.delay(biteDelay, function()
 		if sessions[player] ~= session then
@@ -892,7 +954,17 @@ local function handleReelFinish(player: Player, castId: any, success: any, perfe
 		ratio = creature.weight / species.baseWeight,
 		weight = creature.weight,
 		colossal = creature.colossal,
+		zone = session.zone,
 	})
+	-- F2 guide step "Catch a fish in the Abyss" (and anything else that counts Saltwater catches).
+	if session.biome == "Saltwater" then
+		GameEvents.Fire(player, "SaltwaterCatch", 1, {
+			uid = creature.uid,
+			speciesId = species.id,
+			rarity = species.rarity,
+			zone = session.zone,
+		})
+	end
 	if isPerfect then
 		GameEvents.Fire(player, "PerfectCatch", 1, {
 			speciesId = species.id,
@@ -944,6 +1016,11 @@ local function handleEquip(player: Player, kind: any, id: any): { [string]: any 
 		if not profile.rods[id] or not Rods.Get(id) then
 			return fail("You don't own that rod.")
 		end
+		-- F6 Challenge Tide rules may refuse other rods (PrestigeService.ChallengeAllows).
+		local allowed, message = challengeGate(player, "Rod", id)
+		if not allowed then
+			return { ok = false, error = message or CHALLENGE_DEFAULT_MESSAGE, reason = "ChallengeRule" }
+		end
 		profile.equippedRod = id
 		player:SetAttribute("RodId", id)
 	elseif kind == "Bait" then
@@ -985,6 +1062,12 @@ function FishingService.Init()
 	Net.Handle("ResetLine", handleResetLine)
 	Net.Handle("Equip", handleEquip)
 	Net.Handle("GetCatchOdds", handleGetCatchOdds)
+end
+
+-- F6: PrestigeService registers PrestigeService.ChallengeAllows here during its Init (it requires
+-- this module, so FishingService cannot require it back).
+function FishingService.SetChallengeGate(gate: ChallengeGate)
+	challengeGate = gate
 end
 
 -- Public for other services (and DevService): ends the player's line; see resetLine.

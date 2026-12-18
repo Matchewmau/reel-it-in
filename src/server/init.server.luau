@@ -19,6 +19,8 @@ local ordered: { { Init: () -> (), Start: () -> () } } = {
 	require(Services.WeatherService),
 	require(Services.PondService),
 	require(Services.IndexService),
+	require(Services.ShoalService), -- F4 Shoal Runs (retention build; FishingService bite-delay hook)
+	require(Services.ExpeditionService), -- F5 Expeditions (retention build; FishingService Secret pity hook)
 	require(Services.FishingService),
 	require(Services.PrestigeService), -- Phase 3.1 Tide Reset
 	require(Services.GachaService),

@@ -498,7 +498,8 @@ function StorePage.Rows(snapshot: Snapshot): ({ Row }, string)
 				color = C.Brass,
 			})
 			for _, item in list do
-				table.insert(rows, itemRow(item, view, snapshot.pity.rod))
+				-- Robux shrine pulls keep their own pity counter (audit P0-4), never the Gold pulls' `rod`.
+				table.insert(rows, itemRow(item, view, snapshot.pity.robuxRod or 0))
 			end
 		end
 	end
