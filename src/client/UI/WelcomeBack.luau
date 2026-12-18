@@ -10,9 +10,9 @@
 --     the celebration ("end onboarding on a designed moment of joy"). The pull is the Rod Shrine's
 --     own free first pull, so pressing it twice or later from the Shop can never pay twice.
 --
--- Group A's Shoal attributes (ShoalZone / ShoalEndsAt / ShoalNext / ShoalNextAt on Workspace) and
--- Group C's Logbook helper may not exist yet: every read is guarded and a missing one just drops
--- its line.
+-- Group A's Shoal attributes (ShoalZone / ShoalEndsAt / ShoalNext / ShoalNextAt on Workspace,
+-- zone ids from Config/Shoals) and Group C's Logbook view may be absent: every read is guarded and
+-- a missing one just drops its line.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -21,7 +21,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared") :: typeof(ReplicatedStor
 local Types = require(Shared.Types)
 local Format = require(Shared.Util.Format)
 local Weather = require(Shared.Config.Weather)
-local Travel = require(Shared.Config.Travel)
+local Shoals = require(Shared.Config.Shoals)
 local Rods = require(Shared.Config.Rods)
 local Glossary = require(Shared.Config.Glossary)
 
@@ -83,11 +83,11 @@ function WelcomeBack.WeatherLine(): string?
 	return `{now} now`
 end
 
--- "FreshwaterRiver" -> "Freshwater River"; a Travel id -> its destination name.
+-- A Shoals zone id -> "the Abyss"; an unknown id spaced out ("FreshwaterRiver" -> "Freshwater River").
 local function zoneName(zone: string): string
-	local destination = Travel.Get(zone)
-	if destination then
-		return destination.name
+	local def = Shoals.GetZone(zone)
+	if def then
+		return def.name
 	end
 	return (string.gsub(zone, "(%l)(%u)", "%1 %2"))
 end

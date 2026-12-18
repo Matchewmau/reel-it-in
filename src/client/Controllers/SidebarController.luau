@@ -45,6 +45,7 @@ local Glossary = require(Shared.Config.Glossary)
 local ClientState = require(script.Parent.Parent.ClientState)
 local GoalTracker = require(script.Parent.Parent.GoalTracker)
 local AudioController = require(script.Parent.AudioController)
+local SocialController = require(script.Parent.SocialController)
 local Kit = require(script.Parent.Parent.UI.Kit)
 local ButtonIcon = require(script.Parent.Parent.UI.ButtonIcon)
 local Tokens = require(script.Parent.Parent.UI.Tokens)
@@ -224,18 +225,10 @@ local function runAction(action: Action?)
 	end
 end
 
--- INVITE: Roblox's invite prompt through SocialController.PromptInvite (F2). Required lazily and
--- guarded: SocialController requires the HUD, and its signature belongs to another group.
+-- INVITE: Roblox's invite prompt through SocialController (F2). SocialController looks the HUD
+-- up lazily, so requiring it here makes no cycle.
 local function promptInvite()
-	local module = script.Parent:FindFirstChild("SocialController")
-	if not module or not module:IsA("ModuleScript") then
-		return
-	end
-	local ok, social = pcall(require, module)
-	local prompt = if ok and type(social) == "table" then (social :: any).PromptInvite else nil
-	if type(prompt) == "function" then
-		pcall(prompt, "hud")
-	end
+	SocialController.PromptInvite("hud")
 end
 
 -- Actions run from inside the pop-up (guide row, goal rows) close it first, so the panel or

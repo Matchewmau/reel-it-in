@@ -223,6 +223,9 @@ local function sourceFor(name: string, amount: number, context: { [string]: any 
 	elseif name == "AdReward" then
 		-- Phase 3.3: rewarded video ad that repeats the last offline payout.
 		return TX_TIMED, tostring(context.key or "AdReward")
+	elseif name == "ShoalHaul" then
+		-- F4 Shoal Runs (Group A): the server-wide shoal goal filled; one haul per player per shoal.
+		return TX_GAMEPLAY, "ShoalHaul"
 	elseif name == "AdminGrant" then
 		-- Gold an admin command added (AdminService). Logged so the Gold total reconciles;
 		-- filter the SKU out of the Economy dashboard to see player-earned Gold only.
